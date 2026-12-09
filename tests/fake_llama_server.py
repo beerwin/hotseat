@@ -2,7 +2,7 @@
 
 Extra flags: --fake-fail (exit at once), --fake-startup-delay S (report "loading" for S seconds).
 Request field "fake_delay" makes a completion take that many seconds.
-A response_format request (the classifier) answers with the capability named by "[cap:x]" in the prompt.
+The classifier request (system prompt "You route tasks...") answers with the capability named by "[cap:x]" in the prompt.
 """
 
 import argparse
@@ -55,9 +55,10 @@ async def chat(request: Request):
     body = await request.json()
     await asyncio.sleep(float(body.get("fake_delay", 0)))
     text = last_user_text(body.get("messages", []))
-    if "response_format" in body:
+    first = body.get("messages", [{}])[0].get("content", "")
+    if isinstance(first, str) and first.startswith("You route tasks"):  # the classifier
         m = re.search(r"\[cap:(\w+)\]", text)
-        content = json.dumps({"capability": m.group(1) if m else "chat"})
+        content = m.group(1) if m else "chat"
     else:
         content = f"{args.alias}: {text}"
     if body.get("stream"):

@@ -21,7 +21,7 @@ client ──► harness :8642 ──► router ──► model manager ──�
 5. **Router model.** Otherwise a small model on the CPU classifies the task as `code`, `reasoning` or `chat`.
 6. **Policy.** The highest-scoring registry model for that capability wins. It must also support every
    *required* capability (`tools` when the request has tool definitions, `vision` when it has images), fit the
-   prompt in its context, and fit the VRAM budget. If the loaded model scores within `swap_hysteresis` points
+   prompt in its context, fit the VRAM budget, and be downloaded. If the loaded model scores within `swap_hysteresis` points
    of the best, it stays loaded instead of being swapped.
 
 Each response carries `X-Harness-Model` and `X-Harness-Route` (for example `rule:code`) headers, and the
@@ -49,8 +49,9 @@ uv run harness pull router qwen3.5-9b
 uv run harness serve
 ```
 
-Missing models are also downloaded automatically the first time a request needs them (`auto_download`),
-but large ones take a while, so pull them first. Files go to `models_dir` (default `E:\models\gguf`).
+Routing only picks models that are already downloaded, so pull the ones you want. With
+`auto_download: true`, a request that needs a missing model downloads it first instead, which can take many
+minutes for the large ones. Files go to `models_dir` (default `E:\models\gguf`).
 
 ## Using it
 

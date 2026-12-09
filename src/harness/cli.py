@@ -42,6 +42,8 @@ def serve(
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+    if not verbose:
+        logging.getLogger("httpx").setLevel(logging.WARNING)  # health polls are noise
     cfg, reg = _load(config)
     typer.echo(f"llama-server: {cfg.llama_server_command()[0]}")
     typer.echo(f"models dir:   {cfg.models_path}")

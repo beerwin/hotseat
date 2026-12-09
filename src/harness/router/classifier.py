@@ -13,10 +13,10 @@ from ..registry import TASK_CAPABILITIES
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You route tasks to specialist models. Classify the user's task into exactly one category:
-- code: writing, reading, reviewing, debugging or explaining software, scripts, configs or shell commands
-- reasoning: math, logic puzzles, proofs, planning, careful multi-step analysis
+- code: anything about software or computers: programming, programming concepts, scripts, shell commands, git, databases, servers, configs, devops, errors and debugging
+- reasoning: math, logic puzzles, proofs, planning, decisions that need careful multi-step analysis
 - chat: conversation, writing and editing prose, summarizing, translation, simple factual questions
-Reply with JSON only."""
+Reply with the category name only."""
 
 MAX_PROMPT_CHARS = 4000
 
@@ -38,19 +38,10 @@ class Classifier:
                 {"role": "user", "content": f"Task:\n{text}"},
             ],
             "temperature": 0,
-            "max_tokens": 24,
+            "max_tokens": 16,
             "chat_template_kwargs": {"enable_thinking": False},
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "route",
-                    "schema": {
-                        "type": "object",
-                        "properties": {"capability": {"type": "string", "enum": list(TASK_CAPABILITIES)}},
-                        "required": ["capability"],
-                    },
-                },
-            },
+            # No grammar/json_schema: forcing JSON made the 2B router noticeably less accurate
+            # and slower than letting it answer with the bare word.
         }
 
     async def classify(self, text: str) -> str | None:
@@ -73,10 +64,12 @@ class Classifier:
 
 def parse_capability(content: str) -> str | None:
     try:
-        cap = json.loads(content).get("capability")
+        cap = json.loads(content)
+        if isinstance(cap, dict):
+            cap = cap.get("capability")
         if cap in TASK_CAPABILITIES:
             return cap
-    except (ValueError, AttributeError):
+    except ValueError:
         pass
     m = re.search(r"\b(" + "|".join(TASK_CAPABILITIES) + r")\b", content.lower())
     return m.group(1) if m else None

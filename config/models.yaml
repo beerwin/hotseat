@@ -19,7 +19,7 @@ models:
     ctx: 16384
     vram_mb: 0
     capabilities: {chat: 3, tools: 2}
-    args: [-ngl, 0, --threads, 8]
+    args: [-ngl, 0, --threads, 8, --reasoning, "off"]  # no thinking: short, fast answers
 
   - id: qwen3.5-9b
     description: General model, entirely on the GPU. Fast; sees images through its mmproj.

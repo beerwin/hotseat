@@ -14,8 +14,9 @@ port: 8642
 vram_budget_mb: 7500
 # Unload the main model after this many idle seconds (the router stays loaded).
 idle_ttl_s: 900
-# Download missing models when a request needs them (otherwise run `harness pull`).
-auto_download: true
+# false: route only to models already downloaded (add more with `harness pull <id>`).
+# true: a request that needs a missing model downloads it first (can take many minutes).
+auto_download: false
 startup_timeout_s: 600
 preload_router: true
 

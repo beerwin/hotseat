@@ -25,15 +25,18 @@ def choose(
     budget_mb: int,
     current_id: str | None = None,
     hysteresis: int = 0,
+    unavailable: frozenset[str] = frozenset(),
 ) -> Choice:
+    """unavailable: ids that can't be used right now (e.g. not downloaded)."""
     cands = [
         m
         for m in registry.main_models()
-        if all(m.has(r) for r in required) and m.vram_mb <= budget_mb
+        if all(m.has(r) for r in required) and m.vram_mb <= budget_mb and m.id not in unavailable
     ]
     if not cands:
         need = ", ".join(sorted(required)) or "nothing"
-        raise NoSuitableModel(f"no registered model supports {need} within {budget_mb} MB of VRAM")
+        missing = " (some are not downloaded; see `harness models`)" if unavailable else ""
+        raise NoSuitableModel(f"no available model supports {need} within {budget_mb} MB of VRAM{missing}")
 
     notes = []
     fit = [m for m in cands if m.ctx >= min_ctx]

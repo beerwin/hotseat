@@ -176,3 +176,16 @@ async def test_tools_required_for_tool_requests(cfg, registry):
     d = await Router(cfg, registry, FakeManager(), StubClassifier("reasoning")).decide(
         oa("prove sqrt 2 is irrational", tools=tools))
     assert d.model_id == "general"
+
+
+async def test_models_not_downloaded_are_skipped(tmp_path):
+    from harness.registry import ModelSpec
+
+    from conftest import make_config, make_registry
+
+    big = ModelSpec(id="big-coder", repo="org/missing-GGUF", file="m.gguf", capabilities={"code": 10, "tools": 10})
+    reg = make_registry(tmp_path, [big])
+    d = await Router(make_config(tmp_path), reg, FakeManager()).decide(oa("fix src/main.py bug"))
+    assert d.model_id == "coder"
+    d = await Router(make_config(tmp_path, auto_download=True), reg, FakeManager()).decide(oa("fix src/main.py bug"))
+    assert d.model_id == "big-coder"

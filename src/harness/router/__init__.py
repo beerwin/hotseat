@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from ..config import HarnessConfig
+from ..downloader import is_downloaded
 from ..registry import CAPABILITIES, Registry
 from .features import Features, features_from_anthropic, features_from_openai
 from .policy import NoSuitableModel, choose
@@ -44,6 +45,14 @@ class Router:
         self.manager = manager
         self.classifier = classifier
         self.sessions = SessionStore(cfg.session_ttl_s)
+
+    def unavailable(self) -> frozenset[str]:
+        """Without auto_download, only models already on disk can be routed to."""
+        if self.cfg.auto_download:
+            return frozenset()
+        return frozenset(
+            m.id for m in self.registry.main_models() if not is_downloaded(m, self.cfg.models_path)
+        )
 
     async def decide(self, f: Features) -> Decision:
         req = (f.requested_model or "auto").strip()
@@ -93,6 +102,7 @@ class Router:
             self.cfg.vram_budget_mb,
             current_id=self.manager.main_id if self.manager is not None else None,
             hysteresis=self.cfg.swap_hysteresis,
+            unavailable=self.unavailable(),
         )
         if key:
             self.sessions.put(key, choice.model_id, cap)

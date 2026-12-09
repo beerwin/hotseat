@@ -31,7 +31,7 @@ class HarnessConfig(BaseModel):
     startup_timeout_s: float = 600
     idle_ttl_s: float = 900
     vram_budget_mb: int = 7500
-    auto_download: bool = True
+    auto_download: bool = False
     preload_router: bool = True
 
     classifier: bool = True
