@@ -1,0 +1,105 @@
+"""Harness settings, loaded from config/harness.yaml."""
+
+from __future__ import annotations
+
+import glob
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class HarnessConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # llama-server binary: a path/name, or a full command list (tests use a fake server).
+    llama_server: str | list[str] = "llama-server"
+    # Relative paths below are resolved against the directory holding harness.yaml.
+    registry: Path = Path("models.yaml")
+    models_dir: Path = Path("../models")
+    log_dir: Path = Path("../logs")
+
+    host: str = "127.0.0.1"
+    port: int = 8642
+    backend_host: str = "127.0.0.1"
+
+    startup_timeout_s: float = 600
+    idle_ttl_s: float = 900
+    vram_budget_mb: int = 7500
+    auto_download: bool = True
+    preload_router: bool = True
+
+    classifier: bool = True
+    classifier_timeout_s: float = 30
+    default_capability: str = "chat"
+    # Requested model names containing one of these go to the router model (background calls).
+    background_model_patterns: list[str] = Field(default_factory=lambda: ["haiku"])
+    # Output tokens reserved when checking whether a prompt fits a model's context.
+    max_output_reserve: int = 4096
+    # Keep the loaded model if its score is within this many points of the best one.
+    swap_hysteresis: int = 1
+    session_ttl_s: float = 3600
+
+    config_dir: Path = Field(default=Path("."), exclude=True)
+
+    def resolve(self, p: Path) -> Path:
+        p = Path(os.path.expandvars(os.path.expanduser(str(p))))
+        return p if p.is_absolute() else (self.config_dir / p).resolve()
+
+    @property
+    def models_path(self) -> Path:
+        return self.resolve(self.models_dir)
+
+    @property
+    def log_path(self) -> Path:
+        return self.resolve(self.log_dir)
+
+    @property
+    def registry_path(self) -> Path:
+        return self.resolve(self.registry)
+
+    def llama_server_command(self) -> list[str]:
+        if isinstance(self.llama_server, list):
+            return [os.path.expandvars(x) for x in self.llama_server]
+        p = os.path.expandvars(os.path.expanduser(self.llama_server))
+        if Path(p).is_file():
+            return [p]
+        found = shutil.which(p)
+        if found:
+            return [found]
+        if sys.platform == "win32":
+            local = os.environ.get("LOCALAPPDATA", "")
+            hits = glob.glob(
+                os.path.join(local, "Microsoft", "WinGet", "Packages", "ggml.llamacpp*", "llama-server.exe")
+            )
+            if hits:
+                return [hits[0]]
+        raise FileNotFoundError(
+            f"llama-server not found ({self.llama_server!r}). Install llama.cpp "
+            "(winget install ggml.llamacpp) or set llama_server in harness.yaml."
+        )
+
+
+def default_config_path() -> Path:
+    env = os.environ.get("HARNESS_CONFIG")
+    if env:
+        return Path(env)
+    local = Path.cwd() / "config" / "harness.yaml"
+    if local.is_file():
+        return local
+    return PROJECT_ROOT / "config" / "harness.yaml"
+
+
+def load_config(path: str | Path | None = None) -> HarnessConfig:
+    path = Path(path) if path else default_config_path()
+    data = {}
+    if path.is_file():
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    cfg = HarnessConfig(**data)
+    cfg.config_dir = path.resolve().parent
+    return cfg

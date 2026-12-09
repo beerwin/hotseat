@@ -1,0 +1,21 @@
+# local-model-harness
+
+A Python proxy (FastAPI) that routes OpenAI/Anthropic requests to local llama.cpp models, starting and
+swapping `llama-server` processes as needed. See README.md for behaviour and configuration.
+
+## Layout
+- `src/harness/config.py`: `HarnessConfig` (harness.yaml); relative paths resolve against the config dir.
+- `src/harness/registry.py`: `ModelSpec` / `Registry` (models.yaml); capabilities and scores.
+- `src/harness/downloader.py`: GGUF paths and Hugging Face downloads.
+- `src/harness/backend/`: one `LlamaServer` process per model; `procutil` ties children to the harness.
+- `src/harness/manager.py`: `ModelManager`; pinned router slot plus one main slot, leases, swap and idle unload.
+- `src/harness/router/`: `features` (parse requests), `rules`, `classifier` (router model), `policy`, `session`; `Router.decide` combines them.
+- `src/harness/api/app.py`: endpoints and streaming pass-through.
+- `src/harness/cli.py`: `harness serve | models | pull | route | status`.
+
+## Running
+- The harness runs on **Windows**: the winget `llama-server.exe` (Vulkan) is the working GPU path for the Quadro M4000. WSL CUDA can't be used (CUDA 13 dropped Maxwell).
+- From WSL, run through Windows uv in the project folder:
+  `cd /mnt/e/SoftwareProjects/llm/local-model-harness && timeout 300 cmd.exe /c "uv run pytest -q"`
+- Tests use `tests/fake_llama_server.py` (same flags as llama-server, plus `--fake-fail` / `--fake-startup-delay`), so no GPU is needed.
+- Always bound test runs with `timeout`.

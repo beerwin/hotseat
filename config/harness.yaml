@@ -1,0 +1,28 @@
+# Local model harness settings. Relative paths are resolved against this folder.
+
+# llama-server binary. A bare name is looked up on PATH, then in the winget package folder.
+llama_server: llama-server
+registry: models.yaml
+models_dir: E:/models/gguf
+log_dir: ../logs
+
+# Where clients connect (Claude Code: ANTHROPIC_BASE_URL=http://127.0.0.1:8642).
+host: 127.0.0.1
+port: 8642
+
+# VRAM the main slot may use. Models whose vram_mb exceeds it are never picked.
+vram_budget_mb: 7500
+# Unload the main model after this many idle seconds (the router stays loaded).
+idle_ttl_s: 900
+# Download missing models when a request needs them (otherwise run `harness pull`).
+auto_download: true
+startup_timeout_s: 600
+preload_router: true
+
+# Routing
+classifier: true            # ask the router model when the rules can't tell
+default_capability: chat
+background_model_patterns: [haiku]   # e.g. Claude Code's small background calls
+swap_hysteresis: 1          # keep the loaded model if it scores within 1 point of the best
+session_ttl_s: 3600
+max_output_reserve: 4096

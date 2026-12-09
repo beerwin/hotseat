@@ -1,0 +1,96 @@
+# local-model-harness
+
+A local proxy that looks at each request, decides which local model the task needs, loads that model in
+[llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, and forwards the request to it.
+It speaks the OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) APIs, so Claude Code and any
+OpenAI-compatible tool can point at it.
+
+```
+client ──► harness :8642 ──► router ──► model manager ──► llama-server (one per loaded model)
+                               │  rules → small router model → registry policy
+```
+
+## How a model is chosen
+
+1. **By name.** `model` is a registry id (`qwen3.5-9b`), or `auto:<capability>` (`auto:code`, `auto:reasoning`, ...).
+2. **Background calls.** Model names containing `haiku` (Claude Code's small title and summary calls) go to the
+   router model, so they never cause a swap.
+3. **Same conversation.** A conversation (same system prompt and first user message) stays on the model it
+   started on, unless a new request needs something that model lacks (an image, more context).
+4. **Rules.** An image means `vision`. Code fences, tracebacks, file names or programming vocabulary mean `code`.
+5. **Router model.** Otherwise a small model on the CPU classifies the task as `code`, `reasoning` or `chat`.
+6. **Policy.** The highest-scoring registry model for that capability wins. It must also support every
+   *required* capability (`tools` when the request has tool definitions, `vision` when it has images), fit the
+   prompt in its context, and fit the VRAM budget. If the loaded model scores within `swap_hysteresis` points
+   of the best, it stays loaded instead of being swapped.
+
+Each response carries `X-Harness-Model` and `X-Harness-Route` (for example `rule:code`) headers, and the
+server log prints every decision.
+
+## Model slots
+
+- **Router slot:** the small router model runs CPU-only (`-ngl 0`) and stays loaded.
+- **Main slot:** one GPU model at a time. A request for a different model waits until requests on the
+  current one finish, and new requests for the current model queue behind it, so it can't starve.
+  Then the old process is stopped and the new one started. The main model is unloaded after `idle_ttl_s`.
+
+llama-server processes are bound to the harness (a Windows job object, or `PR_SET_PDEATHSIG` on Linux),
+so they die with it and don't keep holding VRAM. Their output goes to `logs/<model-id>.log`.
+
+## Setup (Windows)
+
+```bat
+winget install ggml.llamacpp
+winget install astral-sh.uv
+cd E:\SoftwareProjects\llm\local-model-harness
+uv sync
+uv run harness models              :: what's registered and downloaded
+uv run harness pull router qwen3.5-9b
+uv run harness serve
+```
+
+Missing models are also downloaded automatically the first time a request needs them (`auto_download`),
+but large ones take a while, so pull them first. Files go to `models_dir` (default `E:\models\gguf`).
+
+## Using it
+
+**Claude Code:** run `scripts\claude-local.cmd`. It starts the harness if it isn't running, then launches
+`claude` with `ANTHROPIC_BASE_URL` pointing at the harness and `--model auto`.
+
+**OpenAI-compatible tools:** base URL `http://127.0.0.1:8642/v1`, any API key, model `auto`.
+
+```bash
+curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/json" \
+  -d '{"model":"auto","messages":[{"role":"user","content":"write a python function that merges two sorted lists"}]}' -i
+```
+
+## Commands
+
+| Command | |
+|---|---|
+| `harness serve` | run the proxy (`-v` for debug logs) |
+| `harness models` | list registered models, download state, capabilities |
+| `harness pull <id>... \| --all` | download model files |
+| `harness route "<task>" [--tools] [--image] [--model auto:code]` | dry run: which model would serve it |
+| `harness status` | what the running proxy has loaded |
+
+HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate).
+
+## Configuration
+
+- `config/harness.yaml`: binary path, ports, models dir, VRAM budget, idle TTL, routing switches.
+  Set `HARNESS_CONFIG` to use a different file.
+- `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
+  vision), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
+
+The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, a 9B general
+model fully on the GPU, and two 30B-class MoE models whose expert weights stay in RAM (`--n-cpu-moe`).
+Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware.
+
+## Development
+
+```bat
+uv run pytest
+```
+
+The tests start `tests/fake_llama_server.py` in place of llama-server, so they need no GPU or model files.

@@ -1,0 +1,98 @@
+"""Stand-in for llama-server in tests: same CLI flags, minimal OpenAI/Anthropic endpoints.
+
+Extra flags: --fake-fail (exit at once), --fake-startup-delay S (report "loading" for S seconds).
+Request field "fake_delay" makes a completion take that many seconds.
+A response_format request (the classifier) answers with the capability named by "[cap:x]" in the prompt.
+"""
+
+import argparse
+import asyncio
+import json
+import re
+import sys
+import time
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+p = argparse.ArgumentParser()
+p.add_argument("-m")
+p.add_argument("--host", default="127.0.0.1")
+p.add_argument("--port", type=int, required=True)
+p.add_argument("--alias", default="fake")
+p.add_argument("--fake-fail", action="store_true")
+p.add_argument("--fake-startup-delay", type=float, default=0)
+args, _ = p.parse_known_args()
+
+if args.fake_fail:
+    print("fake failure: model file is broken", flush=True)
+    sys.exit(3)
+
+app = FastAPI()
+started = time.monotonic()
+
+
+def last_user_text(messages) -> str:
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                return c
+            return " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+    return ""
+
+
+@app.get("/health")
+async def health():
+    if time.monotonic() - started < args.fake_startup_delay:
+        return JSONResponse({"status": "loading model"}, status_code=503)
+    return {"status": "ok"}
+
+
+@app.post("/v1/chat/completions")
+async def chat(request: Request):
+    body = await request.json()
+    await asyncio.sleep(float(body.get("fake_delay", 0)))
+    text = last_user_text(body.get("messages", []))
+    if "response_format" in body:
+        m = re.search(r"\[cap:(\w+)\]", text)
+        content = json.dumps({"capability": m.group(1) if m else "chat"})
+    else:
+        content = f"{args.alias}: {text}"
+    if body.get("stream"):
+        async def gen():
+            for piece in (content[: len(content) // 2], content[len(content) // 2 :]):
+                chunk = {"object": "chat.completion.chunk", "model": args.alias,
+                         "choices": [{"index": 0, "delta": {"content": piece}}]}
+                yield f"data: {json.dumps(chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(gen(), media_type="text/event-stream")
+    return {
+        "object": "chat.completion",
+        "model": args.alias,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+@app.post("/v1/messages")
+async def messages(request: Request):
+    body = await request.json()
+    await asyncio.sleep(float(body.get("fake_delay", 0)))
+    content = f"{args.alias}: {last_user_text(body.get('messages', []))}"
+    msg = {"id": "msg_fake", "type": "message", "role": "assistant", "model": args.alias,
+           "content": [{"type": "text", "text": content}], "stop_reason": "end_turn",
+           "usage": {"input_tokens": 1, "output_tokens": 1}}
+    if body.get("stream"):
+        async def gen():
+            start = dict(msg, content=[])
+            yield f"event: message_start\ndata: {json.dumps({'type': 'message_start', 'message': start})}\n\n"
+            delta = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": content}}
+            yield f"event: content_block_delta\ndata: {json.dumps(delta)}\n\n"
+            yield f"event: message_stop\ndata: {json.dumps({'type': 'message_stop'})}\n\n"
+        return StreamingResponse(gen(), media_type="text/event-stream")
+    return msg
+
+
+uvicorn.run(app, host=args.host, port=args.port, log_level="warning")

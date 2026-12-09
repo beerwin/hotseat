@@ -1,0 +1,95 @@
+"""Model registry: which local models exist and what each is good at."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+# Capabilities a task can need. Scores per model are 0-10.
+CAPABILITIES = ("chat", "code", "reasoning", "vision", "tools")
+# Capabilities the router model chooses between when classifying a task.
+TASK_CAPABILITIES = ("code", "reasoning", "chat")
+
+
+class ModelSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    role: Literal["main", "router"] = "main"
+    description: str = ""
+    # Either a Hugging Face repo + file names, or local paths.
+    repo: str | None = None
+    file: str | None = None
+    mmproj: str | None = None
+    path: Path | None = None
+    mmproj_path: Path | None = None
+    ctx: int = 8192
+    vram_mb: int = 0
+    size_mb: int | None = None
+    capabilities: dict[str, int] = Field(default_factory=dict)
+    args: list[str] = Field(default_factory=list)
+
+    @field_validator("capabilities")
+    @classmethod
+    def _known_capabilities(cls, v: dict[str, int]) -> dict[str, int]:
+        unknown = set(v) - set(CAPABILITIES)
+        if unknown:
+            raise ValueError(f"unknown capabilities {sorted(unknown)}; known: {CAPABILITIES}")
+        for name, score in v.items():
+            if not 0 <= score <= 10:
+                raise ValueError(f"capability {name} score {score} is outside 0-10")
+        return v
+
+    @field_validator("args", mode="before")
+    @classmethod
+    def _stringify_args(cls, v):
+        return [str(x) for x in v] if isinstance(v, list) else v
+
+    @model_validator(mode="after")
+    def _has_source(self) -> "ModelSpec":
+        if self.path is None and not (self.repo and self.file):
+            raise ValueError(f"model {self.id}: give either path, or repo and file")
+        return self
+
+    def score(self, capability: str) -> int:
+        return self.capabilities.get(capability, 0)
+
+    def has(self, capability: str) -> bool:
+        return self.score(capability) > 0
+
+
+class Registry:
+    def __init__(self, models: list[ModelSpec]):
+        self.models: dict[str, ModelSpec] = {}
+        for m in models:
+            if m.id in self.models:
+                raise ValueError(f"duplicate model id {m.id}")
+            if m.id == "auto" or m.id.startswith("auto:"):
+                raise ValueError(f"model id {m.id} is reserved")
+            self.models[m.id] = m
+        routers = [m for m in models if m.role == "router"]
+        if len(routers) != 1:
+            raise ValueError(f"registry needs exactly one router model, found {len(routers)}")
+        self.router: ModelSpec = routers[0]
+        if not self.main_models():
+            raise ValueError("registry needs at least one main model")
+
+    def __contains__(self, model_id: str) -> bool:
+        return model_id in self.models
+
+    def get(self, model_id: str) -> ModelSpec:
+        try:
+            return self.models[model_id]
+        except KeyError:
+            raise KeyError(f"unknown model {model_id!r}") from None
+
+    def main_models(self) -> list[ModelSpec]:
+        return [m for m in self.models.values() if m.role == "main"]
+
+
+def load_registry(path: str | Path) -> Registry:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return Registry([ModelSpec(**m) for m in data.get("models", [])])
