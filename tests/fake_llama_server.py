@@ -1,6 +1,7 @@
 """Stand-in for llama-server in tests: same CLI flags, minimal OpenAI/Anthropic endpoints.
 
-Extra flags: --fake-fail (exit at once), --fake-startup-delay S (report "loading" for S seconds).
+Extra flags: --fake-fail (exit at once), --fake-startup-delay S (report "loading" for S seconds),
+--fake-crash-on-request (die on the first chat request, like a GPU reset).
 Request field "fake_delay" makes a completion take that many seconds.
 The classifier request (system prompt "You route tasks...") answers with the capability named by "[cap:x]" in the prompt.
 """
@@ -8,6 +9,7 @@ The classifier request (system prompt "You route tasks...") answers with the cap
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -23,6 +25,7 @@ p.add_argument("--port", type=int, required=True)
 p.add_argument("--alias", default="fake")
 p.add_argument("--fake-fail", action="store_true")
 p.add_argument("--fake-startup-delay", type=float, default=0)
+p.add_argument("--fake-crash-on-request", action="store_true")
 args, _ = p.parse_known_args()
 
 if args.fake_fail:
@@ -52,6 +55,9 @@ async def health():
 
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
+    if args.fake_crash_on_request:
+        print("ggml_vulkan: device lost", flush=True)
+        os._exit(1)
     body = await request.json()
     await asyncio.sleep(float(body.get("fake_delay", 0)))
     text = last_user_text(body.get("messages", []))

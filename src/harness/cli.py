@@ -31,6 +31,7 @@ def serve(
     host: Optional[str] = typer.Option(None, help="Override the listen host."),
     port: Optional[int] = typer.Option(None, help="Override the listen port."),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
+    dump_requests: Optional[Path] = typer.Option(None, help="Write every request body to this folder."),
 ):
     """Run the proxy."""
     import uvicorn
@@ -45,6 +46,8 @@ def serve(
     if not verbose:
         logging.getLogger("httpx").setLevel(logging.WARNING)  # health polls are noise
     cfg, reg = _load(config)
+    if dump_requests:
+        cfg.dump_dir = dump_requests.resolve()
     typer.echo(f"llama-server: {cfg.llama_server_command()[0]}")
     typer.echo(f"models dir:   {cfg.models_path}")
     uvicorn.run(create_app(cfg, reg), host=host or cfg.host, port=port or cfg.port, log_level="warning")

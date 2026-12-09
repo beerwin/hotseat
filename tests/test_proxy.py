@@ -78,3 +78,17 @@ def test_models_and_count_tokens(tmp_path, registry):
         assert {"auto", "auto:code", "general", "router"} <= set(ids)
         n = c.post("/v1/messages/count_tokens", json={"messages": [{"role": "user", "content": "x" * 300}]})
         assert n.json()["input_tokens"] == 100
+
+
+def test_backend_crash_is_reported(tmp_path):
+    from harness.registry import ModelSpec
+
+    from conftest import make_registry
+
+    reg = make_registry(tmp_path, [ModelSpec(id="crashy", path=tmp_path / "dummy.gguf",
+                                             capabilities={"chat": 1}, args=["--fake-crash-on-request"])])
+    with client(tmp_path, reg) as c:
+        r = c.post("/v1/chat/completions", json={"model": "crashy", "messages": [{"role": "user", "content": "x"}]})
+        assert r.status_code == 502
+        msg = r.json()["error"]["message"]
+        assert "exited with code" in msg and "device lost" in msg

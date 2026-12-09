@@ -167,6 +167,13 @@ class ModelManager:
         finally:
             await self.release(lease)
 
+    def crash_report(self, model_id: str) -> str | None:
+        """If the process serving model_id has died, say so with the end of its log."""
+        for srv in (self._main, self._router):
+            if srv is not None and srv.spec.id == model_id and srv.proc is not None and not srv.alive:
+                return f"llama-server for {model_id} exited with code {srv.proc.returncode}:\n{srv.log_tail(12)}"
+        return None
+
     # ---- idle unload -----------------------------------------------------
 
     async def reap_idle(self) -> bool:

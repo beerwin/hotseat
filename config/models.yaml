@@ -30,7 +30,7 @@ models:
     ctx: 32768
     vram_mb: 7200
     capabilities: {chat: 8, reasoning: 6, code: 5, vision: 6, tools: 6}
-    args: [-ngl, 99]
+    args: [-ngl, 99, -ub, 128]
 
   - id: qwen3-coder-30b-a3b
     description: MoE coding model. Attention on the GPU, experts in system RAM.

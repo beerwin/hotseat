@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import itertools
+import json
 import logging
 import time
 
@@ -22,6 +25,7 @@ from ..router import (
     features_from_openai,
 )
 from ..router.classifier import Classifier
+from .normalize import normalize_anthropic, normalize_openai
 
 log = logging.getLogger("harness.api")
 
@@ -51,6 +55,15 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
             await http.aclose()
 
     app = FastAPI(title="local-model-harness", lifespan=lifespan)
+    dump_seq = itertools.count(1)
+
+    def dump(path: str, body: dict) -> None:
+        if cfg.dump_dir is None:
+            return
+        d = cfg.resolve(cfg.dump_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        name = f"{time.strftime('%H%M%S')}-{next(dump_seq):04d}-{path.strip('/').replace('/', '_')}.json"
+        (d / name).write_text(json.dumps(body, indent=1, ensure_ascii=False), encoding="utf-8")
 
     async def proxy(request: Request, path: str, fmt: str) -> Response:
         try:
@@ -59,6 +72,7 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
                 raise ValueError("body must be a JSON object")
         except ValueError as e:
             return error_response(fmt, 400, f"invalid JSON body: {e}", "invalid_request_error")
+        dump(path, body)
 
         features = (features_from_anthropic if fmt == "anthropic" else features_from_openai)(body)
         router: Router = request.app.state.router
@@ -88,12 +102,16 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
         if wait_s > 1:
             log.info("%s ready after %.1fs", decision.model_id, wait_s)
 
-        upstream = dict(body, model=decision.model_id)
+        normalize = normalize_anthropic if fmt == "anthropic" else normalize_openai
+        upstream = dict(normalize(body), model=decision.model_id)
         try:
             resp = await http.send(http.build_request("POST", lease.base_url + path, json=upstream), stream=True)
         except httpx.HTTPError as e:
             await mgr.release(lease)
-            return error_response(fmt, 502, f"{decision.model_id} backend error: {e}")
+            await asyncio.sleep(0.5)  # let a crashing process finish exiting
+            detail = mgr.crash_report(decision.model_id) or f"{type(e).__name__}: {e}"
+            log.error("%s backend error: %s", decision.model_id, detail)
+            return error_response(fmt, 502, f"{decision.model_id} backend error: {detail}")
 
         async def cleanup() -> None:
             await resp.aclose()

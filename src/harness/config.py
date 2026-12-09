@@ -44,6 +44,8 @@ class HarnessConfig(BaseModel):
     # Keep the loaded model if its score is within this many points of the best one.
     swap_hysteresis: int = 1
     session_ttl_s: float = 3600
+    # Debugging: write every incoming request body to this folder.
+    dump_dir: Path | None = None
 
     config_dir: Path = Field(default=Path("."), exclude=True)
 

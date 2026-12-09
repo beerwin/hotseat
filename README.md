@@ -88,6 +88,19 @@ The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router 
 model fully on the GPU, and two 30B-class MoE models whose expert weights stay in RAM (`--n-cpu-moe`).
 Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware.
 
+## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
+
+- **GPU watchdog (TDR).** Windows resets the GPU if a single dispatch runs longer than 2 s, and llama-server
+  dies with it (Event Viewer → System, event 4101 from "Display"). Long prompts with the default batch size
+  did that on the M4000, so GPU models use a smaller physical batch (`-ub 128`). If a backend crashes,
+  the harness returns a 502 with the end of its log, and the next request starts it again.
+- **Speed.** The 9B runs at roughly 13 tokens/s generation and 20–40 tokens/s prompt processing (Vulkan on
+  Maxwell has no fp16 or matrix cores). Short chats are fine. Claude Code's first request is a ~14k-token
+  prompt, which takes several minutes to process.
+- **Thinking.** Qwen3.5 models think before answering by default. The router has `--reasoning off`. For a
+  main model, add `--reasoning off` to its `args`, or send `"chat_template_kwargs": {"enable_thinking": false}`
+  per request.
+
 ## Development
 
 ```bat
