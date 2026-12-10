@@ -143,7 +143,7 @@ def test_reject_with_reason_and_editor_save(tmp_path, qapp):
     wait_for(qapp, lambda: not win.busy)
     assert not (ws / "new.txt").exists()
     assert fake.chat_requests[1]["messages"][-1]["content"].endswith("Their reason: call it notes.txt")
-    assert "rejected" in win.transcript.toPlainText()
+    wait_for(qapp, lambda: "rejected" in win.transcript.toPlainText())  # redrawn on the UI thread
 
     win.open_file(ws / "hello.py")
     ed = win.tabs.currentWidget()
