@@ -21,11 +21,19 @@ harness-gui = "harness.client.gui:main"
 
 [project.optional-dependencies]
 gui = [
+    "pygments>=2.18",
     "pyside6-essentials>=6.12.1",
+    "pyside6-webengine==6.12.1.140",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "pyside6-essentials>=6.12.1"]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "pyside6-essentials>=6.12.1",
+    "pygments>=2.18",
+    "pyside6-webengine==6.12.1.140",
+]
 
 [build-system]
 requires = ["hatchling"]

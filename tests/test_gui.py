@@ -23,6 +23,7 @@ from test_client_core import sse, text_chunk, tool_chunks  # noqa: E402
 
 @pytest.fixture(scope="module")
 def qapp():
+    QApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts)  # before the app: QtWebEngine
     app = QApplication.instance() or QApplication([])
     if os.name == "nt":
         from PySide6.QtGui import QFont
@@ -119,7 +120,7 @@ def test_change_is_reviewed_before_it_is_written(tmp_path, qapp):
     wait_for(qapp, lambda: not win.busy)
     wait_for(qapp, lambda: "Changed the greeting." in win.transcript.toPlainText())
     assert (ws / "hello.py").read_text(encoding="utf-8") == "print('hello')\n"
-    assert win.tabs.currentWidget().toPlainText() == "print('hello')\n"  # open tab reloaded
+    assert win.tabs.currentWidget().editor.toPlainText() == "print('hello')\n"  # open tab reloaded
     assert not win.review.isVisible()
     settle(qapp)
     win.grab().save(str(tmp_path / "done.png"))
@@ -146,7 +147,7 @@ def test_reject_with_reason_and_editor_save(tmp_path, qapp):
     wait_for(qapp, lambda: "rejected" in win.transcript.toPlainText())  # redrawn on the UI thread
 
     win.open_file(ws / "hello.py")
-    ed = win.tabs.currentWidget()
+    ed = win.tabs.currentWidget().editor
     ed.selectAll()
     ed.insertPlainText("print('edited')\n")  # like typing: marks the document modified
     assert win.tabs.tabText(win.tabs.currentIndex()).endswith("●")

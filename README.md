@@ -103,7 +103,12 @@ models about the files in one folder:
 - **Review:** when the model wants to create or change a file, the change appears as a diff with
   **Apply** and **Reject** (add a reason and the model sees it). Tick *Apply changes without asking* to
   skip the review. A change is refused if the file was modified on disk after the model read it.
-- **Right:** opened files, editable; Ctrl+S saves. A file the model changes reloads in its tab.
+- **Right:** opened files. Code is syntax-highlighted (Pygments) and editable; Ctrl+S saves. Markdown
+  and HTML have **Code / Preview / Split**, and the preview follows your edits. The HTML preview is a
+  Chromium view (QtWebEngine) with real CSS, but JavaScript is off and network requests are blocked:
+  only CSS, images and fonts next to the file load, and clicked links open in your browser. Images
+  (PNG, JPEG, GIF, WebP, SVG, BMP, ICO, TIFF) show fitted or at 100%. A file the model changes reloads
+  in its tab.
 - **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders, open **Options**
   (harness settings, models, and on the *Client* tab: the longest answer in tokens, the compaction
   threshold, and reopening the last chat).

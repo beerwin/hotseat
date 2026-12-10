@@ -40,7 +40,8 @@ from .agent import (
 )
 from .history import ChatStore, new_chat_id, title_for
 from .transcript import FAILED, WORKING, Entry, Transcript, render
-from .widgets import TwoLineDelegate
+from .viewers import FileView, kind_for
+from .widgets import TwoLineDelegate, mono_font
 from .workspace import Change, Workspace, WorkspaceError
 
 # Client settings (QSettings keys) and their defaults.
@@ -118,14 +119,6 @@ class MessageBox(QPlainTextEdit):
             self.submitted.emit()
             return
         super().keyPressEvent(ev)
-
-
-class Editor(QPlainTextEdit):
-    def __init__(self, path: Path, rel: str, newline: str):
-        super().__init__()
-        self.path, self.rel, self.newline = path, rel, newline
-        self.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
-        self.setLineWrapMode(QPlainTextEdit.NoWrap)
 
 
 # ---- main window ----------------------------------------------------------------
@@ -258,7 +251,7 @@ class MainWindow(QMainWindow):
         f.setBold(True)
         self.review_title.setFont(f)
         self.diff_view = QPlainTextEdit(readOnly=True)
-        self.diff_view.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.diff_view.setFont(mono_font(10))
         self.diff_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self._diff_hl = DiffHighlighter(self.diff_view.document())
         self.reason_edit = QLineEdit(placeholderText="Reason, if you reject (sent to the model)")
@@ -305,8 +298,10 @@ class MainWindow(QMainWindow):
 
         # editors
         self.tabs = QTabWidget(tabsClosable=True, documentMode=True, movable=True)
+        self.tabs.setUsesScrollButtons(True)
         self.tabs.tabCloseRequested.connect(self._close_tab)
-        empty = QLabel("Double-click a file to open it here.", alignment=Qt.AlignCenter)
+        empty = QLabel("Double-click a file to open it here: code is highlighted, Markdown and HTML\n"
+                       "can be previewed, images are shown.", alignment=Qt.AlignCenter)
         empty.setEnabled(False)
         self.tabs_empty = empty
 
@@ -904,51 +899,48 @@ class MainWindow(QMainWindow):
     def open_file(self, path: Path) -> None:
         if not self.workspace:
             return
-        i = self._editor_for(path.resolve())
+        path = path.resolve()
+        i = self._editor_for(path)
         if i >= 0:
             self.tabs.setCurrentIndex(i)
             return
-        try:
-            text, newline = self.workspace._read_text(path.resolve())
-        except WorkspaceError as e:
-            self.status.showMessage(str(e), 6000)
-            return
-        ed = Editor(path.resolve(), self.workspace.rel(path.resolve()), newline)
-        ed.setPlainText(text)
-        ed.document().setModified(False)
-        ed.document().modificationChanged.connect(lambda _m, ed=ed: self._retitle(ed))
-        i = self.tabs.addTab(ed, path.name)
-        self.tabs.setTabToolTip(i, ed.rel)
+        text = newline = None
+        if kind_for(path) != "image":
+            try:
+                text, newline = self.workspace._read_text(path)
+            except WorkspaceError as e:
+                self.status.showMessage(str(e), 6000)
+                return
+        view = FileView(path, self.workspace.rel(path), text, newline or "\n")
+        view.modification_changed.connect(lambda _m, v=view: self._retitle(v))
+        i = self.tabs.addTab(view, path.name)
+        self.tabs.setTabToolTip(i, view.rel)
         self.tabs.setCurrentIndex(i)
         self.tabs.show()
         self.tabs_empty.hide()
 
-    def _retitle(self, ed: Editor) -> None:
-        i = self.tabs.indexOf(ed)
+    def _retitle(self, view: FileView) -> None:
+        i = self.tabs.indexOf(view)
         if i >= 0:
-            self.tabs.setTabText(i, ed.path.name + (" ●" if ed.document().isModified() else ""))
+            self.tabs.setTabText(i, view.path.name + (" ●" if view.modified else ""))
 
     def save_current(self) -> None:
-        ed = self.tabs.currentWidget()
-        if not isinstance(ed, Editor):
-            return
-        with open(ed.path, "w", encoding="utf-8", newline=ed.newline) as f:
-            f.write(ed.toPlainText())
-        ed.document().setModified(False)
-        self.status.showMessage(f"Saved {ed.rel}", 4000)
+        view = self.tabs.currentWidget()
+        if isinstance(view, FileView) and view.save():
+            self.status.showMessage(f"Saved {view.rel}", 4000)
 
     def _close_tab(self, i: int) -> None:
-        ed = self.tabs.widget(i)
-        if ed.document().isModified():
+        view = self.tabs.widget(i)
+        if view.modified:
             answer = QMessageBox.question(
-                self, "Unsaved changes", f"Save changes to {ed.rel}?",
+                self, "Unsaved changes", f"Save changes to {view.rel}?",
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
             if answer == QMessageBox.Cancel:
                 return
             if answer == QMessageBox.Save:
-                self.tabs.setCurrentIndex(i)
-                self.save_current()
+                view.save()
         self.tabs.removeTab(i)
+        view.deleteLater()
         if self.tabs.count() == 0:
             self.tabs.hide()
             self.tabs_empty.show()
@@ -963,19 +955,19 @@ class MainWindow(QMainWindow):
         i = self._editor_for(path)
         if i < 0:
             return
-        ed = self.tabs.widget(i)
-        if ed.document().isModified():
-            self.status.showMessage(f"{ed.rel} changed on disk; your unsaved edits in the tab were kept", 8000)
+        view = self.tabs.widget(i)
+        if view.modified:
+            self.status.showMessage(f"{view.rel} changed on disk; your unsaved edits in the tab were kept", 8000)
             return
-        text, ed.newline = self.workspace._read_text(path)
-        ed.setPlainText(text)
-        ed.document().setModified(False)
+        if view.kind == "image":
+            view.reload()
+        else:
+            view.reload(*self.workspace._read_text(path))
 
     # ---- closing -----------------------------------------------------------------
 
     def closeEvent(self, ev) -> None:
-        unsaved = [self.tabs.widget(i).rel for i in range(self.tabs.count())
-                   if self.tabs.widget(i).document().isModified()]
+        unsaved = [self.tabs.widget(i).rel for i in range(self.tabs.count()) if self.tabs.widget(i).modified]
         if unsaved:
             answer = QMessageBox.question(
                 self, "Unsaved changes", "Close without saving " + ", ".join(unsaved) + "?",
@@ -1010,6 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--url", default=None, help=f"Harness URL (default {DEFAULT_URL}, from harness.yaml).")
     ap.add_argument("--no-start", action="store_true", help="Don't start the harness if it isn't running.")
     args = ap.parse_args(argv)
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)  # QtWebEngine (HTML preview) needs it first
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Harness")
     win = MainWindow(args.url, args.workspace, auto_start=not args.no_start)

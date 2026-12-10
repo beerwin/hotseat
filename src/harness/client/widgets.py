@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication, QLabel, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 )
+
+
+MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Courier New"]
+_MONO_CSS = ", ".join(f"'{f}'" for f in MONO_FAMILIES)
+
+
+def mono_font(point_size: float = 10) -> QFont:
+    """A good monospace font (Qt's system fixed font on Windows is a thin 9 pt Courier New)."""
+    f = QFont()
+    f.setFamilies(MONO_FAMILIES)
+    f.setStyleHint(QFont.Monospace)
+    f.setPointSizeF(point_size)
+    return f
+
+
+def fix_mono(html: str) -> str:
+    """Qt's Markdown-to-HTML output sets code in Courier New; use the monospace font list instead."""
+    return re.sub(r"font-family:'(Courier New|Courier|monospace)'", f"font-family:{_MONO_CSS}", html)
 
 
 class Hint(QLabel):

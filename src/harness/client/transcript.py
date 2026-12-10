@@ -17,6 +17,8 @@ from PySide6.QtCore import QPointF, QUrl, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QTextDocument
 from PySide6.QtWidgets import QTextBrowser
 
+from .widgets import _MONO_CSS, fix_mono
+
 WORKING, DONE, FAILED = "working", "done", "failed"
 BUSY_URL = QUrl("status:busy")
 GREY = "#868e96"
@@ -105,7 +107,7 @@ def md_html(text: str) -> str:
     doc = QTextDocument()
     doc.setMarkdown(text, _MD_FEATURES)
     m = re.search(r"<body[^>]*>(.*)</body>", doc.toHtml(), re.S)
-    out = m.group(1) if m else html.escape(text)
+    out = fix_mono(m.group(1)) if m else html.escape(text)
     if len(_md_cache) > 400:
         _md_cache.clear()
     _md_cache[text] = out
@@ -200,6 +202,7 @@ class Transcript(QTextBrowser):
 
     def __init__(self):
         super().__init__(openExternalLinks=True)
+        self.document().setDefaultStyleSheet(f"code, pre {{ font-family: {_MONO_CSS}; }}")
         self.frame = 0
         self._images = [self._draw(i) for i in range(self.FRAMES)]
 
