@@ -47,3 +47,19 @@ def registry(tmp_path):
 @pytest.fixture
 def cfg(tmp_path):
     return make_config(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def no_real_harness(request, monkeypatch):
+    """A client window must never start a real harness from a test: it would load the user's real
+    config and router model on the real GPU, next to the harness they may be using. Tests that check
+    starting replace start_harness themselves."""
+    tried = []
+    try:
+        from harness.client.gui import MainWindow
+    except ImportError:  # no GUI dependencies
+        yield
+        return
+    monkeypatch.setattr(MainWindow, "start_harness", lambda self: tried.append(self.base_url))
+    yield
+    assert not tried, f"{request.node.name} would have started a real harness for {tried}"

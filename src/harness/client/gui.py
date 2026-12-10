@@ -1810,6 +1810,7 @@ class MainWindow(QMainWindow):
         if self.agent:
             self.agent.base_url = self.base_url
         self.harness_proc = None
+        self._auto_started = True  # this is the start; the poll below must not auto-start another
         self.start_harness()
         self._poll()
 
@@ -1925,6 +1926,8 @@ class MainWindow(QMainWindow):
                 e.finish(False)
         self._save_chat()
         self.mcp.close()
+        for timer in (self._poll_timer, self._render_timer, self._clock, self._anim):
+            timer.stop()  # a closed window must not poll, and above all not auto-start a harness
         proc = self.harness_proc
         if proc and proc.poll() is None:
             # Let the harness stop itself so it saves the models' KV caches; the window is gone
