@@ -391,3 +391,83 @@ def test_a_chat_stays_on_its_model(ws):
     agent.model = "qwen3.5-9b"  # chosen by hand: always that one
     agent.last_model = "coder"
     assert agent.request_model == "qwen3.5-9b"
+
+
+# ---- the record of what a task did, and checking answers against it ---------------
+
+def test_claims_work_detection():
+    from harness.client.agent import claims_work
+
+    assert claims_work("**Fixes Applied:**\n1. **Reduced Entry Matching diagram size**")
+    assert claims_work("I've updated the legend and fixed the overflow.")
+    assert claims_work("- Fixed the typo in README")
+    assert not claims_work("The function adds two numbers.")
+    assert not claims_work("You could fix this by changing the viewBox.")
+    assert not claims_work("Swapped the operands.")  # plain answers stay unchecked unless they list fixes
+    assert claims_work("I've swapped the operands.") and claims_work("We have rewritten the intro.")
+    assert claims_work("I made the boxes smaller.") and claims_work("I then swapped them.")
+    assert not claims_work("I've analyzed the HTML and found three issues.")
+    assert not claims_work("I have checked the file; it looks fine.")
+
+
+def test_record_and_the_running_change_list(ws, tmp_path):
+    script = Script(
+        sse(*tool_chunks("c1", "edit_file", {"path": "src/app.py", "old_text": "a + b", "new_text": "b + a"})),
+        sse(*tool_chunks("c2", "write_file", {"path": "notes.md", "content": "hi\n"})),
+        sse(text_chunk("Swapped the operands and wrote notes.")),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("swap and note", events.append)
+    third = script.requests[2]["messages"][-1]["content"]
+    assert third.endswith("Changes made so far in this task: edited src/app.py (+1 -1); created notes.md (+1 -0).")
+    assert events[-1].record == ["edited src/app.py (+1 -1)", "created notes.md (+1 -0)"]
+
+
+def test_an_overstated_answer_is_sent_back_and_the_missing_change_made(ws, tmp_path):
+    from harness.client.agent import Checked, Checking
+
+    script = Script(
+        sse(*tool_chunks("c1", "edit_file", {"path": "src/app.py", "old_text": "a + b", "new_text": "b + a"})),
+        sse(text_chunk("**Fixes Applied:**\n1. Swapped the operands\n2. Added notes.md")),
+        sse(*tool_chunks("c2", "write_file", {"path": "notes.md", "content": "hi\n"})),
+        sse(text_chunk("Swapped the operands in add and created notes.md.")),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("swap and note", events.append)
+    assert Checking(["edited src/app.py (+1 -1)"]) in events
+    check = script.requests[2]["messages"][-1]
+    assert check["role"] == "user" and "- edited src/app.py (+1 -1)" in check["content"]
+    assert (tmp_path / "notes.md").read_text(encoding="utf-8") == "hi\n"
+    assert Checked(False, changed=True) in events
+    assert events[-1].record == ["edited src/app.py (+1 -1)", "created notes.md (+1 -0)"]
+
+
+def test_a_matching_answer_is_verified_and_the_check_leaves_no_trace(ws):
+    from harness.client.agent import Checked
+
+    script = Script(
+        sse(*tool_chunks("c1", "edit_file", {"path": "src/app.py", "old_text": "a + b", "new_text": "b + a"})),
+        sse(text_chunk("I've swapped the operands in add.")),
+        sse(text_chunk("Verified.")),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("swap", events.append)
+    assert Checked(True) in events and events[-1] == Finished()
+    assert agent.messages[-1] == {"role": "assistant", "content": "I've swapped the operands in add."}
+    assert len(script.requests) == 3
+
+
+def test_answers_are_checked_once_and_not_when_turned_off(ws):
+    script = Script(sse(text_chunk("I've fixed it.")), sse(text_chunk("I've fixed it, really.")))
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("fix it", events.append)
+    assert len(script.requests) == 2 and "no files were changed" in script.requests[1]["messages"][-1]["content"]
+    off = Script(sse(text_chunk("I've fixed it.")))
+    agent = make_agent(ws, off)
+    agent.check_answers = False
+    agent.send("fix it", events.append)
+    assert len(off.requests) == 1

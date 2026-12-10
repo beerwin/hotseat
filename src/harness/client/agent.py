@@ -190,10 +190,50 @@ def system_prompt(ws: Workspace) -> str:
         f"{ws.root}. Use the tools to look at files before you answer questions about them, "
         "and to create or change files when the user asks. Paths are relative to that folder; "
         "nothing outside it can be reached. Read a file before editing it. Use edit_file for small "
-        "changes and write_file for new files or full rewrites. The user approves every change, and "
-        "may reject one with a reason; then adjust and try again or ask. Keep answers short and "
-        "say what you changed."
+        "changes and write_file for new files or full rewrites. The user may review a change and reject "
+        "it with a reason; then adjust and try again or ask. Keep answers short. When you finish, report "
+        "only what you actually did with the tools in this task: a change counts once its tool result "
+        "says Done. Issues you found but didn't fix are findings, not fixes, and say what you didn't "
+        "check (for example, that you didn't render a page)."
     )
+
+
+# Phrases that present work as done. The final answer gets checked against the record when it has one.
+_LOOKED = {"analyzed", "analysed", "checked", "reviewed", "looked", "examined", "identified", "found", "read",
+           "noticed", "inspected", "verified", "tested", "searched", "explored", "listed", "seen", "considered",
+           "confirmed", "investigated", "compared", "studied", "observed", "scanned", "traced", "tried",
+           "kept", "left", "been", "had", "used", "focused"}
+_PERFECT = re.compile(r"\b(?:I|we)(?:'ve|\s+have)\s+(?:also\s+|now\s+|just\s+|already\s+)?([a-z]+(?:ed|en|ten|wn|de|ne))\b",
+                      re.I)
+_CLAIMS = re.compile(
+    r"\b(?:I|we)\s+(?:\w+\s+){0,2}?(?:fixed|changed|updated|applied|added|removed|reduced|"
+    r"improved|adjusted|renamed|created|rewrote|rewritten|replaced|tightened|moved|deleted|edited|corrected|"
+    r"refactored|implemented|converted|resized|restyled|made|swapped|wrote|set)\b"
+    r"|\b(?:fixes|changes|edits|improvements)\s+(?:applied|made|implemented)\b"
+    r"|^\s*(?:[-*]|\d+[.)])\s*(?:\*\*)?(?:Fixed|Changed|Updated|Added|Removed|Reduced|Improved|Adjusted|"
+    r"Renamed|Created|Rewrote|Replaced|Tightened|Moved|Deleted|Edited|Corrected|Refactored|Implemented|"
+    r"Converted|Resized|Restyled)\b",
+    re.I | re.M)
+
+
+def claims_work(text: str) -> bool:
+    """Does an answer present changes as done? (Then the client checks it against the record.)"""
+    text = text or ""
+    if _CLAIMS.search(text):
+        return True
+    return any(m.group(1).lower() not in _LOOKED for m in _PERFECT.finditer(text))
+
+
+CHECK_PROMPT = (
+    "[Automatic check from the client, not from the user] Compare your answer with this record of what "
+    "the tools actually did in this task:\n{record}\n\n"
+    "If your answer describes changes that are not in the record, make those changes now with the tools "
+    "(the ones that are still right to make), then give a corrected summary. If you only found an "
+    "issue, call it a finding. If your answer matches the record, reply with just the word: Verified")
+
+
+def _is_verified(text: str) -> bool:
+    return re.sub(r"[\s*_.!`]", "", text or "").lower() == "verified"
 
 
 # ---- events sent to the UI ---------------------------------------------------
@@ -290,13 +330,29 @@ class Compacted:
 
 
 @dataclass
+class Checking:
+    """The final answer claims work; the model is asked to compare it with `record` (and finish it)."""
+    record: list[str]
+
+
+@dataclass
+class Checked:
+    """The check's outcome: `verified` (the answer matched; its reply is dropped) or the model
+    worked on (`changed`: it made more changes) or corrected its answer."""
+    verified: bool
+    changed: bool = False
+
+
+@dataclass
 class Finished:
     cancelled: bool = False
     error: str | None = None
+    record: list[str] = field(default_factory=list, compare=False)  # what the tools did this task
 
 
 Event = (RequestStarted | Routed | TextDelta | ReasoningDelta | ContentReplaced | ToolCallDelta | ToolStarted
-         | ToolOutput | ToolFinished | Stats | Compacting | CompactProgress | Compacted | Finished)
+         | ToolOutput | ToolFinished | Stats | Compacting | CompactProgress | Compacted | Checking | Checked
+         | Finished)
 
 SUMMARY_PROMPT = (
     "You compact a conversation between a user and an assistant that works on the files in a folder. "
@@ -380,6 +436,8 @@ class Agent:
         self.model_ctx = model_ctx or {}             # model id -> context size (from /v1/models)
         self.last_model: str | None = None           # the model the harness last routed to
         self._ctx_at: tuple[int, int] | None = None  # (len(messages), context tokens) measured last
+        self.check_answers = True                    # check a final answer that claims work against the record
+        self.record: list[str] = []                  # what the tools did in the current task (one send)
         self.messages: list[dict] = []
         self._cancel = threading.Event()
         self._resp: httpx.Response | None = None
@@ -456,7 +514,10 @@ class Agent:
     def send(self, text: str, on_event: Callable[[Event], None], content=None) -> None:
         """`content`: the message as built with attachments (a string or content parts); default `text`."""
         self._cancel.clear()
+        self.record = []
         self.messages.append({"role": "user", "content": content if content is not None else text})
+        check_at: int | None = None       # index of the check message, once the answer was checked
+        record_at_check = 0
         try:
             for step in range(1, self.max_steps + 1):
                 if self._needs_compaction():
@@ -474,22 +535,33 @@ class Agent:
                     msg["tool_calls"] = calls
                 self.messages.append(msg)
                 if not calls:
-                    on_event(Finished())
+                    if check_at is None and self.check_answers and claims_work(turn.content):
+                        check_at, record_at_check = len(self.messages), len(self.record)
+                        on_event(Checking(list(self.record)))
+                        listed = "\n".join(f"- {r}" for r in self.record) or "- no files were changed and no commands were run"
+                        self.messages.append({"role": "user", "content": CHECK_PROMPT.format(record=listed)})
+                        continue
+                    if check_at is not None and check_at == len(self.messages) - 2 and _is_verified(turn.content):
+                        del self.messages[check_at:]          # keep the context as it was
+                        on_event(Checked(True))
+                    elif check_at is not None:
+                        on_event(Checked(False, changed=len(self.record) > record_at_check))
+                    on_event(Finished(record=list(self.record)))
                     return
                 for call in calls:
                     self._check_cancel()
                     result = self._run_tool(call, on_event)
                     self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-            on_event(Finished(error=f"stopped after {self.max_steps} steps"))
+            on_event(Finished(error=f"stopped after {self.max_steps} steps", record=list(self.record)))
         except Cancelled:
             self._drop_dangling_tool_calls()
-            on_event(Finished(cancelled=True))
+            on_event(Finished(cancelled=True, record=list(self.record)))
         except Exception as e:  # network errors, harness errors
             self._drop_dangling_tool_calls()
             if self._cancel.is_set():
-                on_event(Finished(cancelled=True))
+                on_event(Finished(cancelled=True, record=list(self.record)))
             else:
-                on_event(Finished(error=str(e) or type(e).__name__))
+                on_event(Finished(error=str(e) or type(e).__name__, record=list(self.record)))
 
     def compact(self, on_event: Callable[[Event], None]) -> None:
         """Compact now (the Compact button). Ends with Finished like `send`."""
@@ -728,8 +800,28 @@ class Agent:
             ok, summary, result = False, str(e), f"Error: {e}"
         except TypeError as e:
             ok, summary, result = False, "bad arguments", f"Error: bad arguments for {name}: {e}"
+        entry = self._record_entry(name, args, ok, summary)
+        if entry:
+            self.record.append(entry)
+            if name in WRITE_TOOLS and ok:
+                result += "\nChanges made so far in this task: " + "; ".join(self.record) + "."
         on_event(ToolFinished(call["id"], name, ok, summary, result))
         return result
+
+    def _record_entry(self, name: str, args: dict, ok: bool, summary: str) -> str:
+        """One line for the record of what this task did; "" for reads and other lookups."""
+        if name in WRITE_TOOLS:
+            path = args.get("path", "")
+            if ok:
+                return "" if summary == "no change" else summary
+            return f"change to {path} {'rejected by the user' if summary == 'rejected' else 'not made: ' + summary}"
+        if name == "run_command":
+            cmd = _first_line(str(args.get("command", "")), 70)
+            return f"ran `{cmd}` ({summary})" if ok or summary.startswith(("exit", "timed")) else \
+                f"did not run `{cmd}` ({summary})"
+        if self.mcp is not None and self.mcp.find(name) is not None:
+            return f"called {name}" + ("" if ok else f" (failed: {summary})")
+        return ""
 
     def _skill_tool(self, name: str, args: dict) -> tuple[bool, str, str]:
         from .skills import SkillError, instructions, read_file

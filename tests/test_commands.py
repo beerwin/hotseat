@@ -172,7 +172,10 @@ def test_options_tools_tab(tmp_path, qapp):
     dlg.t_allow.setPlainText("git status\n\nuv run pytest\n")
     dlg.t_timeout.setValue(60)
     dlg.t_guard.setChecked(False)
+    assert dlg.t_check.isChecked()                          # checking answers: on by default
+    dlg.t_check.setChecked(False)
     dlg._save()
+    assert str(client.value("tools/check_answers")).lower() == "false"
     assert disabled_tools(client) == {"run_command"}
     cmd = command_settings(client)
     assert cmd.approval == "allowlist" and cmd.allowlist == ["git status", "uv run pytest"] and cmd.timeout_s == 60

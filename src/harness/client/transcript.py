@@ -29,7 +29,7 @@ _MD_FEATURES = QTextDocument.MarkdownFeature(
 
 @dataclass
 class Entry:
-    kind: str                      # user | assistant | tool | compact | error | info
+    kind: str                      # user | assistant | tool | compact | check | record | error | info
     text: str = ""
     reasoning: str = ""
     model: str = ""
@@ -294,6 +294,10 @@ def render(entries: list[Entry], now: float | None = None) -> str:
             out.append(f"<p>{line}</p>")
             if e.details.get("summary") and "summary" in e.expanded:
                 out.append(_block(e.details["summary"]))
+        elif e.kind == "check":
+            out.append(f"<p>{marker(e)}{html.escape(e.text or 'Checking the answer against the record')}{stats}</p>")
+        elif e.kind == "record":
+            out.append(f'<p style="color:{theme.current().muted}">{html.escape(e.text)}</p>')
         elif e.kind == "error":
             out.append(f'<p>{marker(Entry("error", status=FAILED))}<b>Error:</b> {html.escape(e.text)}</p>')
     return "\n".join(out)
@@ -376,7 +380,7 @@ def chat_markdown(entries: list[Entry], title: str) -> str:
             label = _tool_label(e.tool.get("name", ""), e.tool.get("args", {}))
             summary = e.tool.get("summary", "")
             out += [f"- {mark} `{label}`" + (f" — {summary}" if summary else ""), ""]
-        elif e.kind == "compact":
+        elif e.kind in ("compact", "check", "record"):
             out += [f"> {e.text}", ""]
         elif e.kind == "error":
             out += [f"> **Error:** {e.text}", ""]

@@ -209,7 +209,14 @@ models about the files in one folder:
 - **Review:** *Apply file changes without asking* (the toolbar's double tick) is on by default, so
   ordinary file changes apply as the model makes them. Changes the safety check flags, calls to MCP
   servers set to ask, and commands still ask. Turn it off (remembered) to review each change as a diff
-  with **Apply** and **Reject** (add a reason and the model sees it). A change is refused if the file was modified on disk after the model read it.
+  with **Apply** and **Reject** (add a reason and the model sees it).
+- **What was done:** under a task's last answer, a grey line lists what the tools actually did: files
+  created or edited (+/− lines), changes rejected or refused, commands run and their exit codes, MCP
+  calls. The model sees the same list after each file change. When an answer says something was changed
+  or fixed, the model is shown that record and asked to compare: if it claimed more, it makes the
+  missing changes or corrects the answer; if it matched, its "Verified" is dropped and only a ✓ line
+  remains. That costs one short request (usually 10–40 s; the prompt is cached). Turn it off in
+  Options › Tools › Answers. A change is refused if the file was modified on disk after the model read it.
 - **Right:** opened files. Code is syntax-highlighted (Pygments) and editable; Ctrl+S saves. Markdown
   and HTML have **Code / Preview / Split**, and the preview follows your edits. The HTML preview is a
   Chromium view (QtWebEngine) with real CSS, but JavaScript is off and network requests are blocked:

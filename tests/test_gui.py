@@ -639,3 +639,23 @@ def test_file_changes_apply_without_asking_by_default_and_the_choice_is_remember
     again, _ = window(tmp_path, FakeHarness(), qapp)       # same settings file
     assert not again.act_auto_apply.isChecked() and not again._auto_approve
     again.close()
+
+
+def test_the_record_and_the_check_show_in_the_transcript(tmp_path, qapp):
+    from harness.client.transcript import render
+
+    fake = FakeHarness(
+        sse(*tool_chunks("c1", "edit_file", {"path": "hello.py", "old_text": "hi", "new_text": "hello"})),
+        sse(text_chunk("I've changed the greeting to hello.")),
+        sse(text_chunk("Verified")))
+    win, ws = window(tmp_path, fake, qapp)
+    ask(win, "greet with hello")
+    wait_for(qapp, lambda: not win.busy)
+    kinds = [e.kind for e in win.entries]
+    assert kinds[-3:] == ["assistant", "check", "record"], kinds
+    assert not any(e.kind == "assistant" and "Verified" in e.text for e in win.entries)
+    assert win.entries[-2].text == "Checked: the answer matches what was done"
+    assert win.entries[-1].text == "Done in this task: edited hello.py (+1 -1)"
+    html = render(win.entries)
+    assert "Done in this task: edited hello.py (+1 -1)" in html and "matches what was done" in html
+    win.close()

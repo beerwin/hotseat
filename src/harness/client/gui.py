@@ -40,7 +40,7 @@ except ImportError:  # moved to QtGui in some builds
     from PySide6.QtGui import QFileSystemModel
 
 from .agent import (
-    WRITE_TOOLS, Agent, CompactProgress, Compacted, Compacting, ContentReplaced, Event, Finished,
+    WRITE_TOOLS, Agent, Checked, Checking, CompactProgress, Compacted, Compacting, ContentReplaced, Event, Finished,
     ReasoningDelta, RequestStarted, Routed, Stats, TextDelta, ToolCallDelta, ToolFinished, ToolOutput, ToolStarted,
 )
 from .attachments import AttachError, Attachment, build_content, human_size
@@ -1177,6 +1177,7 @@ class MainWindow(QMainWindow):
         self.agent.max_tokens = client_setting(self.settings, "client/max_tokens")
         self.agent.compact_threshold = client_setting(self.settings, "client/compact_percent") / 100
         self.agent.model_ctx = self.model_ctx
+        self.agent.check_answers = str(self.settings.value("tools/check_answers", True)).lower() not in ("false", "0")
 
     def new_chat(self) -> None:
         if self.busy or not self.agent:
@@ -1418,8 +1419,30 @@ class MainWindow(QMainWindow):
             self._compact_entry = None
             self._update_context()
             self._save_chat()
+        elif isinstance(ev, Checking):
+            self._end_step()
+            self._check_entry = Entry.working("check", text="Checking the answer against what was actually done")
+            self.entries.append(self._check_entry)
+        elif isinstance(ev, Checked):
+            e = getattr(self, "_check_entry", None) or Entry.working("check")
+            if ev.verified:
+                if self._step in self.entries:   # the model's "Verified": nothing to read
+                    self.entries.remove(self._step)
+                self._step = None
+                e.text = "Checked: the answer matches what was done"
+            elif ev.changed:
+                e.text = "Checked: the answer claimed more than was done; the model made the missing changes"
+            else:
+                e.text = "Checked: the answer claimed more than was done; the model corrected it"
+            e.finish(True)
+            self._check_entry = None
         elif isinstance(ev, Finished):
             self._end_step(ok=not (ev.error or ev.cancelled))
+            if getattr(self, "_check_entry", None):  # stopped or failed during the check
+                self._check_entry.finish(False)
+                self._check_entry = None
+            if ev.record:
+                self.entries.append(Entry("record", "Done in this task: " + " · ".join(ev.record)))
             for e in self.entries:  # anything still running ended with the turn
                 if e.status == WORKING:
                     e.finish(not (ev.error or ev.cancelled))

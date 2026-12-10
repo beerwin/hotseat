@@ -392,6 +392,9 @@ class OptionsDialog(QDialog):
         al.addWidget(common_btn, 0, Qt.AlignLeft)
         self.t_guard = QCheckBox("Refuse dangerous commands, file changes and MCP calls automatically")
         self.t_guard.setChecked(cmd.guard)
+        self.t_check = QCheckBox("Check answers that claim work against what the tools actually did")
+        self.t_check.setChecked(self.client is None or
+                                str(self.client.value("tools/check_answers", True)).lower() not in ("false", "0"))
         self.t_timeout = QSpinBox(minimum=5, maximum=86400, singleStep=30, suffix=" s")
         self.t_timeout.setValue(cmd.timeout_s)
         self.t_output = QSpinBox(minimum=4, maximum=4096, singleStep=16, suffix=" KB")
@@ -399,6 +402,10 @@ class OptionsDialog(QDialog):
         form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your account's permissions, in the open folder."))
         form.addRow("Ask first", _with_hint(self.t_approval, "Commands can change or delete anything your account can. "
                                             "The toolbar's 'apply file changes without asking' doesn't cover commands; only this does."))
+        form.addRow("Answers", _with_hint(self.t_check, "When a final answer says something was changed or fixed, "
+                                          "the model is shown the record of what its tools did. If the answer "
+                                          "claimed more, it makes the missing changes or corrects the answer; "
+                                          "if it matched, nothing is added. Costs one short extra request."))
         form.addRow("Safety check", _with_hint(self.t_guard, "Looks through every command, including chains, pipelines, "
                                                "nested shells, encoded PowerShell and escapes, for recursive or system-wide "
                                                "deletes, disk, registry, service, account and security changes, hidden or "
@@ -1182,6 +1189,7 @@ class OptionsDialog(QDialog):
             self.client.setValue("tools/disabled", sorted(k for k, box in self.t_boxes.items() if not box.isChecked()))
             self.client.setValue("commands/shell", self.t_shell.currentData())
             self.client.setValue("commands/guard", self.t_guard.isChecked())
+            self.client.setValue("tools/check_answers", self.t_check.isChecked())
             self.client.setValue("commands/approval", self.t_approval.currentData())
             self.client.setValue("commands/allowlist",
                                  [ln.strip() for ln in self.t_allow.toPlainText().splitlines() if ln.strip()])
