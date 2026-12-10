@@ -106,8 +106,11 @@ async def keepalive_stream(
                 tail = (tail + chunk)[-2:]
                 yield chunk
     finally:
-        if nxt is not None and not nxt.done():
-            nxt.cancel()
+        if nxt is not None:
+            if not nxt.done():
+                nxt.cancel()
+            elif not nxt.cancelled():
+                nxt.exception()  # mark it retrieved (e.g. StopAsyncIteration when the client left at the end)
         if start.done():
             if lease is None and not start.cancelled() and start.exception() is None:
                 lease, resp = start.result()

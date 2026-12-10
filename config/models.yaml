@@ -47,7 +47,9 @@ models:
     capabilities: {code: 9, tools: 8, chat: 5, reasoning: 5}
     # 48 full-attention layers: an f16 KV cache for 64k tokens would take 6 GB, so it is q8_0.
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 1024, -t, 24, -tb, 46,
-           -fa, "on", -ctk, q8_0, -ctv, q8_0]
+           -fa, "on", -ctk, q8_0, -ctv, q8_0,
+           # Qwen's recommended sampling for Qwen3-Coder (defaults; a request's own values win).
+           --temp, 0.7, --top-p, 0.8, --top-k, 20, --repeat-penalty, 1.05]
 
   - id: qwen3.5-35b-a3b
     description: Largest general model (MoE, experts in RAM). Best reasoning; sees images.

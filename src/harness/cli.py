@@ -133,3 +133,18 @@ def status(config: Optional[Path] = ConfigOpt):
 
 if __name__ == "__main__":
     app()
+
+
+@app.command()
+def gui(
+    workspace: Optional[Path] = typer.Argument(None, help="Folder the model may read and change."),
+    url: Optional[str] = typer.Option(None, help="Harness URL (default http://127.0.0.1:8642 or $HARNESS_URL)."),
+):
+    """Open the desktop client."""
+    try:
+        from .client.gui import DEFAULT_URL, main
+    except ImportError as e:
+        typer.echo(f"The desktop client needs PySide6: uv sync --extra gui ({e})", err=True)
+        raise typer.Exit(1)
+    args = [str(workspace)] if workspace else []
+    raise typer.Exit(main([*args, "--url", url or DEFAULT_URL]))

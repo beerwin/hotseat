@@ -69,6 +69,23 @@ The launcher also tells Claude Code the context window (`CLAUDE_CODE_MAX_CONTEXT
 models' context) and caps output at 8k tokens. Claude Code's own system prompt is ~18k tokens; with a
 smaller window it compacts after almost every turn, and every compaction re-reads the whole prompt.
 
+**Desktop client:** `uv run harness gui [FOLDER]` opens a native window (Qt) for chatting with the local
+models about the files in one folder:
+
+- **Left:** the folder's files. Double-click to open one; right-click to insert its path into your message.
+- **Middle:** the chat. Each reply is headed by the model that answered and why it was chosen (for
+  example `coder · rule:code`), with a line for every file the model looked at or changed. While a model
+  loads or reads a long prompt, the status bar counts the seconds.
+- **Review:** when the model wants to create or change a file, the change appears as a diff with
+  **Apply** and **Reject** (add a reason and the model sees it). Tick *Apply changes without asking* to
+  skip the review. A change is refused if the file was modified on disk after the model read it.
+- **Right:** opened files, editable; Ctrl+S saves. A file the model changes reloads in its tab.
+- **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders. If the harness isn't
+  running, *Start harness* starts it in the background (it stops when the window closes).
+
+The model can only reach files inside the chosen folder: it can list, read, search, create and edit
+them. It cannot run commands. Use `--url` (or `HARNESS_URL`) to point the client at a harness elsewhere.
+
 **OpenAI-compatible tools:** base URL `http://127.0.0.1:8642/v1`, any API key, model `auto`.
 
 ```bash
@@ -85,6 +102,7 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `harness pull <id>... \| --all` | download model files |
 | `harness route "<task>" [--tools] [--image] [--model auto:code]` | dry run: which model would serve it |
 | `harness status` | what the running proxy has loaded |
+| `harness gui [folder]` | the desktop client |
 
 HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate).
 

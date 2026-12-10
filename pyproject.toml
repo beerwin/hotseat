@@ -16,9 +16,15 @@ dependencies = [
 
 [project.scripts]
 harness = "harness.cli:app"
+harness-gui = "harness.client.gui:main"
+
+[project.optional-dependencies]
+gui = [
+    "pyside6-essentials>=6.12.1",
+]
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pyside6-essentials>=6.12.1"]
 
 [build-system]
 requires = ["hatchling"]

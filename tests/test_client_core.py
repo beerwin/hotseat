@@ -1,0 +1,241 @@
+"""Workspace file tools and the client's agent loop (no GUI, no real model)."""
+
+import json
+
+import httpx
+import pytest
+
+from harness.client.agent import (
+    Agent, Finished, Routed, TextDelta, ToolFinished, ToolStarted,
+)
+from harness.client.workspace import Workspace, WorkspaceError
+
+
+@pytest.fixture
+def ws(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (tmp_path / "notes.txt").write_bytes(b"line one\r\nline two\r\n")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref", encoding="utf-8")
+    return Workspace(tmp_path)
+
+
+# ---- workspace -------------------------------------------------------------
+
+def test_paths_cannot_leave_the_workspace(ws, tmp_path):
+    for bad in ["../x.txt", str(tmp_path.parent / "x.txt"), "src/../../x"]:
+        with pytest.raises(WorkspaceError, match="outside the workspace"):
+            ws.resolve(bad)
+    assert ws.resolve("src/app.py") == tmp_path / "src" / "app.py"
+
+
+def test_list_read_search(ws):
+    assert ws.list_files().splitlines() == [".git/", "src/", "notes.txt"]
+    rec = ws.list_files(recursive=True).splitlines()
+    assert "src/app.py" in rec and not any(r.startswith(".git") for r in rec)
+    assert ws.read_file("notes.txt") == "line one\nline two"
+    assert ws.read_file("src/app.py", offset=2, limit=1) == "[lines 2-2 of 2]\n    return a + b"
+    assert ws.search(r"return") == "src/app.py:2: return a + b"
+    with pytest.raises(WorkspaceError, match="does not exist"):
+        ws.read_file("missing.py")
+
+
+def test_binary_files_are_refused(ws, tmp_path):
+    (tmp_path / "img.bin").write_bytes(b"\x89PNG\0\0\0")
+    with pytest.raises(WorkspaceError, match="binary"):
+        ws.read_file("img.bin")
+
+
+def test_edit_keeps_crlf_and_shows_a_diff(ws, tmp_path):
+    ch = ws.prepare_edit("notes.txt", "line two", "line 2")
+    assert ch.summary == "edit notes.txt (+1 -1)"
+    assert "-line two\n+line 2\n" in ch.diff
+    assert ws.apply(ch) == "edited notes.txt (+1 -1)"
+    assert (tmp_path / "notes.txt").read_bytes() == b"line one\r\nline 2\r\n"
+
+
+def test_edit_needs_a_unique_match(ws):
+    with pytest.raises(WorkspaceError, match="not found"):
+        ws.prepare_edit("src/app.py", "nope", "x")
+    ws.apply(ws.prepare_write("dup.txt", "a\na\n"))
+    with pytest.raises(WorkspaceError, match="occurs 2 times"):
+        ws.prepare_edit("dup.txt", "a", "b")
+    assert ws.prepare_edit("dup.txt", "a", "b", replace_all=True).new == "b\nb\n"
+
+
+def test_write_creates_folders_and_refuses_stale_changes(ws, tmp_path):
+    ch = ws.prepare_write("docs/new/readme.md", "# Hi\n")
+    assert ch.created and ch.diff.startswith("--- /dev/null")
+    ws.apply(ch)
+    assert (tmp_path / "docs" / "new" / "readme.md").read_text(encoding="utf-8") == "# Hi\n"
+
+    stale = ws.prepare_edit("src/app.py", "a + b", "b + a")
+    (tmp_path / "src" / "app.py").write_text("changed meanwhile\n", encoding="utf-8")
+    with pytest.raises(WorkspaceError, match="changed on disk"):
+        ws.apply(stale)
+
+
+# ---- agent loop with a scripted backend -----------------------------------------
+
+def sse(*chunks) -> bytes:
+    out = b": keepalive\n\n"
+    for c in chunks:
+        out += b"data: " + json.dumps(c).encode() + b"\n\n"
+    return out + b"data: [DONE]\n\n"
+
+
+def text_chunk(t):
+    return {"choices": [{"index": 0, "delta": {"content": t}}]}
+
+
+def tool_chunks(call_id, name, args):
+    s = json.dumps(args)
+    half = len(s) // 2
+    return [
+        {"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": call_id, "type": "function", "function": {"name": name, "arguments": s[:half]}}]}}]},
+        {"choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": s[half:]}}]}}]},
+    ]
+
+
+class Script:
+    """Answers each /v1/chat/completions with the next scripted SSE body; records requests."""
+
+    def __init__(self, *bodies):
+        self.bodies = list(bodies)
+        self.requests: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(json.loads(request.content))
+        return httpx.Response(200, content=self.bodies.pop(0), headers={
+            "content-type": "text/event-stream", "x-harness-model": "coder", "x-harness-route": "rule:code"})
+
+
+def make_agent(ws, script, approve=lambda ch: (True, "")):
+    return Agent("http://harness", ws, approve, http=httpx.Client(transport=httpx.MockTransport(script)))
+
+
+def test_agent_reads_then_edits_with_approval(ws, tmp_path):
+    script = Script(
+        sse(*tool_chunks("c1", "read_file", {"path": "src/app.py"})),
+        sse(*tool_chunks("c2", "edit_file", {"path": "src/app.py", "old_text": "a + b", "new_text": "b + a"})),
+        sse(text_chunk("Swapped "), text_chunk("the operands.")),
+    )
+    seen_changes = []
+    agent = make_agent(ws, script, approve=lambda ch: (seen_changes.append(ch.summary) or True, ""))
+    events = []
+    agent.send("swap the operands in add", events.append)
+
+    assert (tmp_path / "src" / "app.py").read_text(encoding="utf-8") == "def add(a, b):\n    return b + a\n"
+    assert seen_changes == ["edit src/app.py (+1 -1)"]
+    assert Routed("coder", "rule:code") in events
+    assert [e.name for e in events if isinstance(e, ToolStarted)] == ["read_file", "edit_file"]
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "Swapped the operands."
+    assert events[-1] == Finished()
+    # The model saw the file content and the edit result.
+    second = script.requests[1]["messages"]
+    assert second[0]["role"] == "system" and "def add" in second[-1]["content"]
+    assert script.requests[2]["messages"][-1]["content"].startswith("Done: edited src/app.py")
+    assert agent.messages[-1] == {"role": "assistant", "content": "Swapped the operands."}
+
+
+def test_rejected_change_is_reported_to_the_model(ws, tmp_path):
+    script = Script(
+        sse(*tool_chunks("c1", "write_file", {"path": "x.txt", "content": "hi"})),
+        sse(text_chunk("OK, I left it.")),
+    )
+    agent = make_agent(ws, script, approve=lambda ch: (False, "wrong file"))
+    events = []
+    agent.send("write x", events.append)
+    assert not (tmp_path / "x.txt").exists()
+    assert ToolFinished("c1", "write_file", False, "rejected") in events
+    assert script.requests[1]["messages"][-1]["content"] == "The user rejected this change to x.txt. Their reason: wrong file"
+
+
+def test_tool_errors_go_back_to_the_model(ws):
+    script = Script(
+        sse(*tool_chunks("c1", "read_file", {"path": "../../etc/passwd"})),
+        sse(text_chunk("I can't read that.")),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("read passwd", events.append)
+    assert script.requests[1]["messages"][-1]["content"].startswith("Error: ../../etc/passwd is outside the workspace")
+    assert events[-1] == Finished()
+
+
+def test_harness_errors_end_the_turn(ws):
+    def fail(request):
+        return httpx.Response(503, json={"error": {"message": "could not load coder"}})
+
+    agent = Agent("http://h", ws, lambda ch: (True, ""), http=httpx.Client(transport=httpx.MockTransport(fail)))
+    events = []
+    agent.send("hi", events.append)
+    assert events[-1] == Finished(error="harness returned 503: could not load coder")
+
+    script = Script(b'data: {"error": {"message": "context too long"}}\n\n')
+    events = []
+    make_agent(ws, script).send("hi", events.append)
+    assert events[-1] == Finished(error="context too long")
+
+
+def test_cancel_during_approval_leaves_valid_history(ws, tmp_path):
+    script = Script(sse(*tool_chunks("c1", "write_file", {"path": "x.txt", "content": "hi"})))
+    holder = {}
+
+    def approve(ch):
+        holder["agent"].cancel()
+        return True, ""
+
+    agent = holder["agent"] = make_agent(ws, script, approve)
+    events = []
+    agent.send("write x", events.append)
+    assert events[-1] == Finished(cancelled=True)
+    assert not (tmp_path / "x.txt").exists()
+    assert agent.messages[-1] == {"role": "tool", "tool_call_id": "c1",
+                                  "content": "Interrupted by the user before this ran."}
+
+
+# ---- tool calls that arrive as text -------------------------------------------
+
+def test_parse_qwen_coder_xml_calls():
+    from harness.client.agent import parse_text_tool_calls
+
+    text = ("Let me look first.\n<function=list_files>\n</function>\n</tool_call>")
+    assert parse_text_tool_calls(text) == ("Let me look first.", [("list_files", {})])
+
+    text = ("<tool_call>\n<function=edit_file>\n<parameter=path>\ncalc.py\n</parameter>\n"
+            "<parameter=old_text>\n    return a\n</parameter>\n<parameter=new_text>\n    return b\n</parameter>\n"
+            "<parameter=replace_all>\nfalse\n</parameter>\n</function>\n</tool_call>")
+    assert parse_text_tool_calls(text) == ("", [("edit_file", {
+        "path": "calc.py", "old_text": "    return a", "new_text": "    return b", "replace_all": False})])
+
+    # Unknown tool names and prose about markup are left alone.
+    assert parse_text_tool_calls("use <function=rm_rf> to ...")[1] == []
+
+
+def test_parse_hermes_json_calls():
+    from harness.client.agent import parse_text_tool_calls
+
+    text = 'Reading it.\n<tool_call>\n{"name": "read_file", "arguments": {"path": "a.py", "limit": 5}}\n</tool_call>'
+    assert parse_text_tool_calls(text) == ("Reading it.", [("read_file", {"path": "a.py", "limit": 5})])
+
+
+def test_agent_runs_tool_calls_written_as_text(ws):
+    from harness.client.agent import ContentReplaced
+
+    script = Script(
+        sse(text_chunk("Checking.\n<function=read_file>\n<parameter=path>\nsrc/app.py\n</parameter>\n"),
+            text_chunk("</function>\n</tool_call>")),
+        sse(text_chunk("It adds two numbers.")),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("what is in app.py", events.append)
+    assert ContentReplaced("Checking.") in events
+    assert ToolFinished("call_text_1_0", "read_file", True, "2 lines") in events
+    assert agent.messages[1]["content"] == "Checking."
+    assert "def add" in script.requests[1]["messages"][-1]["content"]
+    assert events[-1] == Finished()
