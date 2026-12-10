@@ -28,7 +28,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QGridLayout, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSizePolicy, QSplitter, QTabWidget, QTextEdit, QToolBar, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
 
@@ -129,6 +129,69 @@ class MessageBox(QPlainTextEdit):
     submitted = Signal()
     files_dropped = Signal(list)
     image_pasted = Signal(object)
+    search_requested = Signal()
+    focus_changed = Signal(bool)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.history: list[str] = []   # sent messages, oldest first
+        self._hist: int | None = None   # position while browsing with Up/Down
+        self._draft = ""
+        self._programmatic = False
+        self.textChanged.connect(self._edited)
+
+    def _edited(self) -> None:
+        if not self._programmatic:
+            self._hist = None  # typing leaves history browsing
+
+    def set_text(self, text: str) -> None:
+        """Replace the text without leaving history browsing; cursor at the end."""
+        self._programmatic = True
+        self.setPlainText(text)
+        self.moveCursor(QTextCursor.End)
+        self._programmatic = False
+
+    def history_step(self, direction: int) -> None:
+        """-1: an older message, +1: a newer one (past the newest: back to the draft)."""
+        if self._hist is None:
+            if direction > 0 or not self.history:
+                return
+            self._draft, self._hist = self.toPlainText(), len(self.history)
+        i = self._hist + direction
+        if i < 0:
+            return
+        if i >= len(self.history):
+            self._hist = None
+            self.set_text(self._draft)
+            return
+        self._hist = i
+        self.set_text(self.history[i])
+
+    def keyPressEvent(self, ev):
+        key, mods = ev.key(), ev.modifiers()
+        if key in (Qt.Key_Return, Qt.Key_Enter) and not mods & Qt.ShiftModifier:
+            self.submitted.emit()  # Enter sends, Shift+Enter adds a line
+            return
+        if key == Qt.Key_R and mods & Qt.ControlModifier:
+            self.search_requested.emit()
+            return
+        plain = not mods & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier)
+        if key == Qt.Key_Up and plain and self.textCursor().blockNumber() == 0 and self.history:
+            self.history_step(-1)
+            return
+        last = self.document().blockCount() - 1
+        if key == Qt.Key_Down and plain and self._hist is not None and self.textCursor().blockNumber() == last:
+            self.history_step(+1)
+            return
+        super().keyPressEvent(ev)
+
+    def focusInEvent(self, ev):
+        super().focusInEvent(ev)
+        self.focus_changed.emit(True)
+
+    def focusOutEvent(self, ev):
+        super().focusOutEvent(ev)
+        self.focus_changed.emit(False)
 
     def canInsertFromMimeData(self, source) -> bool:
         return bool(_local_files(source)) or source.hasImage() or super().canInsertFromMimeData(source)
@@ -142,11 +205,6 @@ class MessageBox(QPlainTextEdit):
         else:
             super().insertFromMimeData(source)
 
-    def keyPressEvent(self, ev):  # Enter sends, Shift+Enter adds a line
-        if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not ev.modifiers() & Qt.ShiftModifier:
-            self.submitted.emit()
-            return
-        super().keyPressEvent(ev)
 
 
 # ---- main window ----------------------------------------------------------------
@@ -230,7 +288,6 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
         tb.addAction(self.act_open)
         tb.addAction(self.act_new)
-        tb.addAction(self.act_attach)
         tb.addSeparator()
         self.model_box = QComboBox(minimumContentsLength=22)
         self.model_box.addItem("auto")
@@ -325,39 +382,74 @@ class MainWindow(QMainWindow):
         rv.addLayout(row)
         self.review.hide()
 
-        self.input = MessageBox(placeholderText="Ask about your files, or tell the model what to change.  "
-                                                "Enter sends, Shift+Enter starts a new line.")
+        self.input = MessageBox(placeholderText="Ask about your files, or tell the model what to change")
         self.input.setObjectName("message")
         self.input.files_dropped.connect(self.add_attachments)
         self.input.image_pasted.connect(self.add_pasted_image)
-        self.input.setMaximumHeight(140)
+        self.input.search_requested.connect(self.open_history_search)
+        self.input.focus_changed.connect(self._composer_focus)
+        self.input.setMaximumHeight(160)
         self.input.submitted.connect(self.send)
-        self.send_btn = QPushButton("Send", clicked=self.send)
-        self.send_btn.setProperty("primary", True)
-        self._iconize(self.send_btn, "send", on_accent=True)
-        self.stop_btn = QPushButton("Stop", clicked=self.stop)
-        self._iconize(self.stop_btn, "stop")
-        self.compact_btn = QPushButton("Compact", clicked=self.compact_now)
-        self._iconize(self.compact_btn, "compact")
-        self.compact_btn.setToolTip("Summarise the older part of this chat so it takes less of the model's "
-                                    "context. Happens automatically at the threshold set in Options.")
-        buttons = QVBoxLayout()
-        buttons.addWidget(self.send_btn)
-        buttons.addWidget(self.stop_btn)
-        buttons.addWidget(self.compact_btn)
-        buttons.addStretch(1)
+        self.input.history = self._load_history()
+
+        # the composer: a rounded box holding the message and, inside it, Send (Stop while busy)
+        self.composer = QFrame(objectName="composer")
+        grid = QGridLayout(self.composer)
+        grid.setContentsMargins(8, 6, 6, 6)
+        grid.setSpacing(6)
+        self.send_btn = QPushButton(objectName="send", clicked=self._send_or_stop)
+        self.send_btn.setFixedSize(34, 34)
+        self.send_btn.setIconSize(QSize(17, 17))
+        grid.addWidget(self.input, 0, 0, 2, 1)
+        grid.addWidget(self.send_btn, 1, 1, Qt.AlignBottom)
+
+        # the composer's toolbar, above it: attach, compact, and the keys
+        def tool(action):
+            b = QToolButton(objectName="composerTool", autoRaise=True)
+            b.setDefaultAction(action)
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            b.setIconSize(QSize(16, 16))
+            return b
+        self.attach_btn = tool(self.act_attach)
+        self.compact_btn = tool(self.act_compact)
+        keys = QLabel("Enter send · Shift+Enter new line · ↑ history · Ctrl+R search")
+        keys.setEnabled(False)
+        tools = QHBoxLayout()
+        tools.setContentsMargins(2, 0, 2, 0)
+        tools.setSpacing(2)
+        tools.addWidget(self.attach_btn)
+        tools.addWidget(self.compact_btn)
+        tools.addStretch(1)
+        tools.addWidget(keys)
+
+        # reverse history search (Ctrl+R), shown above the composer while in use
+        self.search_row = QFrame(objectName="searchRow")
+        sr = QHBoxLayout(self.search_row)
+        sr.setContentsMargins(8, 2, 8, 2)
+        self.search_icon = QLabel()
+        self.search_edit = QLineEdit(placeholderText="Search your earlier messages")
+        self.search_edit.textEdited.connect(self._search_history)
+        self.search_edit.installEventFilter(self)
+        self.search_info = QLabel()
+        self.search_info.setEnabled(False)
+        hint = QLabel("Ctrl+R older · Enter use · Esc cancel")
+        hint.setEnabled(False)
+        for w, stretch in ((self.search_icon, 0), (self.search_edit, 1), (self.search_info, 0), (hint, 0)):
+            sr.addWidget(w, stretch)
+        self.search_row.hide()
+
         self.attach_strip = QWidget()
         self.attach_row = QHBoxLayout(self.attach_strip)
         self.attach_row.setContentsMargins(4, 4, 4, 0)
         self.attach_row.setSpacing(6)
         self.attach_strip.hide()
-        field = QVBoxLayout()
-        field.setSpacing(4)
-        field.addWidget(self.attach_strip)
-        field.addWidget(self.input, 1)
-        input_row = QHBoxLayout()
-        input_row.addLayout(field, 1)
-        input_row.addLayout(buttons)
+        composer_box = QVBoxLayout()
+        composer_box.setContentsMargins(8, 6, 8, 8)
+        composer_box.setSpacing(4)
+        composer_box.addLayout(tools)
+        composer_box.addWidget(self.search_row)
+        composer_box.addWidget(self.attach_strip)
+        composer_box.addWidget(self.composer)
 
         chat = QWidget()
         cv = QVBoxLayout(chat)
@@ -368,7 +460,7 @@ class MainWindow(QMainWindow):
         chat_split.setStretchFactor(0, 3)
         chat_split.setStretchFactor(1, 2)
         cv.addWidget(chat_split, 1)
-        cv.addLayout(input_row)
+        cv.addLayout(composer_box)
 
         # editors
         self.tabs = QTabWidget(tabsClosable=True, documentMode=True, movable=True)
@@ -637,6 +729,76 @@ class MainWindow(QMainWindow):
             menu.addSeparator() if act is None else menu.addAction(act)
         menu.exec(self.transcript.viewport().mapToGlobal(pos))
 
+    # ---- composer: send/stop, history and its search ------------------------------------
+
+    HISTORY_SIZE = 200
+
+    def _send_or_stop(self) -> None:
+        self.stop() if self.busy else self.send()
+
+    def _style_send_button(self, busy: bool) -> None:
+        self.send_btn.setProperty("mode", "stop" if busy else "send")
+        self.send_btn.setIcon(icon("stop" if busy else "send", theme.current().accent_text))
+        self.send_btn.setToolTip("Stop the reply (Esc)" if busy else "Send (Enter)")
+        self.send_btn.style().unpolish(self.send_btn)
+        self.send_btn.style().polish(self.send_btn)
+
+    def _composer_focus(self, focused: bool) -> None:
+        self.composer.setProperty("focused", focused)
+        self.composer.style().unpolish(self.composer)
+        self.composer.style().polish(self.composer)
+
+    def _load_history(self) -> list[str]:
+        v = self.settings.value("message_history", [])
+        v = [v] if isinstance(v, str) else list(v or [])
+        return [x for x in v if x][-self.HISTORY_SIZE:]
+
+    def _remember(self, text: str) -> None:
+        h = self.input.history
+        if text and (not h or h[-1] != text):
+            h.append(text)
+            del h[:-self.HISTORY_SIZE]
+            self.settings.setValue("message_history", h)
+
+    def open_history_search(self) -> None:
+        if not self.input.history:
+            self.status.showMessage("No earlier messages yet", 4000)
+            return
+        self._search_original = self.input.toPlainText()
+        self._search_matches: list[int] = []
+        self._search_pos = 0
+        self.search_icon.setPixmap(icon("search", theme.current().muted).pixmap(16, 16))
+        self.search_edit.clear()
+        self.search_info.setText("")
+        self.search_row.show()
+        self.search_edit.setFocus()
+
+    def _search_history(self, query: str = None) -> None:
+        q = (self.search_edit.text() if query is None else query).lower()
+        h = self.input.history
+        self._search_matches = [i for i in range(len(h) - 1, -1, -1) if q in h[i].lower()] if q else []
+        self._search_pos = 0
+        self._show_match()
+
+    def _show_match(self) -> None:
+        if not self._search_matches:
+            self.search_info.setText("no match" if self.search_edit.text() else "")
+            self.input.set_text(self._search_original)
+            return
+        self.input.set_text(self.input.history[self._search_matches[self._search_pos]])
+        self.search_info.setText(f"{self._search_pos + 1} of {len(self._search_matches)}")
+
+    def _search_step(self, direction: int) -> None:
+        if self._search_matches:
+            self._search_pos = min(max(self._search_pos + direction, 0), len(self._search_matches) - 1)
+            self._show_match()
+
+    def _close_search(self, accept: bool) -> None:
+        if not accept:
+            self.input.set_text(self._search_original)
+        self.search_row.hide()
+        self.input.setFocus()
+
     # ---- attachments -----------------------------------------------------------------
 
     MAX_ATTACHMENTS = 10
@@ -710,7 +872,21 @@ class MainWindow(QMainWindow):
         self.attach_strip.setVisible(bool(self.attachments))
 
     def eventFilter(self, obj, ev):
-        """The chat view takes dropped files and images too."""
+        """The chat view takes dropped files and images too; the history search has its own keys."""
+        if obj is getattr(self, "search_edit", None) and ev.type() == QEvent.KeyPress:
+            key, mods = ev.key(), ev.modifiers()
+            if key == Qt.Key_R and mods & Qt.ControlModifier or key == Qt.Key_Up:
+                self._search_step(+1)  # older
+                return True
+            if key == Qt.Key_Down:
+                self._search_step(-1)
+                return True
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                self._close_search(True)
+                return True
+            if key == Qt.Key_Escape:
+                self._close_search(False)
+                return True
         if obj is self.transcript.viewport() and ev.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             mime = ev.mimeData()
             if _local_files(mime) or mime.hasImage():
@@ -992,6 +1168,7 @@ class MainWindow(QMainWindow):
         if not (text or atts) or self.busy or not self.agent:
             return
         content = build_content(text, atts)
+        self._remember(text)
         self.input.clear()
         self.attachments.clear()
         self._render_attachments()
@@ -1175,9 +1352,8 @@ class MainWindow(QMainWindow):
     def _update_buttons(self) -> None:
         busy = self.busy
         has_ws = self.agent is not None
-        self.send_btn.setEnabled(has_ws and not busy)
-        self.stop_btn.setEnabled(busy)
-        self.compact_btn.setEnabled(has_ws and not busy)
+        self.send_btn.setEnabled(has_ws)
+        self._style_send_button(busy)
         self.act_new.setEnabled(has_ws and not busy)
         self.act_open.setEnabled(not busy)
         self.act_send.setEnabled(has_ws and not busy)

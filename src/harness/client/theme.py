@@ -147,10 +147,25 @@ QPushButton[primary="true"] {{ background: {t.accent}; color: {t.accent_text}; b
 QPushButton[primary="true"]:hover {{ background: {t.accent_hover}; border-color: {t.accent_hover}; }}
 QPushButton[primary="true"]:disabled {{ background: {t.border}; border-color: {t.border}; color: {t.muted}; }}
 
-QLineEdit, QPlainTextEdit#message {{ background: {t.base}; border: 1px solid {t.border}; border-radius: 6px; padding: 5px 8px;
+QLineEdit {{ background: {t.base}; border: 1px solid {t.border}; border-radius: 6px; padding: 5px 8px;
     selection-background-color: {t.accent_soft}; selection-color: {t.text}; }}
-QLineEdit:focus, QPlainTextEdit#message:focus {{ border: 1px solid {t.accent}; }}
-QLineEdit:disabled, QPlainTextEdit#message:disabled {{ background: {t.window}; color: {t.muted}; }}
+QLineEdit:focus {{ border: 1px solid {t.accent}; }}
+QLineEdit:disabled {{ background: {t.window}; color: {t.muted}; }}
+QFrame#composer {{ background: {t.base}; border: 1px solid {t.border}; border-radius: 12px; }}
+QFrame#composer[focused="true"] {{ border: 1px solid {t.accent}; }}
+QPlainTextEdit#message {{ background: transparent; border: none; padding: 2px;
+    selection-background-color: {t.accent_soft}; selection-color: {t.text}; }}
+QPushButton#send {{ background: {t.accent}; border: none; border-radius: 17px; padding: 0;
+    min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px; }}
+QPushButton#send:hover {{ background: {t.accent_hover}; }}
+QPushButton#send:disabled {{ background: {t.border}; }}
+QPushButton#send[mode="stop"] {{ background: #e5484d; }}
+QPushButton#send[mode="stop"]:hover {{ background: #d13438; }}
+QToolButton#composerTool {{ border: none; border-radius: 6px; padding: 3px 8px; color: {t.muted}; }}
+QToolButton#composerTool:hover {{ background: {t.alt}; color: {t.text}; }}
+QToolButton#composerTool:disabled {{ color: {t.border}; }}
+QFrame#searchRow {{ background: {t.alt}; border-radius: 8px; }}
+QFrame#searchRow QLineEdit {{ border: none; background: transparent; padding: 3px 4px; }}
 
 QTabWidget::pane {{ border: none; }}
 QTabBar {{ background: transparent; }}

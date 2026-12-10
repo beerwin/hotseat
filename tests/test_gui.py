@@ -13,6 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.name == "nt":  # the offscreen platform has no font database of its own
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 QtCore = pytest.importorskip("PySide6.QtCore")
+from PySide6 import QtGui  # noqa: E402
 from PySide6.QtWidgets import QApplication, QToolBar  # noqa: E402
 
 from harness.client.gui import MainWindow  # noqa: E402
@@ -515,4 +516,78 @@ def test_context_meter_in_status_bar(tmp_path, qapp):
     wait_for(qapp, lambda: "/ 2,000" in win.context_label.text())
     assert win.context_label.text().startswith("Context 1,3") and win.context_label.text().endswith("compacting soon")
     assert win.context_meter.bar.isVisible() and win.context_meter.bar.value() > 600
+    win.close()
+
+
+# ---- composer: history, search, send/stop ------------------------------------------------
+
+def test_message_history_up_down_and_draft(tmp_path, qapp):
+    from PySide6.QtTest import QTest
+
+    fake = FakeHarness(sse(text_chunk("a")), sse(text_chunk("b")))
+    win, _ = window(tmp_path, fake, qapp)
+    for text in ("first question", "second question"):
+        ask(win, text)
+        wait_for(qapp, lambda: not win.busy)
+    box = win.input
+    box.setFocus()
+    box.setPlainText("half-typed draft")
+    box.moveCursor(QtGui.QTextCursor.Start)
+    QTest.keyClick(box, QtCore.Qt.Key_Up)
+    assert box.toPlainText() == "second question"
+    QTest.keyClick(box, QtCore.Qt.Key_Up)
+    assert box.toPlainText() == "first question"
+    QTest.keyClick(box, QtCore.Qt.Key_Up)              # oldest: stays
+    assert box.toPlainText() == "first question"
+    QTest.keyClick(box, QtCore.Qt.Key_Down)
+    QTest.keyClick(box, QtCore.Qt.Key_Down)            # past the newest: the draft is back
+    assert box.toPlainText() == "half-typed draft"
+
+    box.setPlainText("line one\nline two")             # Up only from the first line
+    box.moveCursor(QtGui.QTextCursor.End)
+    QTest.keyClick(box, QtCore.Qt.Key_Up)              # cursor was on line two: just moves up
+    assert box.toPlainText() == "line one\nline two"
+    win.close()
+
+    # History survives a restart (same settings).
+    win2, _ = window(tmp_path, FakeHarness(), qapp)
+    assert win2.input.history[-2:] == ["first question", "second question"]
+    win2.close()
+
+
+def test_reverse_history_search(tmp_path, qapp):
+    from PySide6.QtTest import QTest
+
+    win, _ = window(tmp_path, FakeHarness(), qapp)
+    win.input.history[:] = ["fix the login bug", "write tests", "explain the login flow", "deploy"]
+    win.input.setPlainText("draft")
+    win.input.setFocus()
+    QTest.keyClick(win.input, QtCore.Qt.Key_R, QtCore.Qt.ControlModifier)
+    assert win.search_row.isVisible()  # (offscreen windows never get keyboard focus to check)
+    QTest.keyClicks(win.search_edit, "login")
+    assert win.input.toPlainText() == "explain the login flow" and win.search_info.text() == "1 of 2"
+    QTest.keyClick(win.search_edit, QtCore.Qt.Key_R, QtCore.Qt.ControlModifier)  # older match
+    assert win.input.toPlainText() == "fix the login bug" and win.search_info.text() == "2 of 2"
+    QTest.keyClick(win.search_edit, QtCore.Qt.Key_Return)                         # use it
+    assert not win.search_row.isVisible() and win.input.toPlainText() == "fix the login bug"
+
+    QTest.keyClick(win.input, QtCore.Qt.Key_R, QtCore.Qt.ControlModifier)
+    QTest.keyClicks(win.search_edit, "nothing like this")
+    assert win.search_info.text() == "no match"
+    QTest.keyClick(win.search_edit, QtCore.Qt.Key_Escape)                         # cancel: text restored
+    assert win.input.toPlainText() == "fix the login bug" and not win.search_row.isVisible()
+    win.close()
+
+
+def test_send_button_turns_into_stop(tmp_path, qapp):
+    fake = FakeHarness(sse(*tool_chunks("c1", "write_file", {"path": "x.txt", "content": "x"})))
+    win, _ = window(tmp_path, fake, qapp)
+    assert win.send_btn.property("mode") == "send"
+    ask(win, "write x")
+    wait_for(qapp, lambda: win.review.isVisible())
+    assert win.send_btn.property("mode") == "stop" and win.send_btn.toolTip().startswith("Stop")
+    win.send_btn.click()                                # stops the reply
+    wait_for(qapp, lambda: not win.busy)
+    settle(qapp, 0.2)
+    assert win.send_btn.property("mode") == "send"
     win.close()
