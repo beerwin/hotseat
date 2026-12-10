@@ -8,7 +8,7 @@ import shlex
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -171,7 +171,21 @@ class OptionsDialog(QDialog):
         outer.addStretch(1)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(inner)
+        # Word-wrapped labels in a scroll area get one line's height (a Qt quirk): size the hints
+        # by hand whenever the width changes.
+        self._hint_scroll = scroll
+        scroll.viewport().installEventFilter(self)
         return scroll
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Resize and obj is self._hint_scroll.viewport():
+            QTimer.singleShot(0, self._fit_hints)
+        return super().eventFilter(obj, ev)
+
+    def _fit_hints(self) -> None:
+        for lab in self._hint_scroll.widget().findChildren(QLabel):
+            if lab.wordWrap() and lab.width() > 0:
+                lab.setMinimumHeight(lab.heightForWidth(lab.width()))
 
     def _field_widget(self, key: str, value, base: Path) -> QWidget:
         kind = field_kind(key)
