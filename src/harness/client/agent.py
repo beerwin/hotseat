@@ -79,8 +79,8 @@ _XML_PARAM = re.compile(r"<parameter=([\w.-]+)>\n?(.*?)\n?(?:</parameter>|(?=<pa
 _JSON_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 
 
-def _coerce(tool: str, param: str, value: str):
-    kind = _TOOL_PARAMS.get(tool, {}).get(param, {}).get("type", "string")
+def _coerce(tool: str, param: str, value: str, params: dict | None = None):
+    kind = (params or _TOOL_PARAMS).get(tool, {}).get(param, {}).get("type", "string")
     if kind == "boolean":
         return value.strip().lower() == "true"
     if kind == "integer":
@@ -91,14 +91,17 @@ def _coerce(tool: str, param: str, value: str):
     return value
 
 
-def parse_text_tool_calls(text: str) -> tuple[str, list[tuple[str, dict]]]:
-    """Find tool calls written as text. Returns (text before them, [(name, args)])."""
+def parse_text_tool_calls(text: str, params: dict | None = None) -> tuple[str, list[tuple[str, dict]]]:
+    """Find tool calls written as text. Returns (text before them, [(name, args)]).
+    `params`: tool name -> its parameter schemas (default: the built-in tools)."""
+    params = params or _TOOL_PARAMS
     calls: list[tuple[str, dict]] = []
     start: int | None = None
     for m in _XML_CALL.finditer(text):
-        if m.group(1) not in _TOOL_PARAMS:
+        if m.group(1) not in params:
             continue
-        args = {p.group(1): _coerce(m.group(1), p.group(1), p.group(2)) for p in _XML_PARAM.finditer(m.group(2))}
+        args = {p.group(1): _coerce(m.group(1), p.group(1), p.group(2), params)
+                for p in _XML_PARAM.finditer(m.group(2))}
         calls.append((m.group(1), args))
         start = m.start() if start is None else start
     if not calls:
@@ -109,7 +112,7 @@ def parse_text_tool_calls(text: str) -> tuple[str, list[tuple[str, dict]]]:
                 args = json.loads(args) if isinstance(args, str) else args
             except (ValueError, AttributeError):
                 continue
-            if isinstance(obj, dict) and obj.get("name") in _TOOL_PARAMS and isinstance(args, dict):
+            if isinstance(obj, dict) and obj.get("name") in params and isinstance(args, dict):
                 calls.append((obj["name"], args))
                 start = m.start() if start is None else start
     if not calls:
@@ -255,8 +258,8 @@ def estimate_tokens(messages: list[dict]) -> int:
     return int(len(json.dumps(slim, ensure_ascii=False)) / 3.3) + images * IMAGE_TOKENS
 
 
-# approve(change) -> (approved, reason). Called on the worker thread; may block.
-Approver = Callable[[Change], tuple[bool, str]]
+# approve(change or McpCall) -> (approved, reason). Called on the worker thread; may block.
+Approver = Callable[[object], tuple[bool, str]]
 
 
 class Cancelled(Exception):
@@ -287,6 +290,7 @@ class Agent:
         max_tokens: int = 4096,
         compact_threshold: float = 0.75,
         model_ctx: dict[str, int] | None = None,
+        mcp=None,
     ):
         self.base_url = base_url.rstrip("/")
         self.workspace = workspace
@@ -295,6 +299,7 @@ class Agent:
         self.http = http or httpx.Client(timeout=httpx.Timeout(10, read=None))
         self.max_steps = max_steps
         self.max_tokens = max_tokens
+        self.mcp = mcp                               # McpManager (or None): extra tools from MCP servers
         self.compact_threshold = compact_threshold   # fraction of the model's context; 0 = never automatically
         self.model_ctx = model_ctx or {}             # model id -> context size (from /v1/models)
         self.last_model: str | None = None           # the model the harness last routed to
@@ -320,6 +325,12 @@ class Agent:
         return self.last_model
 
     # ---- context size --------------------------------------------------------
+
+    def all_tools(self) -> list[dict]:
+        return TOOLS + (self.mcp.openai_tools() if self.mcp else [])
+
+    def _tool_params(self) -> dict:
+        return {t["function"]["name"]: t["function"]["parameters"].get("properties", {}) for t in self.all_tools()}
 
     @property
     def context_limit(self) -> int | None:
@@ -511,7 +522,7 @@ class Agent:
         body = body or {
             "model": self.request_model,
             "messages": [{"role": "system", "content": system_prompt(self.workspace)}, *self.messages],
-            "tools": TOOLS,
+            "tools": self.all_tools(),
             "stream": True,
             "max_tokens": self.max_tokens,
         }
@@ -561,7 +572,7 @@ class Agent:
             resp.close()
         self._check_cancel()
         if not turn.tool_calls and ("<function=" in turn.content or "<tool_call>" in turn.content):
-            turn.content, calls = parse_text_tool_calls(turn.content)
+            turn.content, calls = parse_text_tool_calls(turn.content, self._tool_params())
             for i, (name, args) in enumerate(calls):
                 turn.tool_calls[i] = {"id": f"call_text_{step}_{i}", "type": "function",
                                       "function": {"name": name, "arguments": json.dumps(args)}}
@@ -621,7 +632,22 @@ class Agent:
         on_event(ToolFinished(call["id"], name, ok, summary, result))
         return result
 
+    def _call_mcp(self, name: str, args: dict) -> tuple[bool, str, str]:
+        from .mcp_client import McpCall
+        tool = self.mcp.find(name)
+        if self.mcp.needs_approval(name):
+            self._check_cancel()
+            approved, reason = self.approve(McpCall(tool.server, tool.name, args))
+            self._check_cancel()
+            if not approved:
+                note = f" Their reason: {reason}" if reason else ""
+                return False, "denied", f"The user denied this call to {tool.server} › {tool.name}.{note}"
+        ok, text = self.mcp.call(name, args)
+        return ok, _first_line(text) if ok else "failed: " + _first_line(text, 60), text if ok else f"Error: {text}"
+
     def _dispatch(self, name: str, args: dict) -> tuple[bool, str, str]:
+        if self.mcp is not None and self.mcp.find(name) is not None:
+            return self._call_mcp(name, args)
         ws = self.workspace
         if name == "list_files":
             out = ws.list_files(args.get("path", "."), bool(args.get("recursive")))
@@ -650,6 +676,11 @@ class Agent:
             done = ws.apply(change)
             return True, done, f"Done: {done}."
         raise WorkspaceError(f"unknown tool {name}")
+
+
+def _first_line(text: str, limit: int = 80) -> str:
+    line = next((x.strip() for x in text.splitlines() if x.strip()), "")
+    return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
 def _error_message(resp: httpx.Response) -> str:

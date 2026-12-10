@@ -104,6 +104,15 @@ models about the files in one folder:
   (also from the Files tree), or pasting files or a screenshot (Ctrl+V). They show as chips above the
   message box until sent. Text files go into the message as fenced code (up to 256 KB each); images go
   as image input (scaled to at most 1568 px), and the harness routes the chat to a vision model.
+- **MCP servers** (Options › **MCP**): extra tools for the model from Model Context Protocol servers,
+  either programs started by the client (stdio: command, arguments, environment, working folder) or
+  HTTP servers (URL, headers). **Import JSON…** takes the `mcpServers` format of Claude Desktop and Claude
+  Code; **Test** connects and lists the tools. Saved in `%APPDATA%\local-model-harness\mcp.json`.
+  The model sees the tools as `mcp__<server>__<tool>` next to its file tools. Each call is shown for
+  **Allow / Deny** first, unless the server's "Ask me before each call" is off or "apply without
+  asking" is on. `${workspace}` in a setting means the open folder, which is also the default working
+  folder. The status bar shows connected servers and tools (amber if one failed; details in the
+  tooltip); a server's own error output goes to `logs\mcp-<name>.log` next to mcp.json.
 - **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.

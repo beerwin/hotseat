@@ -131,6 +131,9 @@ def _grey(text: str) -> str:
 
 
 def _tool_label(name: str, args: dict) -> str:
+    if name.startswith("mcp__") and name.count("__") >= 2:  # mcp__<server>__<tool>
+        _, server, tool = name.split("__", 2)
+        return f"{server} › {tool}"
     target = args.get("path") or args.get("pattern") or ""
     if name == "search_files" and args.get("path"):
         target = f"{args['pattern']} in {args['path']}"

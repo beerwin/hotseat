@@ -11,7 +11,8 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QPlainTextEdit,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
     QVBoxLayout, QWidget,
 )
@@ -20,6 +21,7 @@ from ..config import HarnessConfig
 from ..downloader import ensure_downloaded, expected_files, is_downloaded, local_dir
 from ..registry import CAPABILITIES, ModelSpec
 from .settings import HARNESS_KEYS, Settings, field_kind
+from .mcp_client import ServerConfig, load_servers, parse_import, probe, save_servers
 from .widgets import Hint, TwoLineDelegate
 
 # key: (section, label, help). Every HarnessConfig field must be listed.
@@ -60,6 +62,17 @@ def _section(title: str, layout) -> QGroupBox:
     box = QGroupBox()
     layout.addWidget(box)
     return box
+
+
+def _pairs(text: str, sep: str) -> dict:
+    """NAME=value (or Name: value) lines to a dict; blank lines and # comments ignored."""
+    out = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and sep in line:
+            k, v = line.split(sep, 1)
+            out[k.strip()] = v.strip()
+    return out
 
 
 def _hint(text: str) -> Hint:
@@ -120,12 +133,16 @@ class _Download(QObject):
 
 
 class OptionsDialog(QDialog):
-    def __init__(self, settings: Settings, parent=None, client=None):
-        """client: the desktop client's QSettings, for the Client tab (None: no such tab)."""
+    def __init__(self, settings: Settings, parent=None, client=None, mcp_path=None, workspace: str = ""):
+        """client: the desktop client's QSettings, for the Client tab (None: no such tab).
+        mcp_path: the client's mcp.json, for the MCP tab (None: no such tab)."""
         super().__init__(parent)
         self.settings = settings
         self.client = client
+        self.mcp_path = Path(mcp_path) if mcp_path else None
+        self.workspace = workspace
         self.harness_changed = False
+        self.mcp_changed = False
         self.setWindowTitle("Options")
         self.resize(980, 700)
         self.saved = False
@@ -142,6 +159,8 @@ class OptionsDialog(QDialog):
         tabs.addTab(self._models_tab(), "Models")
         if client is not None:
             tabs.addTab(self._client_tab(), "Client")
+        if self.mcp_path is not None:
+            tabs.addTab(self._mcp_tab(), "MCP")
         self._initial = (self.harness_values(), copy.deepcopy(self.models))
 
         where = _hint(f"Settings: {settings.harness_path}    Models: {settings.models_path}")
@@ -301,6 +320,255 @@ class OptionsDialog(QDialog):
         form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
         lay.addStretch(1)
         return page
+
+    # ---- MCP tab -------------------------------------------------------------------
+
+    def _mcp_tab(self) -> QWidget:
+        self.mcp_servers: list[ServerConfig] = load_servers(self.mcp_path)
+        self._mcp_initial = copy.deepcopy(self.mcp_servers)
+        self.mcp_current: ServerConfig | None = None
+        self._mcp_loading = False
+
+        self.mcp_list = QListWidget()
+        self.mcp_list.setItemDelegate(TwoLineDelegate(self.mcp_list))
+        self.mcp_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.mcp_list.currentRowChanged.connect(self._mcp_select)
+        add = QPushButton("Add", clicked=self._mcp_add)
+        imp = QPushButton("Import JSON…", clicked=self._mcp_import)
+        rem = QPushButton("Remove", clicked=self._mcp_remove)
+        row = QHBoxLayout()
+        for b in (add, imp, rem):
+            row.addWidget(b)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(self.mcp_list, 1)
+        ll.addLayout(row)
+
+        self.s_name = QLineEdit(placeholderText="e.g. time")
+        self.s_enabled = QCheckBox("Connect to this server")
+        self.s_type = QComboBox()
+        self.s_type.addItem("Program on this computer (stdio)", "stdio")
+        self.s_type.addItem("HTTP server (streamable HTTP)", "http")
+        self.s_command = _PathEdit(False, Path.home())
+        self.s_command.edit.setPlaceholderText("e.g. uvx, npx, python, or a full path")
+        self.s_args = QLineEdit(placeholderText='e.g. mcp-server-time --local-timezone "Europe/Budapest"')
+        self.s_cwd = _PathEdit(True, Path.home())
+        self.s_cwd.edit.setPlaceholderText("default: the open folder")
+        self.s_env = QPlainTextEdit(placeholderText="NAME=value, one per line")
+        self.s_env.setMaximumHeight(70)
+        self.s_url = QLineEdit(placeholderText="e.g. http://localhost:8000/mcp")
+        self.s_headers = QPlainTextEdit(placeholderText="Header: value, one per line (e.g. Authorization: Bearer …)")
+        self.s_headers.setMaximumHeight(70)
+        self.s_ask = QCheckBox("Ask me before each call")
+        self.s_timeout = QSpinBox(minimum=5, maximum=3600, singleStep=10, suffix=" s")
+        self.s_test = QPushButton("Test", clicked=self._mcp_test)
+        self.s_result = Hint(dim=False)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.s_test)
+        test_row.addWidget(self.s_result, 1)
+
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        form.addRow("Name", _with_hint(self.s_name, "Tools appear to the model as mcp__<name>__<tool>."))
+        form.addRow("", self.s_enabled)
+        form.addRow("Type", self.s_type)
+        self.stdio_rows = [
+            ("Command", _with_hint(self.s_command, "The program that runs the server.")),
+            ("Arguments", _with_hint(self.s_args, "Quoted like a command line. ${workspace} is replaced by the open folder.")),
+            ("Working folder", self.s_cwd),
+            ("Environment", self.s_env),
+        ]
+        self.http_rows = [("URL", self.s_url), ("Headers", self.s_headers)]
+        for label, w in self.stdio_rows + self.http_rows:
+            form.addRow(label, w)
+        form.addRow("Calls", _with_hint(self.s_ask, "Off: the model runs this server's tools without asking "
+                                                     "(the toolbar's 'apply without asking' also skips asking)."))
+        form.addRow("Timeout", _with_hint(self.s_timeout, "Longest a single tool call may take."))
+        form.addRow("", test_row)
+        self._mcp_form = form
+        right = QWidget()
+        right.setLayout(form)
+        self._mcp_right = right
+
+        for w in (self.s_name, self.s_args, self.s_url, self.s_command.edit, self.s_cwd.edit):
+            w.textChanged.connect(self._mcp_form_changed)
+        for w in (self.s_env, self.s_headers):
+            w.textChanged.connect(self._mcp_form_changed)
+        self.s_enabled.toggled.connect(self._mcp_form_changed)
+        self.s_ask.toggled.connect(self._mcp_form_changed)
+        self.s_timeout.valueChanged.connect(self._mcp_form_changed)
+        self.s_type.currentIndexChanged.connect(self._mcp_form_changed)
+
+        intro = _hint("MCP servers give the model more tools (time, web fetch, GitHub, databases…). They're "
+                      f"saved in {self.mcp_path}, in the same mcpServers format Claude Desktop and Claude Code use.")
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(left)
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setWidget(right)
+        split.addWidget(scroll)
+        split.setSizes([260, 700])
+        page = QWidget()
+        pl = QVBoxLayout(page)
+        pl.addWidget(intro)
+        pl.addWidget(split, 1)
+        self._mcp_test_done = _Download()  # (name, message) back from the test thread
+        self._mcp_test_done.finished.connect(lambda _name, msg: (self.s_result.setText(msg), self.s_test.setEnabled(True)))
+        self._mcp_refresh()
+        if self.mcp_servers:
+            self.mcp_list.setCurrentRow(0)
+        else:
+            right.setEnabled(False)
+        return page
+
+    def _mcp_refresh(self) -> None:
+        row = self.mcp_list.currentRow()
+        self.mcp_list.blockSignals(True)
+        self.mcp_list.clear()
+        for c in self.mcp_servers:
+            item = QListWidgetItem(c.name)
+            item.setData(TwoLineDelegate.TITLE, c.name or "(no name)")
+            item.setData(TwoLineDelegate.DETAIL, ("" if c.enabled else "off · ") + c.summary())
+            self.mcp_list.addItem(item)
+        self.mcp_list.blockSignals(False)
+        if self.mcp_servers:
+            self.mcp_list.setCurrentRow(min(max(row, 0), len(self.mcp_servers) - 1))
+
+    def _mcp_select(self, row: int) -> None:
+        self.mcp_current = self.mcp_servers[row] if 0 <= row < len(self.mcp_servers) else None
+        c = self.mcp_current
+        self._mcp_right.setEnabled(c is not None)
+        if c is None:
+            return
+        self._mcp_loading = True
+        self.s_name.setText(c.name)
+        self.s_enabled.setChecked(c.enabled)
+        self.s_type.setCurrentIndex(max(0, self.s_type.findData(c.transport)))
+        self.s_command.setText(c.command)
+        self.s_args.setText(shlex.join(c.args))
+        self.s_cwd.setText(c.cwd)
+        self.s_env.setPlainText("\n".join(f"{k}={v}" for k, v in c.env.items()))
+        self.s_url.setText(c.url)
+        self.s_headers.setPlainText("\n".join(f"{k}: {v}" for k, v in c.headers.items()))
+        self.s_ask.setChecked(c.ask)
+        self.s_timeout.setValue(int(c.timeout_s))
+        self.s_result.setText("")
+        self._mcp_loading = False
+        self._mcp_show_rows()
+
+    def _mcp_show_rows(self) -> None:
+        http = self.s_type.currentData() == "http"
+        for _, w in self.stdio_rows:
+            self._mcp_form.setRowVisible(w, not http)
+        for _, w in self.http_rows:
+            self._mcp_form.setRowVisible(w, http)
+
+    def _mcp_form_changed(self, *_):
+        if self._mcp_loading or self.mcp_current is None:
+            return
+        self._mcp_form_to_server()
+        self._mcp_show_rows()
+        item = self.mcp_list.currentItem()
+        if item:
+            c = self.mcp_current
+            item.setData(TwoLineDelegate.TITLE, c.name or "(no name)")
+            item.setData(TwoLineDelegate.DETAIL, ("" if c.enabled else "off · ") + c.summary())
+
+    def _mcp_form_to_server(self) -> None:
+        c = self.mcp_current
+        if c is None:
+            return
+        c.name = self.s_name.text().strip()
+        c.enabled = self.s_enabled.isChecked()
+        c.transport = self.s_type.currentData()
+        c.command = self.s_command.text()
+        try:
+            c.args = shlex.split(self.s_args.text(), posix=True)
+            self.s_args.setStyleSheet("")
+        except ValueError:
+            self.s_args.setStyleSheet("color: #d9480f")  # unbalanced quotes; keep the last good args
+        c.cwd = self.s_cwd.text()
+        c.env = _pairs(self.s_env.toPlainText(), "=")
+        c.url = self.s_url.text().strip()
+        c.headers = _pairs(self.s_headers.toPlainText(), ":")
+        c.ask = self.s_ask.isChecked()
+        c.timeout_s = float(self.s_timeout.value())
+
+    def _mcp_add(self) -> None:
+        n = 1
+        while any(c.name == f"server{n}" for c in self.mcp_servers):
+            n += 1
+        self.mcp_servers.append(ServerConfig(name=f"server{n}"))
+        self._mcp_refresh()
+        self.mcp_list.setCurrentRow(len(self.mcp_servers) - 1)
+        self.s_name.setFocus()
+        self.s_name.selectAll()
+
+    def _mcp_remove(self) -> None:
+        row = self.mcp_list.currentRow()
+        if 0 <= row < len(self.mcp_servers):
+            del self.mcp_servers[row]
+            self.mcp_current = None
+            self._mcp_refresh()
+            if not self.mcp_servers:
+                self._mcp_right.setEnabled(False)
+
+    def _mcp_import(self) -> None:
+        text, ok = QInputDialog.getMultiLineText(
+            self, "Import MCP servers",
+            'Paste a configuration, e.g. {"mcpServers": {"time": {"command": "uvx", "args": ["mcp-server-time"]}}}')
+        if not ok or not text.strip():
+            return
+        try:
+            servers = parse_import(text)
+        except (ValueError, AttributeError) as e:
+            QMessageBox.warning(self, "Import MCP servers", f"Can't read that: {e}")
+            return
+        names = {c.name for c in self.mcp_servers}
+        for c in servers:
+            base, n = c.name, 2
+            while c.name in names:  # keep both
+                c.name = f"{base}-{n}"
+                n += 1
+            names.add(c.name)
+            self.mcp_servers.append(c)
+        self._mcp_refresh()
+        self.mcp_list.setCurrentRow(len(self.mcp_servers) - 1)
+
+    def _mcp_test(self) -> None:
+        self._mcp_form_to_server()
+        c = copy.deepcopy(self.mcp_current)
+        if c is None:
+            return
+        self.s_test.setEnabled(False)
+        self.s_result.setText("Connecting…")
+        log_dir = self.mcp_path.parent / "logs"
+
+        def run():
+            tools, err = probe(c, self.workspace, log_dir)
+            if err:
+                msg = f"Failed: {err}"
+            else:
+                names = ", ".join(t.name for t in tools[:12]) + ("…" if len(tools) > 12 else "")
+                msg = f"Connected: {len(tools)} tool{'s' if len(tools) != 1 else ''}" + (f": {names}" if tools else "")
+            self._mcp_test_done.finished.emit(c.name, msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _mcp_errors(self) -> list[str]:
+        errors, seen = [], set()
+        for c in self.mcp_servers:
+            label = c.name or "(no name)"
+            if not c.name:
+                errors.append("MCP: a server has no name")
+            elif c.name in seen:
+                errors.append(f"MCP: two servers are called {c.name}")
+            seen.add(c.name)
+            if c.transport == "stdio" and not c.command:
+                errors.append(f"MCP › {label}: no command")
+            if c.transport == "http" and not c.url:
+                errors.append(f"MCP › {label}: no URL")
+        return errors
 
     # ---- models tab ----------------------------------------------------------------
 
@@ -627,7 +895,20 @@ class OptionsDialog(QDialog):
         if errors:
             QMessageBox.warning(self, "Can't save", "Fix these first:\n\n" + "\n".join(errors))
             return
+        if self.mcp_path is not None:
+            self._mcp_form_to_server()
+            mcp_errors = self._mcp_errors()
+            if mcp_errors:
+                QMessageBox.warning(self, "Can't save", "Fix these first:\n\n" + "\n".join(mcp_errors))
+                return
         self.harness_changed = (harness, self.models) != self._initial
+        if self.mcp_path is not None and self.mcp_servers != self._mcp_initial:
+            try:
+                save_servers(self.mcp_path, self.mcp_servers)
+            except OSError as e:
+                QMessageBox.warning(self, "Can't save", str(e))
+                return
+            self.mcp_changed = True
         if self.harness_changed:
             try:
                 self.settings.save(harness, self.models)

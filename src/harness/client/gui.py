@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import functools
+import json
 import os
 import subprocess
 import sys
@@ -45,6 +46,7 @@ from .attachments import AttachError, Attachment, build_content, human_size
 from .attachments import from_file as attach_file
 from .attachments import from_image as attach_image
 from .history import ChatStore, new_chat_id, title_for
+from .mcp_client import McpCall, McpManager, load_servers
 from .transcript import FAILED, WORKING, Entry, Transcript, chat_markdown, render
 from . import theme, viewers
 from .viewers import FileView, kind_for
@@ -118,6 +120,7 @@ class Bridge(QObject):
     status = Signal(object)
     models = Signal(object)
     stopped = Signal(str)   # the old harness is gone (message: "" or an error); start the new one
+    mcp_changed = Signal()  # an MCP server connected, failed or stopped
 
 
 def _local_files(mime) -> list[str]:
@@ -213,7 +216,7 @@ class MainWindow(QMainWindow):
     def __init__(self, base_url: str | None = None, workspace: str | None = None, *,
                  http: httpx.Client | None = None, settings: QSettings | None = None,
                  poll_ms: int = 3000, auto_start: bool = True, config_path: str | Path | None = None,
-                 chat_store: ChatStore | None = None):
+                 chat_store: ChatStore | None = None, mcp_path: str | Path | None = None):
         super().__init__()
         self._url_given = base_url is not None
         self.base_url = (base_url or default_url()).rstrip("/")
@@ -222,6 +225,8 @@ class MainWindow(QMainWindow):
         self.http = http or httpx.Client(timeout=httpx.Timeout(10, read=None))
         self.settings = settings or QSettings("local-model-harness", "client")
         self.store = chat_store or ChatStore()
+        self.mcp_path = Path(mcp_path) if mcp_path else self.store.folder.parent / "mcp.json"
+        self.mcp = McpManager(on_change=lambda: self.bridge.mcp_changed.emit(), log_dir=self.mcp_path.parent / "logs")
         self.chat_id: str | None = None
         self.model_ctx: dict[str, int] = {}
         self.attachments: list[Attachment] = []  # waiting to be sent with the next message
@@ -232,6 +237,7 @@ class MainWindow(QMainWindow):
         self.bridge.status.connect(self._on_status)
         self.bridge.models.connect(self._on_models)
         self.bridge.stopped.connect(self._on_stopped)
+        self.bridge.mcp_changed.connect(self._on_mcp_changed)
 
         self.workspace: Workspace | None = None
         self.agent: Agent | None = None
@@ -274,6 +280,7 @@ class MainWindow(QMainWindow):
                     self.open_chat(last)
         else:
             self._info("Open a folder to start. The model can read and change files only inside it.")
+            self._start_mcp()
         self._update_buttons()
 
     # ---- layout --------------------------------------------------------------
@@ -312,7 +319,7 @@ class MainWindow(QMainWindow):
             self.act_open: "Open a folder to work in",
             self.act_new: "Start a new chat",
             self.act_attach: "Attach files or images to your next message (or drop / paste them into the chat)",
-            self.act_auto_apply: "Apply the model's changes without asking (off: review each change first)",
+            self.act_auto_apply: "Apply file changes and run MCP tools without asking (off: review each one first)",
             self.start_btn: "Start the harness (it stops when this window closes)",
             self.act_options: "Options: harness settings, models and this client",
         }
@@ -489,6 +496,9 @@ class MainWindow(QMainWindow):
         self.status = self.statusBar()
         self.context_meter = ContextMeter()
         self.context_label = self.context_meter.label
+        self.mcp_label = QLabel()
+        self.mcp_label.hide()
+        self.status.addPermanentWidget(self.mcp_label)
         self.status.addPermanentWidget(self.harness_label)
         self.status.addPermanentWidget(self.context_meter)
         self.status.showMessage("Ready")
@@ -728,6 +738,18 @@ class MainWindow(QMainWindow):
         for act in (self.act_copy_answer, self.act_export, self.act_compact, None, self.act_new):
             menu.addSeparator() if act is None else menu.addAction(act)
         menu.exec(self.transcript.viewport().mapToGlobal(pos))
+
+    # ---- MCP servers -------------------------------------------------------------------
+
+    def _start_mcp(self) -> None:
+        self.mcp.start(load_servers(self.mcp_path), str(self.workspace.root) if self.workspace else "")
+
+    def _on_mcp_changed(self) -> None:
+        text, tip, failed = self.mcp.status_text()
+        self.mcp_label.setText(text)
+        self.mcp_label.setToolTip(tip + "\n\nConfigure servers in Options › MCP." if text else "")
+        self.mcp_label.setStyleSheet("color: #f59f00;" if failed else "")
+        self.mcp_label.setVisible(bool(text))
 
     # ---- composer: send/stop, history and its search ------------------------------------
 
@@ -1015,8 +1037,10 @@ class MainWindow(QMainWindow):
         self.settings.setValue("recent_folders", recent[:8])
         idx = self.fs_model.setRootPath(str(ws.root))
         self.tree.setRootIndex(idx)
-        self.agent = Agent(self.base_url, ws, self._approve, model=self.model_box.currentText(), http=self.http)
+        self.agent = Agent(self.base_url, ws, self._approve, model=self.model_box.currentText(), http=self.http,
+                           mcp=self.mcp)
         self._configure_agent()
+        self._start_mcp()  # servers may use ${workspace}, and run in the open folder
         self.setWindowTitle(f"{ws.root.name} — Harness")
         self.chat_id = None
         self.entries = []
@@ -1375,9 +1399,20 @@ class MainWindow(QMainWindow):
     def _on_approval(self, pending: PendingApproval) -> None:
         self.pending = pending
         ch = pending.change
-        self.review_title.setText(f"The model wants to {ch.summary}")
-        self.diff_view.setPlainText(ch.diff)
-        self._shade_diff()
+        if isinstance(ch, McpCall):
+            self.review_title.setText(f"The model wants to call {ch.server} › {ch.tool} (MCP)")
+            self.diff_view.setPlainText(json.dumps(ch.args, indent=2, ensure_ascii=False) if ch.args else "(no arguments)")
+            self.diff_view.setExtraSelections([])
+            self.apply_btn.setText("Allow")
+            self.reject_btn.setText("Deny")
+            self.reason_edit.setPlaceholderText("Reason, if you deny (sent to the model)")
+        else:
+            self.review_title.setText(f"The model wants to {ch.summary}")
+            self.diff_view.setPlainText(ch.diff)
+            self._shade_diff()
+            self.apply_btn.setText("Apply")
+            self.reject_btn.setText("Reject")
+            self.reason_edit.setPlaceholderText("Reason, if you reject (sent to the model)")
         self.reason_edit.clear()
         self.review.show()
         self.apply_btn.setFocus()
@@ -1542,13 +1577,16 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, "Options", f"Can't read the settings: {e}")
             return
-        dlg = OptionsDialog(settings, self, client=self.settings)
+        dlg = OptionsDialog(settings, self, client=self.settings, mcp_path=self.mcp_path,
+                            workspace=str(self.workspace.root) if self.workspace else "")
         dlg.exec()
         if not dlg.saved:
             return
         self._configure_agent()
         self.apply_appearance()
         self._update_context()
+        if dlg.mcp_changed:
+            self._start_mcp()
         if not dlg.harness_changed:
             self.status.showMessage("Saved.", 5000)
             return
@@ -1736,6 +1774,7 @@ class MainWindow(QMainWindow):
             for e in self.entries:
                 e.finish(False)
         self._save_chat()
+        self.mcp.close()
         proc = self.harness_proc
         if proc and proc.poll() is None:
             # Let the harness stop itself so it saves the models' KV caches; the window is gone
