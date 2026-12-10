@@ -45,6 +45,7 @@ class Entry:
     note: str = ""                 # extra detail, e.g. "waiting for your review"
     details: dict = field(default_factory=dict)   # route reason, token stats, compaction summary
     expanded: list = field(default_factory=list)  # sections the user opened: thinking, details, summary
+    attachments: list = field(default_factory=list)  # files sent with a message: name, kind, size, rel, thumb
 
     @classmethod
     def working(cls, kind: str, **kw) -> "Entry":
@@ -137,6 +138,26 @@ def _tool_label(name: str, args: dict) -> str:
 
 
 MAX_SHOWN = 12_000  # characters of a tool argument or result shown when expanded
+THUMBS: dict[str, str] = {}  # thumb:<key> -> base64 PNG, for the chat view's loadResource
+
+
+def _attachments_html(atts: list[dict]) -> str:
+    import hashlib
+
+    from .attachments import human_size
+    t = theme.current()
+    pics, files = [], []
+    for a in atts:
+        label = html.escape(a.get("rel") or a.get("name", ""))
+        if a.get("kind") == "image" and a.get("thumb"):
+            key = hashlib.sha1(a["thumb"].encode()).hexdigest()[:16]
+            THUMBS[key] = a["thumb"]
+            pics.append(f'<img src="thumb:{key}" height="96" title="{label}"> ')
+        files.append(f'<code>{label}</code> <span style="color:{t.muted}">{human_size(a.get("size", 0))}</span>')
+    out = ""
+    if pics:
+        out += "<p>" + "".join(pics) + "</p>"
+    return out + f'<p style="color:{t.muted}">Attached: ' + " · ".join(files) + "</p>"
 
 
 def _toggle(i: int, section: str, label: str, e: Entry) -> str:
@@ -199,7 +220,8 @@ def render(entries: list[Entry], now: float | None = None) -> str:
             t = theme.current()
             out.append(f'<table width="100%" cellspacing="0" cellpadding="10" bgcolor="{t.user_bg}" '
                        f'style="margin-top:{14 if i else 0}px; margin-bottom:6px"><tr><td>'
-                       f'<b>You</b>{md_html(e.text)}</td></tr></table>')
+                       f'<b>You</b>{md_html(e.text) if e.text else ""}'
+                       f'{_attachments_html(e.attachments) if e.attachments else ""}</td></tr></table>')
         elif e.kind == "info":
             grey = theme.current().muted
             out.append(f'<p style="color:{grey}"><i>{md_html(e.text)}</i></p>' if "`" in e.text
@@ -301,6 +323,9 @@ class Transcript(QTextBrowser):
     def loadResource(self, kind, url):
         if url == BUSY_URL:
             return self._images[self.frame]
+        if url.scheme() == "thumb" and url.path() in THUMBS:
+            import base64
+            return QImage.fromData(base64.b64decode(THUMBS[url.path()]))
         return super().loadResource(kind, url)
 
     def advance(self) -> None:

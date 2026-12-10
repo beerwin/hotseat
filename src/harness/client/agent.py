@@ -16,6 +16,7 @@ from typing import Callable
 
 import httpx
 
+from .attachments import has_images, text_of
 from .workspace import Change, Workspace, WorkspaceError
 
 TOOLS = [
@@ -237,9 +238,21 @@ KEEP_TAIL = 6          # messages kept verbatim when compacting
 _TARGET = re.compile(r'"(?:path|pattern)"\s*:\s*"((?:[^"\\]|\\.)*)')
 
 
+IMAGE_TOKENS = 800  # roughly what a vision model spends on one (scaled-down) image
+
+
 def estimate_tokens(messages: list[dict]) -> int:
-    """Rough token count of messages (about 3.3 characters per token for code and prose)."""
-    return int(len(json.dumps(messages, ensure_ascii=False)) / 3.3)
+    """Rough token count of messages (about 3.3 characters per token for code and prose; images
+    count as IMAGE_TOKENS, not by the length of their base64 data)."""
+    images = 0
+    slim = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list):
+            images += sum(1 for p in c if isinstance(p, dict) and p.get("type") == "image_url")
+            m = dict(m, content=text_of(c))
+        slim.append(m)
+    return int(len(json.dumps(slim, ensure_ascii=False)) / 3.3) + images * IMAGE_TOKENS
 
 
 # approve(change) -> (approved, reason). Called on the worker thread; may block.
@@ -300,7 +313,11 @@ class Agent:
         """What to ask for. With "auto", a chat stays on the model the harness first chose for it:
         the harness's own stickiness is lost when compaction rewrites the first message or the
         harness restarts."""
-        return self.last_model if self.model == "auto" and self.last_model else self.model
+        if self.model != "auto" or not self.last_model:
+            return self.model
+        if any(has_images(m.get("content")) for m in self.messages):
+            return self.model  # images: let the harness keep the chat on a model that can see them
+        return self.last_model
 
     # ---- context size --------------------------------------------------------
 
@@ -333,9 +350,10 @@ class Agent:
 
     # ---- the loop ----------------------------------------------------------
 
-    def send(self, text: str, on_event: Callable[[Event], None]) -> None:
+    def send(self, text: str, on_event: Callable[[Event], None], content=None) -> None:
+        """`content`: the message as built with attachments (a string or content parts); default `text`."""
         self._cancel.clear()
-        self.messages.append({"role": "user", "content": text})
+        self.messages.append({"role": "user", "content": content if content is not None else text})
         try:
             for step in range(1, self.max_steps + 1):
                 if self._needs_compaction():
@@ -395,7 +413,8 @@ class Agent:
         n = 0
         for m in self.messages[:upto]:
             content = m.get("content") or ""
-            if m.get("role") != "tool" or len(content) < 400 or content.startswith("[Removed to save space"):
+            if m.get("role") != "tool" or not isinstance(content, str) or len(content) < 400 \
+                    or content.startswith("[Removed to save space"):
                 continue
             fn = calls.get(m.get("tool_call_id"), {})
             try:
@@ -411,7 +430,8 @@ class Agent:
     def _transcript(self, messages: list[dict], per_item: int = 3000) -> str:
         out = []
         for m in messages:
-            role, content = m.get("role"), m.get("content") or ""
+            role, raw = m.get("role"), m.get("content")
+            content = text_of(raw) + (" [image]" if has_images(raw) else "")
             if len(content) > per_item:
                 content = content[:per_item] + f"\n… ({len(content) - per_item} more characters)"
             if role == "user":
@@ -439,11 +459,11 @@ class Agent:
             except (AgentError, httpx.HTTPError) as e:
                 error = str(e)
             else:
-                users = [m["content"] for m in self.messages if m.get("role") == "user"]
+                users = [text_of(m["content"]) for m in self.messages if m.get("role") == "user"]
                 current = users[-1] if users else ""
                 text = ("[Summary of the earlier part of this conversation, compacted to save context]\n\n"
                         + summary.strip())
-                if current and not any(m.get("role") == "user" and m.get("content") == current for m in tail):
+                if current and not any(m.get("role") == "user" and text_of(m.get("content")) == current for m in tail):
                     text += f"\n\nThe user's current request: {current}"
                 new = [{"role": "user", "content": text}]
                 if tail and tail[0].get("role") == "user":

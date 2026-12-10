@@ -168,6 +168,7 @@ QTextBrowser {{ border: none; selection-background-color: {t.accent_soft}; selec
 QScrollArea {{ border: none; }}
 QGroupBox {{ border: 1px solid {t.border}; border-radius: 8px; margin-top: 0; padding: 8px 6px 4px 6px; background: {t.base}; }}
 QLabel#section {{ font-size: 13pt; font-weight: 600; padding: 14px 2px 6px 2px; }}
+QFrame#chip {{ background: {t.alt}; border: 1px solid {t.border}; border-radius: 8px; }}
 QFrame#review {{ background: {t.window}; border: 1px solid {t.border}; border-radius: 8px; }}
 
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}

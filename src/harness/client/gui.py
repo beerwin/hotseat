@@ -10,6 +10,8 @@ Right: files you open, editable and saveable.
 from __future__ import annotations
 
 import argparse
+import base64
+import functools
 import os
 import subprocess
 import sys
@@ -19,15 +21,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QDesktopServices, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
-    QTextCursor, QTextFormat,
+    QAction, QActionGroup, QColor, QDesktopServices, QImage, QKeySequence, QPixmap, QSyntaxHighlighter,
+    QTextCharFormat, QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizePolicy, QSplitter, QTabWidget, QTextEdit, QToolBar, QTreeView, QVBoxLayout, QWidget,
+    QSizePolicy, QSplitter, QTabWidget, QTextEdit, QToolBar, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
 
 try:
@@ -39,6 +41,9 @@ from .agent import (
     WRITE_TOOLS, Agent, CompactProgress, Compacted, Compacting, ContentReplaced, Event, Finished,
     ReasoningDelta, RequestStarted, Routed, Stats, TextDelta, ToolCallDelta, ToolFinished, ToolStarted,
 )
+from .attachments import AttachError, Attachment, build_content, human_size
+from .attachments import from_file as attach_file
+from .attachments import from_image as attach_image
 from .history import ChatStore, new_chat_id, title_for
 from .transcript import FAILED, WORKING, Entry, Transcript, chat_markdown, render
 from . import theme, viewers
@@ -115,8 +120,27 @@ class Bridge(QObject):
     stopped = Signal(str)   # the old harness is gone (message: "" or an error); start the new one
 
 
+def _local_files(mime) -> list[str]:
+    return [u.toLocalFile() for u in mime.urls() if u.isLocalFile()] if mime.hasUrls() else []
+
+
 class MessageBox(QPlainTextEdit):
+    """The message field. Dropped or pasted files and images become attachments."""
     submitted = Signal()
+    files_dropped = Signal(list)
+    image_pasted = Signal(object)
+
+    def canInsertFromMimeData(self, source) -> bool:
+        return bool(_local_files(source)) or source.hasImage() or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source) -> None:  # used for both paste and drop
+        files = _local_files(source)
+        if files:
+            self.files_dropped.emit(files)
+        elif source.hasImage():
+            self.image_pasted.emit(source.imageData())
+        else:
+            super().insertFromMimeData(source)
 
     def keyPressEvent(self, ev):  # Enter sends, Shift+Enter adds a line
         if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not ev.modifiers() & Qt.ShiftModifier:
@@ -142,6 +166,8 @@ class MainWindow(QMainWindow):
         self.store = chat_store or ChatStore()
         self.chat_id: str | None = None
         self.model_ctx: dict[str, int] = {}
+        self.attachments: list[Attachment] = []  # waiting to be sent with the next message
+        self._pasted = 0
         self.bridge = Bridge()
         self.bridge.event.connect(self._on_event)
         self.bridge.approval.connect(self._on_approval)
@@ -204,6 +230,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
         tb.addAction(self.act_open)
         tb.addAction(self.act_new)
+        tb.addAction(self.act_attach)
         tb.addSeparator()
         self.model_box = QComboBox(minimumContentsLength=22)
         self.model_box.addItem("auto")
@@ -227,6 +254,7 @@ class MainWindow(QMainWindow):
         tips = {
             self.act_open: "Open a folder to work in",
             self.act_new: "Start a new chat",
+            self.act_attach: "Attach files or images to your next message (or drop / paste them into the chat)",
             self.act_auto_apply: "Apply the model's changes without asking (off: review each change first)",
             self.start_btn: "Start the harness (it stops when this window closes)",
             self.act_options: "Options: harness settings, models and this client",
@@ -245,6 +273,8 @@ class MainWindow(QMainWindow):
         for col in (1, 2, 3):
             self.tree.hideColumn(col)
         self.tree.doubleClicked.connect(self._open_index)
+        self.tree.setDragEnabled(True)  # drag files into the chat to attach them
+        self.tree.setDragDropMode(QAbstractItemView.DragOnly)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.chat_list = QListWidget()
@@ -260,6 +290,9 @@ class MainWindow(QMainWindow):
         # chat
         self.transcript = Transcript()
         self.transcript.setOpenLinks(False)
+        self.transcript.setAcceptDrops(True)
+        self.transcript.viewport().setAcceptDrops(True)
+        self.transcript.viewport().installEventFilter(self)
         self.transcript.anchorClicked.connect(self._link_clicked)
         self.transcript.setContextMenuPolicy(Qt.CustomContextMenu)
         self.transcript.customContextMenuRequested.connect(self._transcript_menu)
@@ -295,6 +328,8 @@ class MainWindow(QMainWindow):
         self.input = MessageBox(placeholderText="Ask about your files, or tell the model what to change.  "
                                                 "Enter sends, Shift+Enter starts a new line.")
         self.input.setObjectName("message")
+        self.input.files_dropped.connect(self.add_attachments)
+        self.input.image_pasted.connect(self.add_pasted_image)
         self.input.setMaximumHeight(140)
         self.input.submitted.connect(self.send)
         self.send_btn = QPushButton("Send", clicked=self.send)
@@ -311,8 +346,17 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.stop_btn)
         buttons.addWidget(self.compact_btn)
         buttons.addStretch(1)
+        self.attach_strip = QWidget()
+        self.attach_row = QHBoxLayout(self.attach_strip)
+        self.attach_row.setContentsMargins(4, 4, 4, 0)
+        self.attach_row.setSpacing(6)
+        self.attach_strip.hide()
+        field = QVBoxLayout()
+        field.setSpacing(4)
+        field.addWidget(self.attach_strip)
+        field.addWidget(self.input, 1)
         input_row = QHBoxLayout()
-        input_row.addWidget(self.input, 1)
+        input_row.addLayout(field, 1)
         input_row.addLayout(buttons)
 
         chat = QWidget()
@@ -424,6 +468,7 @@ class MainWindow(QMainWindow):
         self.act_show_chats = A("Chats", lambda: self._show_side(1), "Ctrl+Shift+H")
         # Conversation
         self.act_new = A("New chat", self.new_chat, QKeySequence.New, "message-plus")
+        self.act_attach = A("Attach files…", self.choose_attachments, "Ctrl+Shift+A", "paperclip")
         self.act_send = A("Send", self.send, "Ctrl+Return", "send")
         self.act_stop = A("Stop", self.stop, "Esc", "stop")
         self.act_compact = A("Compact", self.compact_now, "Ctrl+Shift+K", "compact")
@@ -492,6 +537,7 @@ class MainWindow(QMainWindow):
         c = mb.addMenu("&Conversation")
         c.addAction(self.act_new)
         c.addSeparator()
+        c.addAction(self.act_attach)
         c.addAction(self.act_send)
         c.addAction(self.act_stop)
         c.addAction(self.act_compact)
@@ -590,6 +636,93 @@ class MainWindow(QMainWindow):
         for act in (self.act_copy_answer, self.act_export, self.act_compact, None, self.act_new):
             menu.addSeparator() if act is None else menu.addAction(act)
         menu.exec(self.transcript.viewport().mapToGlobal(pos))
+
+    # ---- attachments -----------------------------------------------------------------
+
+    MAX_ATTACHMENTS = 10
+
+    def choose_attachments(self) -> None:
+        start = str(self.workspace.root) if self.workspace else str(Path.home())
+        paths, _ = QFileDialog.getOpenFileNames(self, "Attach files", start)
+        if paths:
+            self.add_attachments(paths)
+
+    def add_attachments(self, paths: list[str]) -> None:
+        if self.busy or not self.agent:
+            return
+        problems = []
+        for path in paths:
+            if len(self.attachments) >= self.MAX_ATTACHMENTS:
+                problems.append(f"at most {self.MAX_ATTACHMENTS} attachments per message")
+                break
+            try:
+                self.attachments.append(attach_file(path, self.workspace))
+            except (AttachError, OSError) as e:
+                problems.append(str(e))
+        if problems:
+            self.status.showMessage("Not attached: " + "; ".join(problems), 10000)
+        self._render_attachments()
+        self.input.setFocus()
+
+    def add_pasted_image(self, image) -> None:
+        if self.busy or not self.agent:
+            return
+        if hasattr(image, "toImage"):  # a QPixmap
+            image = image.toImage()
+        self._pasted += 1
+        try:
+            self.attachments.append(attach_image(image, f"pasted-image-{self._pasted}.png"))
+        except AttachError as e:
+            self.status.showMessage(f"Not attached: {e}", 8000)
+        self._render_attachments()
+
+    def remove_attachment(self, index: int) -> None:
+        if 0 <= index < len(self.attachments):
+            del self.attachments[index]
+            self._render_attachments()
+
+    def _render_attachments(self) -> None:
+        while self.attach_row.count():
+            item = self.attach_row.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for i, a in enumerate(self.attachments):
+            chip = QFrame(objectName="chip")
+            row = QHBoxLayout(chip)
+            row.setContentsMargins(6, 3, 3, 3)
+            row.setSpacing(6)
+            pic = QLabel()
+            if a.kind == "image" and a.thumb:
+                img = QImage.fromData(base64.b64decode(a.thumb))
+                pic.setPixmap(QPixmap.fromImage(img).scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            else:
+                pic.setPixmap(icon("file").pixmap(18, 18))
+            name = QLabel(f"{a.rel or a.name}  ·  {human_size(a.size)}")
+            name.setToolTip(a.rel or a.name)
+            close = QToolButton(autoRaise=True)
+            close.setIcon(icon("x"))
+            close.setToolTip("Remove this attachment")
+            close.clicked.connect(lambda _=False, i=i: self.remove_attachment(i))
+            for w in (pic, name, close):
+                row.addWidget(w)
+            self.attach_row.addWidget(chip)
+        self.attach_row.addStretch(1)
+        self.attach_strip.setVisible(bool(self.attachments))
+
+    def eventFilter(self, obj, ev):
+        """The chat view takes dropped files and images too."""
+        if obj is self.transcript.viewport() and ev.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
+            mime = ev.mimeData()
+            if _local_files(mime) or mime.hasImage():
+                if ev.type() == QEvent.Drop:
+                    files = _local_files(mime)
+                    if files:
+                        self.add_attachments(files)
+                    else:
+                        self.add_pasted_image(mime.imageData())
+                ev.acceptProposedAction()
+                return True
+        return super().eventFilter(obj, ev)
 
     # ---- conversation actions -------------------------------------------------------
 
@@ -765,8 +898,8 @@ class MainWindow(QMainWindow):
             return
         if not self.chat_id:
             self.chat_id = new_chat_id()
-            first = next(e.text for e in self.entries if e.kind == "user")
-            self._title = title_for(first)
+            first = next(e for e in self.entries if e.kind == "user")
+            self._title = title_for(first.text or "Attached: " + ", ".join(a["name"] for a in first.attachments))
         try:
             self.store.save({
                 "id": self.chat_id, "title": getattr(self, "_title", "") or "(untitled)",
@@ -855,14 +988,18 @@ class MainWindow(QMainWindow):
 
     def send(self) -> None:
         text = self.input.toPlainText().strip()
-        if not text or self.busy or not self.agent:
+        atts = list(self.attachments)
+        if not (text or atts) or self.busy or not self.agent:
             return
+        content = build_content(text, atts)
         self.input.clear()
-        self.entries.append(Entry("user", text, started=time.time()))
+        self.attachments.clear()
+        self._render_attachments()
+        self.entries.append(Entry("user", text, started=time.time(), attachments=[a.meta() for a in atts]))
         self._route = ("", "")
         self._dirty = True
         self._save_chat()
-        self._run(self.agent.send, text)
+        self._run(functools.partial(self.agent.send, content=content), text)
 
     def compact_now(self) -> None:
         if self.busy or not self.agent:
@@ -1044,6 +1181,7 @@ class MainWindow(QMainWindow):
         self.act_new.setEnabled(has_ws and not busy)
         self.act_open.setEnabled(not busy)
         self.act_send.setEnabled(has_ws and not busy)
+        self.act_attach.setEnabled(has_ws and not busy)
         self.act_stop.setEnabled(busy)
         self.act_compact.setEnabled(has_ws and not busy)
         has_chat = self.chat_id is not None

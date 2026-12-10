@@ -96,6 +96,10 @@ models about the files in one folder:
   model's thinking, a step's details (why the harness picked that model, prompt tokens read and
   cached, speeds, context in use), a tool call's arguments and the result the model got back, and
   a compaction's summary.
+- **Attachments:** the paperclip (Ctrl+Shift+A), dropping files onto the chat or the message box
+  (also from the Files tree), or pasting files or a screenshot (Ctrl+V). They show as chips above the
+  message box until sent. Text files go into the message as fenced code (up to 256 KB each); images go
+  as image input (scaled to at most 1568 px), and the harness routes the chat to a vision model.
 - **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.
