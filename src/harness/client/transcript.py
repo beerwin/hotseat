@@ -13,8 +13,8 @@ import re
 import time
 from dataclasses import asdict, dataclass, field, fields
 
-from PySide6.QtCore import QPointF, QUrl, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QTextDocument
+from PySide6.QtCore import QPointF, QRectF, QUrl, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QTextDocument
 from PySide6.QtWidgets import QTextBrowser
 
 from . import theme
@@ -120,7 +120,7 @@ def md_html(text: str) -> str:
 
 def marker(e: Entry) -> str:
     if e.status == WORKING:
-        return f'<img src="{BUSY_URL.toString()}" width="12" height="12"> '
+        return f'<img src="{BUSY_URL.toString()}" width="16" height="16"> '
     if e.status == FAILED:
         return '<span style="color:#e03131; font-weight:bold">✗</span> '
     return '<span style="color:#2f9e44; font-weight:bold">✓</span> '
@@ -304,7 +304,8 @@ def render(entries: list[Entry], now: float | None = None) -> str:
 class Transcript(QTextBrowser):
     """QTextBrowser whose status:busy image is redrawn every frame (a pulsing blue dot)."""
 
-    FRAMES = 16
+    FRAMES = 16      # at the window's 60 ms tick: one turn in about a second
+    SIZE = 16        # shown at 16 px, drawn at 3x
 
     def __init__(self):
         super().__init__(openExternalLinks=True)
@@ -313,22 +314,34 @@ class Transcript(QTextBrowser):
         self._images = [self._draw(i) for i in range(self.FRAMES)]
 
     def _draw(self, i: int) -> QImage:
-        size = 24  # drawn at 2x, shown at 12 px
+        """A blue dot with an arc spinning around it on a faint track."""
+        scale = 3
+        size = self.SIZE * scale
+        c = size / 2
         img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
         img.fill(Qt.transparent)
         p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing)
-        phase = (1 - math.cos(2 * math.pi * i / self.FRAMES)) / 2      # 0..1..0
-        halo = QColor(BLUE)
-        halo.setAlphaF(0.35 * (1 - phase))
+        width = 1.8 * scale
+        radius = c - width / 2 - 0.5 * scale
+        box = QRectF(c - radius, c - radius, 2 * radius, 2 * radius)
+        track = QColor(BLUE)
+        track.setAlphaF(0.22)
+        p.setPen(QPen(track, width))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(box)
+        pen = QPen(QColor(BLUE), width)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        start = 90 - 360 * i / self.FRAMES                               # clockwise
+        p.drawArc(box, int(start * 16), int(-110 * 16))
+        breath = (1 - math.cos(4 * math.pi * i / self.FRAMES)) / 2       # two breaths a turn
         p.setPen(Qt.NoPen)
-        p.setBrush(halo)
-        r = 6 + 5 * phase
-        p.drawEllipse(QPointF(12, 12), r, r)
-        p.setBrush(BLUE)
-        p.drawEllipse(QPointF(12, 12), 6, 6)
+        p.setBrush(QColor(BLUE).lighter(100 + int(30 * breath)))
+        r = (2.6 + 0.5 * breath) * scale
+        p.drawEllipse(QPointF(c, c), r, r)
         p.end()
-        img.setDevicePixelRatio(2)
+        img.setDevicePixelRatio(scale)
         return img
 
     def loadResource(self, kind, url):
