@@ -11,7 +11,10 @@ from PySide6.QtWidgets import (
 )
 
 
-MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Courier New"]
+MONO_FAMILIES = ["Cascadia Mono", "Consolas",                          # Windows
+                 "SF Mono", "Menlo", "Monaco",                            # macOS
+                 "JetBrains Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Noto Sans Mono", "Liberation Mono",  # Linux
+                 "Courier New", "monospace"]
 _MONO_CSS = ", ".join(f"'{f}'" for f in MONO_FAMILIES)
 
 

@@ -13,6 +13,43 @@ from pydantic import BaseModel, ConfigDict, Field
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# A setting may differ per system: {windows: ..., macos: ..., linux: ..., default: ...}.
+PLATFORM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+PLATFORM_KEYS = {"windows", "macos", "linux", "default"}
+
+
+def is_per_platform(v) -> bool:
+    return isinstance(v, dict) and bool(v) and set(v) <= PLATFORM_KEYS
+
+
+def for_platform(v, platform: str = PLATFORM):
+    """This system's value of a per-platform setting (None: not set for it); other values as they are."""
+    if is_per_platform(v):
+        return v.get(platform, v.get("default"))
+    return v
+
+
+def llama_server_candidates() -> list[str]:
+    """Where llama.cpp's server usually is when it isn't on PATH."""
+    home = Path.home()
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA", "")
+        return sorted(glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages", "ggml.llamacpp*",
+                                             "llama-server.exe")))
+    found = ["/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server",       # Homebrew (Apple silicon, Intel/Linux)
+             "/home/linuxbrew/.linuxbrew/bin/llama-server", str(home / ".linuxbrew/bin/llama-server"),
+             str(home / ".local/bin/llama-server"), "/usr/bin/llama-server", "/snap/bin/llama-server",
+             str(home / "llama.cpp/build/bin/llama-server"), str(home / "src/llama.cpp/build/bin/llama-server")]
+    return [p for p in found if os.path.isfile(p) and os.access(p, os.X_OK)]
+
+
+INSTALL_HINT = {
+    "windows": "winget install ggml.llamacpp",
+    "macos": "brew install llama.cpp",
+    "linux": "brew install llama.cpp, your distribution's llama.cpp package, or a build from "
+             "https://github.com/ggml-org/llama.cpp (cmake -B build -DGGML_VULKAN=ON or -DGGML_CUDA=ON)",
+}[PLATFORM]
+
 
 class HarnessConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -88,16 +125,13 @@ class HarnessConfig(BaseModel):
         found = shutil.which(p)
         if found:
             return [found]
-        if sys.platform == "win32":
-            local = os.environ.get("LOCALAPPDATA", "")
-            hits = glob.glob(
-                os.path.join(local, "Microsoft", "WinGet", "Packages", "ggml.llamacpp*", "llama-server.exe")
-            )
+        if Path(p).name in ("llama-server", "llama-server.exe"):
+            hits = llama_server_candidates()
             if hits:
                 return [hits[0]]
         raise FileNotFoundError(
-            f"llama-server not found ({self.llama_server!r}). Install llama.cpp "
-            "(winget install ggml.llamacpp) or set llama_server in harness.yaml."
+            f"llama-server not found ({self.llama_server!r}). Install llama.cpp ({INSTALL_HINT}) "
+            "or set llama_server in harness.yaml."
         )
 
 
@@ -116,6 +150,7 @@ def load_config(path: str | Path | None = None) -> HarnessConfig:
     data = {}
     if path.is_file():
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    cfg = HarnessConfig(**data)
+    data = {k: for_platform(v) for k, v in data.items()}
+    cfg = HarnessConfig(**{k: v for k, v in data.items() if v is not None})
     cfg.config_dir = path.resolve().parent
     return cfg

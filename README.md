@@ -47,9 +47,17 @@ in 0.4 s (about 50 KB per token for the coder's q8_0 cache). Two limits of llama
   attention) reuses its restored cache fully.
 
 llama-server processes are bound to the harness (a Windows job object, or `PR_SET_PDEATHSIG` on Linux),
-so they die with it and don't keep holding VRAM. Their output goes to `logs/<model-id>.log`.
+so they die with it and don't keep holding VRAM. macOS has no such mechanism: the harness stops them when
+it exits normally, but a harness killed with `kill -9` leaves them running. Their output goes to `logs/<model-id>.log`.
 
-## Setup (Windows)
+## Setup
+
+Windows, Linux and macOS. The harness needs llama.cpp's `llama-server` and [uv](https://docs.astral.sh/uv/).
+A bare `llama_server: llama-server` is looked up on PATH, then where installers put it (winget's package
+folder; Homebrew in `/opt/homebrew/bin`, `/usr/local/bin` or `/home/linuxbrew/.linuxbrew/bin`;
+`~/.local/bin`; `~/llama.cpp/build/bin`).
+
+**Windows:**
 
 ```bat
 winget install ggml.llamacpp
@@ -61,13 +69,32 @@ uv run harness pull --all          :: ~47 GB; or pick: harness pull router qwen3
 uv run harness serve
 ```
 
+**macOS** (Apple silicon uses Metal; the GPU shares system memory, so `vram_budget_mb` is how much of
+it the models may take):
+
+```sh
+brew install llama.cpp uv
+cd ~/src/local-model-harness
+uv sync
+uv run harness pull --all
+uv run harness serve
+```
+
+**Linux:** `brew install llama.cpp`, your distribution's package, or a build from
+[llama.cpp](https://github.com/ggml-org/llama.cpp) (`cmake -B build -DGGML_VULKAN=ON` or `-DGGML_CUDA=ON`,
+then `cmake --build build -j`; the harness finds `~/llama.cpp/build/bin/llama-server`). Install uv with
+your package manager or from its website, then `uv sync` and the same commands as above. The client needs
+Qt's usual system libraries (on Ubuntu: `libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3
+libxcb-cursor0`).
+
 Routing only picks models that are already downloaded, so pull the ones you want. With
 `auto_download: true`, a request that needs a missing model downloads it first instead, which can take many
-minutes for the large ones. Files go to `models_dir` (default `E:\models\gguf`).
+minutes for the large ones. Files go to `models_dir` (here `E:\models\gguf` on Windows and
+`~/models/gguf` elsewhere; see per-system settings below).
 
 ## Using it
 
-**Claude Code:** run `scripts\claude-local.cmd`. It starts the harness if it isn't running, then launches
+**Claude Code:** run `scripts\claude-local.cmd` (Windows) or `scripts/claude-local.sh` (Linux, macOS). It starts the harness if it isn't running, then launches
 `claude` with `ANTHROPIC_BASE_URL` pointing at the harness and `--model auto`.
 
 A local model can take minutes to read Claude Code's long prompt, and llama-server sends nothing until
@@ -107,7 +134,9 @@ models about the files in one folder:
 - **MCP servers** (Options › **MCP**): extra tools for the model from Model Context Protocol servers,
   either programs started by the client (stdio: command, arguments, environment, working folder) or
   HTTP servers (URL, headers). **Import JSON…** takes the `mcpServers` format of Claude Desktop and Claude
-  Code; **Test** connects and lists the tools. Saved in `%APPDATA%\local-model-harness\mcp.json`.
+  Code; **Test** connects and lists the tools. Saved in `<app folder>/mcp.json`, where the app folder is
+  `%APPDATA%\local-model-harness` on Windows, `~/Library/Application Support/local-model-harness` on
+  macOS and `$XDG_DATA_HOME/local-model-harness` (`~/.local/share/…`) on Linux.
   The model sees the tools as `mcp__<server>__<tool>` next to its file tools. Each call is shown for
   **Allow / Deny** first, unless the server's "Ask me before each call" is off or "apply without
   asking" is on. `${workspace}` in a setting means the open folder, which is also the default working
@@ -115,14 +144,16 @@ models about the files in one folder:
   tooltip); a server's own error output goes to `logs\mcp-<name>.log` next to mcp.json.
 - **Skills** (Options › **Skills**, and the **Skills** button above the message box): Agent Skills, folders
   with a `SKILL.md` (a `name` and `description` in YAML front matter, then instructions) and any files it
-  refers to, as Claude Code uses them. Yours are in `%APPDATA%\local-model-harness\skills\<name>\`;
+  refers to, as Claude Code uses them. Yours are in `<app folder>/skills/<name>/`;
   a project's are in its `.claude/skills/<name>/` (a project skill wins over yours of the same name). The
   model sees each enabled skill's name and description, loads one with `use_skill` when it fits and reads
   its files with `read_skill_file`; starting a message with `/skill-name` hands it the skill directly.
   Options › Skills lists them (on/off, preview), creates one from a template, imports a skill folder, and
   removes your own. Skills can't run their scripts: the client has no tool that runs commands.
 - **Commands** (`run_command`): the model can run shell commands (builds, tests, git, a skill's scripts)
-  in the open folder, in PowerShell or Command Prompt. Each command is shown with **Run / Deny**, with
+  in the open folder, in PowerShell or Command Prompt on Windows, and bash, zsh or sh elsewhere (your login
+  shell by default; on macOS the Homebrew and `~/.local/bin` folders are added to PATH, since apps started
+  from the Dock get a bare one). Each command is shown with **Run / Deny**, with
   "Don't ask again for commands starting with …"; output streams into the tool line's details; a timeout
   or Stop kills the command and everything it started. Options › **Tools**: which built-in tools the model
   gets, the shell, when to ask (every time, unless an allowed prefix matches, never), the allowed prefixes
@@ -142,8 +173,21 @@ models about the files in one folder:
   own): deleting a folder or a wildcard inside the open folder, sending data with curl/Invoke-WebRequest,
   running a command named by a variable. With the check off, what it would refuse asks instead. It
   matches known patterns: a guard rail against a model's mistakes, not a sandbox.
+  - **Linux and macOS:** the same for `rm`/`find -delete`/`find -exec rm` (a project under `/home` or
+    `/Users` counts as the open folder, not a system folder), `sudo`/`su -c`/`pkexec`, disk tools
+    (`mkfs`, `wipefs`, `dd of=/dev/…`, `diskutil erase…`, `cryptsetup`, LVM), boot and kernel (`grub`,
+    `efibootmgr`, `nvram`, `modprobe -r`, `sysctl -w`), SELinux/AppArmor, SIP and Gatekeeper (`csrutil`,
+    `spctl`), `chattr`, setuid `chmod`, services (`systemctl`, `launchctl`), accounts (`useradd`, `dscl`,
+    `sysadminctl`), firewall and network (`ufw`, `iptables`, `nft`, `pfctl`, `ip`, `nmcli`, `networksetup`),
+    Time Machine deletes, keychain and keyring reads (`security find-generic-password`, `secret-tool`),
+    `/etc/shadow`, `~/.gnupg`, writing shell startup files and LaunchAgents/autostart/cron, reverse shells
+    (`/dev/tcp`, `nc -e`), `curl … | sh`, `bash <(curl …)`, `eval "$(curl …)"`, AppleScript `do shell
+    script` with administrator privileges. Ask: package installs (`brew`, `apt`, `dnf`, `pacman`…),
+    `ssh`, `scp`/`rsync` to another machine, `rsync --delete`, `xattr -d` (quarantine), `defaults write`,
+    other AppleScript, `open -a` / installers, `mount`.
   - **File changes:** changes to files other programs run always ask, even with "apply file changes
-    without asking": scripts (`.ps1`, `.bat`, `.cmd`, `.sh`…), `.git/` (hooks, config), git hook
+    without asking": scripts (`.ps1`, `.bat`, `.cmd`, `.sh`, `.command`, `.desktop`, systemd units, files
+    starting with `#!` and no extension…), `.git/` (hooks, config), git hook
     managers, CI pipelines, `conftest.py` / `pyproject.toml` / `setup.py` and other test and build
     configuration, Makefiles, `build.rs`, `.vscode/tasks.json`, `.claude/settings.json`, `.mcp.json`,
     MSBuild `<Exec>` steps, and changed npm scripts. The lines a change adds to these (npm scripts, task
@@ -153,7 +197,7 @@ models about the files in one folder:
     checked like commands; paths to private keys are refused; paths outside the open folder and
     destructive SQL (DROP, TRUNCATE, DELETE without WHERE) ask. A server set to ask always asks; the
     toolbar toggle no longer overrides it.
-- **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
+- **Chats:** every conversation is saved (in `<app folder>/chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.
 - **Compaction:** when a chat fills the threshold share of the model's context (75% by default), the
@@ -172,7 +216,7 @@ models about the files in one folder:
   only CSS, images and fonts next to the file load, and clicked links open in your browser. Images
   (PNG, JPEG, GIF, WebP, SVG, BMP, ICO, TIFF) show fitted or at 100%. A file the model changes reloads
   in its tab.
-- **Look:** a light and a dark theme (Fusion with JetBrains-style colours) that follow Windows' light/dark
+- **Look:** a light and a dark theme (Fusion with JetBrains-style colours) that follow the system's light/dark
   setting, or one chosen in Options › Client. Code is coloured with GitHub's light or dark palette by
   default, or another theme (One Dark, Dracula, Nord, Solarized, …); editors have line numbers and a
   highlighted current line.
@@ -222,7 +266,15 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 ## Configuration
 
 - `config/harness.yaml`: binary path, ports, models dir, VRAM budget, idle TTL, routing switches.
-  Set `HARNESS_CONFIG` to use a different file.
+  Set `HARNESS_CONFIG` to use a different file. Any setting can differ per system, so one file serves a
+  machine that dual-boots or a repo shared between them:
+  ```yaml
+  models_dir:
+    windows: E:/models/gguf
+    macos: ~/Models/gguf
+    default: ~/models/gguf      # anything not listed (here: Linux)
+  ```
+  Options › Harness shows and edits this system's value only.
 - `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
   vision), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
 
@@ -258,8 +310,11 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
 
 ## Development
 
-```bat
+```sh
 uv run pytest
 ```
+
+The suite runs on Windows and Linux (and is written for macOS too: shells, paths and the safety
+check's rules are per system; nothing in it was run on a Mac).
 
 The tests start `tests/fake_llama_server.py` in place of llama-server, so they need no GPU or model files.

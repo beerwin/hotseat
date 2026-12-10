@@ -79,6 +79,10 @@ def command_settings(settings: QSettings) -> CommandSettings:
         allowlist=allow)
 
 
+# Qt maps Ctrl to ⌘ on macOS (and Meta to the Control key); history search takes either there.
+SEARCH_KEY = "⌘R" if sys.platform == "darwin" else "Ctrl+R"
+
+
 def must_review(change) -> bool:
     """Asks even with "Apply file changes without asking": commands (they follow Options › Tools),
     calls to MCP servers set to ask, and anything the safety check flagged."""
@@ -209,7 +213,7 @@ class MessageBox(QPlainTextEdit):
         if key in (Qt.Key_Return, Qt.Key_Enter) and not mods & Qt.ShiftModifier:
             self.submitted.emit()  # Enter sends, Shift+Enter adds a line
             return
-        if key == Qt.Key_R and mods & Qt.ControlModifier:
+        if key == Qt.Key_R and mods & (Qt.ControlModifier | Qt.MetaModifier):  # macOS: ⌘R or ⌃R
             self.search_requested.emit()
             return
         plain = not mods & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier)
@@ -463,7 +467,7 @@ class MainWindow(QMainWindow):
             return b
         self.attach_btn = tool(self.act_attach)
         self.compact_btn = tool(self.act_compact)
-        keys = QLabel("Enter send · Shift+Enter new line · ↑ history · Ctrl+R search")
+        keys = QLabel(f"Enter send · Shift+Enter new line · ↑ history · {SEARCH_KEY} search")
         keys.setEnabled(False)
         tools = QHBoxLayout()
         tools.setContentsMargins(2, 0, 2, 0)
@@ -493,7 +497,7 @@ class MainWindow(QMainWindow):
         self.search_edit.installEventFilter(self)
         self.search_info = QLabel()
         self.search_info.setEnabled(False)
-        hint = QLabel("Ctrl+R older · Enter use · Esc cancel")
+        hint = QLabel(f"{SEARCH_KEY} older · Enter use · Esc cancel")
         hint.setEnabled(False)
         for w, stretch in ((self.search_icon, 0), (self.search_edit, 1), (self.search_info, 0), (hint, 0)):
             sr.addWidget(w, stretch)
@@ -675,7 +679,7 @@ class MainWindow(QMainWindow):
         v.addSeparator()
         self.appearance_menu = v.addMenu("Appearance")
         self.appearance_group = QActionGroup(self)
-        for label, key in (("Follow Windows", "system"), ("Light", "light"), ("Dark", "dark")):
+        for label, key in (("Follow the system", "system"), ("Light", "light"), ("Dark", "dark")):
             act = self.appearance_menu.addAction(label, lambda k=key: self._set_client("client/appearance", k))
             act.setCheckable(True)
             act.setData(key)
@@ -984,7 +988,7 @@ class MainWindow(QMainWindow):
         """The chat view takes dropped files and images too; the history search has its own keys."""
         if obj is getattr(self, "search_edit", None) and ev.type() == QEvent.KeyPress:
             key, mods = ev.key(), ev.modifiers()
-            if key == Qt.Key_R and mods & Qt.ControlModifier or key == Qt.Key_Up:
+            if key == Qt.Key_R and mods & (Qt.ControlModifier | Qt.MetaModifier) or key == Qt.Key_Up:
                 self._search_step(+1)  # older
                 return True
             if key == Qt.Key_Down:

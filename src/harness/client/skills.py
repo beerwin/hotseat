@@ -1,11 +1,10 @@
 """Agent Skills for the desktop client: folders with a SKILL.md (name and description in YAML front
 matter, then instructions) and any files the instructions refer to.
 
-Skills come from the client's own folder (%APPDATA%/local-model-harness/skills/<name>/) and from the
+Skills come from the client's own folder (<app folder>/skills/<name>/, see history.app_dir) and from the
 open folder's .claude/skills/<name>/ (the place Claude Code uses). The model sees each enabled skill's
 name and description; it loads a skill's instructions with the use_skill tool when one fits, and
-reads its bundled files with read_skill_file. Skills can't run their scripts: the client has no
-tool that runs commands.
+reads its bundled files with read_skill_file; run_command runs a skill's scripts.
 """
 
 from __future__ import annotations

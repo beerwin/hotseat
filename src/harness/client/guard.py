@@ -12,29 +12,41 @@ It is a guard rail against a model's mistakes, not a sandbox: it matches known p
 from __future__ import annotations
 
 import base64
+import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 # Command prefixes that are normally safe to run without asking (read-only, or tests and builds,
 # which run the project's own code). The safety check still applies to every command.
-COMMON_PREFIXES = [
-    # looking around
-    "dir", "ls", "Get-ChildItem", "gci", "tree", "pwd", "Get-Location", "type", "cat", "Get-Content",
-    "Select-String", "findstr", "rg", "grep", "where.exe", "which", "Get-Command", "echo", "Write-Output",
-    "Get-Date", "Get-FileHash", "Test-Path", "Resolve-Path", "Measure-Object", "wc", "head", "tail",
+_COMMON_ANY = [
+    # looking around (ls, cat, pwd and tree are PowerShell aliases too)
+    "ls", "cat", "pwd", "tree", "rg", "grep", "echo", "head", "tail", "wc",
     # git, reading
     "git status", "git diff", "git log", "git show", "git branch --list", "git branch -a", "git remote -v",
     "git rev-parse", "git ls-files", "git blame", "git grep", "git stash list", "git tag -l", "git describe",
     # versions
-    "python --version", "python -V", "py --version", "node --version", "npm --version", "uv --version",
+    "python --version", "python -V", "python3 --version", "node --version", "npm --version", "uv --version",
     "git --version", "dotnet --version", "cargo --version", "rustc --version", "go version", "java -version",
     # tests, linters, builds
-    "uv run pytest", "pytest", "python -m pytest", "py -m pytest", "uv run ruff check", "ruff check",
+    "uv run pytest", "pytest", "python -m pytest", "python3 -m pytest", "uv run ruff check", "ruff check",
     "uv run mypy", "mypy", "npm test", "npm run test", "npm run lint", "npm run build", "npx tsc --noEmit",
     "cargo test", "cargo check", "cargo build", "cargo clippy", "go test", "go build", "go vet",
     "dotnet build", "dotnet test", "mvn test", "gradle test",
 ]
+_COMMON_WINDOWS = [
+    "dir", "Get-ChildItem", "gci", "Get-Location", "type", "Get-Content", "Select-String", "findstr", "where.exe",
+    "Get-Command", "Write-Output", "Get-Date", "Get-FileHash", "Test-Path", "Resolve-Path", "Measure-Object",
+    "py --version", "py -m pytest",
+]
+_COMMON_POSIX = ["which", "file", "stat", "du -sh", "df -h", "uname", "make test", "make check"]
+_COMMON_MACOS = ["sw_vers", "swift build", "swift test", "xcodebuild -list"]
+
+# Command prefixes that are normally safe to run without asking (read-only, or tests and builds,
+# which run the project's own code), for this system. The safety check still applies to every command.
+COMMON_PREFIXES = _COMMON_ANY + (_COMMON_WINDOWS if sys.platform == "win32" else
+                                 _COMMON_POSIX + (_COMMON_MACOS if sys.platform == "darwin" else []))
 
 
 @dataclass
@@ -49,9 +61,10 @@ class Verdict:
 _ASK = "\0"  # marks a reason that asks instead of blocking (internal)
 
 _SHELLS = {"powershell", "pwsh", "cmd", "bash", "sh", "zsh", "dash"}
-_ELEVATE = {"sudo", "runas", "gsudo", "doas"}
+_ELEVATE = {"sudo", "runas", "gsudo", "doas", "pkexec", "su", "run0"}
 _WRAPPERS = _ELEVATE | {"env", "nohup", "time", "nice", "xargs", "call", "start", "wsl", "busybox", "exec",
-                        "command", "timeout", "start-process", "saps", "invoke-command", "icm", "stdbuf"}
+                        "command", "timeout", "start-process", "saps", "invoke-command", "icm", "stdbuf",
+                        "caffeinate", "arch", "ionice", "chrt", "taskset", "watch", "unbuffer", "setsid", "flock"}
 _VALUE_OPTS = {"-u", "--user", "-d", "--distribution", "--cd", "-n", "-g", "-i", "-verb", "-windowstyle",
                "-workingdirectory", "-wait", "-computername", "-filepath", "-l", "-s", "-o", "-e"}
 _INTERPRETERS = _SHELLS | {"iex", "invoke-expression", "python", "python3", "py", "node", "perl", "ruby", "php"}
@@ -60,14 +73,28 @@ _DELETERS = {"rm", "del", "erase", "rd", "rmdir", "remove-item", "ri", "unlink",
 _MOVERS = {"move", "mv", "move-item", "mi", "ren", "rename", "rename-item"}
 _SYSTEM_PATH = re.compile(
     r"^([a-z]:\\?$|[a-z]:[\\/](windows|program files|programdata|users[\\/]?$|boot)|[\\/]$|"
-    r"/(etc|usr|bin|sbin|boot|var|lib|sys|dev|proc|root|home|mnt/[a-z])(/|$)|~[\\/]?$|"
+    r"/(etc|usr|bin|sbin|boot|var|lib|lib32|lib64|libx32|opt|srv|snap|nix|sys|dev|proc|run|root|"
+    r"system|library|applications|private|volumes|cores)(/|$)|"           # Linux and macOS
+    r"/(home|users)(/[^/]+)?/?$|/mnt/[a-z]/?$|~[\\/]?$|"
     r"(\$env:|%)(systemroot|windir|programfiles|programdata|userprofile|homepath|homedrive|appdata|localappdata)\b|"
     r"\$home[\\/]?$)")
 _SECRET_PATH = re.compile(
     r"(\.ssh[\\/](id_|.*key|authorized_keys|config)|\.aws[\\/]credentials|\.azure[\\/]|\.git-credentials|"
     r"\.netrc|\.npmrc|\.pypirc|\.docker[\\/]config|login data|cookies\.sqlite|[\\/]cookies\b|key4\.db|"
-    r"\.kube[\\/]config|\bwallet\.dat|\bhklm\\(sam|security|system)\b|[\\/]config[\\/]sam\b)")
-_PROCESS_SYSTEM = re.compile(r"\b(svchost|csrss|lsass|winlogon|wininit|services|smss|explorer|dwm)\b")
+    r"\.kube[\\/]config|\bwallet\.dat|\bhklm\\(sam|security|system)\b|[\\/]config[\\/]sam\b|"
+    r"\.gnupg[\\/]|/etc/(shadow|gshadow|sudoers)|library[\\/]keychains|keyrings[\\/]|\.config[\\/]gcloud|"
+    r"logins\.json|\.password-store|\.vault-token|tcc\.db|\.config[\\/]gh[\\/]hosts\.yml)")
+# Files that run at login or on a schedule: writing to them makes a change outlive the session.
+_PERSIST = re.compile(
+    r"(\.bashrc|\.bash_profile|\.bash_login|(^|[\s'\"/~])\.profile\b|\.zshrc|\.zprofile|\.zshenv|\.zlogin|"
+    r"config[\\/]fish[\\/]config\.fish|\.config[\\/]autostart|library[\\/]launch(agents|daemons)|"
+    r"/etc/(profile|rc\.local|cron|systemd|init\.d|sudoers|environment|ld\.so\.preload|pam\.d)|"
+    r"\.config[\\/]systemd[\\/]user|start menu[\\/]programs[\\/]startup|\$profile\b|"
+    r"microsoft\.powershell_profile\.ps1|currentversion[\\/]run(once)?\b)")
+_WRITES = re.compile(r">|\b(tee|cp|mv|copy|move|copy-item|move-item|set-content|add-content|ac|out-file|ln|"
+                     r"new-item|ni|install|truncate|rm|del|remove-item|ri)\b|\bsed\s+(-\w*i|--in-place)")
+_PROCESS_SYSTEM = re.compile(r"\b(svchost|csrss|lsass|winlogon|wininit|services|smss|explorer|dwm|systemd|init|"
+                             r"launchd|kernel_task|windowserver|loginwindow|xorg|gnome-shell|plasmashell|sshd)\b")
 
 
 # ---------------------------------------------------------------------------------------- parsing
@@ -94,6 +121,7 @@ def normalize(cmd: str) -> str:
         s = s2
     s = s.lower()
     s = re.sub(r"\$\{env:(\w+)\}", r"$env:\1", s)
+    s = re.sub(r"\$\{(\w+)\}", r"$\1", s)                                   # ${HOME} -> $home
     return re.sub(r"\$env:comspec|%comspec%", "cmd", s)
 
 
@@ -129,7 +157,7 @@ def _split(s: str) -> list[list[str]]:
         if c in "'\"":
             quote = c
             buf.append(c)
-        elif two in ("&&", "||", "$("):
+        elif two in ("&&", "||", "$(", "<(", ">("):
             end_pipeline()
             i += 1
         elif c in ";\n\r" or (c == "{" and s[i + 1:i + 2] != "}") or (c == "}" and s[i - 1:i] != "{"):
@@ -172,6 +200,9 @@ def _unwrap(words: list[str]) -> tuple[list[str], bool]:
         rest = words[1:]
         if name in _ELEVATE or re.search(r"-verb\s+'?runas", " ".join(rest)):
             elevated = True
+        if name == "su" and "-c" in rest:                    # su [user] -c "command"
+            words = ["sh", "-c"] + rest[rest.index("-c") + 1:]
+            continue
         i = 0
         while i < len(rest) and (rest[i].startswith(("-", "/")) or "=" in rest[i] or not rest[i]
                                  or rest[i].isdigit() or rest[i] in ("{}", "%%")):
@@ -183,12 +214,26 @@ def _unwrap(words: list[str]) -> tuple[list[str], bool]:
 
 
 def _inside(path: str, base: Path) -> Path | None:
+    if re.match(r"^(~|\$|%)", path.strip("'\"")):
+        return None          # ~, $HOME, $env:X, %VAR%: the shell expands them to somewhere else
+    if os.sep == "/":        # Linux/macOS checking a Windows-style path: C:\x is elsewhere, \ separates
+        if re.match(r"^[a-z]:[\\/]?", path, re.I):
+            return None
+        path = path.replace("\\", "/")
     try:
         p = Path(path)
         target = (p if p.is_absolute() or re.match(r"^[a-z]:", path) else base / p).resolve()
     except (OSError, ValueError):
         return None
-    return target if target == base or base in target.parents else None
+    t, b = str(target).lower().rstrip("\\/"), str(base).lower().rstrip("\\/")
+    if t == b:
+        return base
+    return target if t.startswith(b + "/") or t.startswith(b + "\\") else None
+
+
+def _system(path: str, base: Path | None) -> bool:
+    """A system or home folder, and not inside the open folder (which may be under /home or /Users)."""
+    return bool(_SYSTEM_PATH.search(path)) and not (base is not None and _inside(path, base) is not None)
 
 
 # ---------------------------------------------------------------------------------------- rules
@@ -205,7 +250,7 @@ def _delete_rules(name: str, args: list[str], workspace: Path | None) -> list[st
     piped = any(re.search(r"\$_|\$psitem|%%|\{\}|%~", a) for a in paths)
     if name == "shred":
         return ["destroys files (shred)"]
-    if any(_SYSTEM_PATH.search(a) for a in paths):
+    if any(_system(a, base) for a in paths):
         return ["deletes system or home folders"]
     if piped:
         return ["deletes whatever the previous command lists"]
@@ -248,6 +293,145 @@ def _shell_payload(name: str, args: list[str]) -> str | None:
         if re.fullmatch(r"-[a-z]*c", a):
             return " ".join(args[i + 1:])
     return None
+
+
+_FIND_FILTERS = {"-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex", "-newer", "-mtime",
+                 "-mmin", "-atime", "-ctime", "-size", "-empty", "-user", "-perm"}
+
+
+def _find_rules(args: list[str], workspace: Path | None, depth: int) -> list[str]:
+    """find ... -delete, find ... -exec rm {} +, and other -exec commands."""
+    base = workspace.resolve() if workspace else None
+    starts = []
+    for a in args:
+        if a.startswith(("-", "(", "!")):
+            break
+        starts.append(a)
+    starts = starts or ["."]
+    reasons: list[str] = []
+    deletes = "-delete" in args
+    for flag in ("-exec", "-execdir", "-ok", "-okdir"):
+        if flag in args:
+            i = args.index(flag) + 1
+            inner = []
+            while i < len(args) and args[i] not in ("\\", "+", ";", "\\;"):
+                inner.append(args[i])
+                i += 1
+            if inner and _name(inner[0]) in _DELETERS | {"shred", "srm"}:
+                deletes = True
+            elif inner:
+                reasons += _stage([w for w in inner if w != "{}"], workspace, depth + 1)
+    if deletes:
+        if any(_system(p, base) for p in starts):
+            reasons.append("deletes system or home folders")
+        elif any(base is None and re.match(r"^([\\/~]|\$)", p) or base is not None and _inside(p, base) is None
+                 for p in starts):
+            reasons.append("deletes files outside the open folder")
+        elif not _FIND_FILTERS & set(args):
+            reasons.append("deletes everything under the folder (find without a name or age filter)")
+        else:
+            reasons.append(_ASK + "deletes the files it finds")
+    return reasons
+
+
+def _posix_rules(name: str, args: list[str], joined: str, workspace: Path | None) -> list[str]:
+    """Linux and macOS: disks, boot, kernel and security settings, accounts, network, keychain, remote."""
+    r: list[str] = []
+    if name in {"blkdiscard", "sfdisk", "gdisk", "sgdisk", "cfdisk", "swapoff", "badblocks", "srm"}:
+        r.append("changes or destroys disks, partitions or files")
+    if name == "diskutil" and re.search(r"\b(erase\w*|reformat|partitiondisk|zerodisk|randomdisk|secureerase|"
+                                        r"apfs\s+(delete\w*|erase\w*|resizecontainer)|resizevolume|splitpartition|"
+                                        r"mergepartitions|eject)\b", joined):
+        r.append("erases or repartitions a disk")
+    if name == "hdparm" and re.search(r"--security-erase|--trim-sector|--write-sector|--make-bad-sector|--dco", joined):
+        r.append("erases or damages a disk")
+    if name == "nvme" and args[:1] and args[0] in ("format", "sanitize", "delete-ns"):
+        r.append("erases a disk")
+    if name == "cryptsetup" and re.search(r"\b(luksformat|erase|lukskillslot|luksremovekey|reencrypt)\b", joined) or \
+            name == "fdesetup" and re.search(r"\b(disable|enable|removeuser|changerecovery)\b", joined):
+        r.append("changes disk encryption")
+    if name in {"lvremove", "vgremove", "pvremove", "lvreduce"} or \
+            (name == "mdadm" and re.search(r"--zero-superblock|--stop|--remove|--fail", joined)):
+        r.append("removes or shrinks volumes")
+    if name in ("mount", "umount", "hdiutil") and args and not (name == "hdiutil" and args[0] in ("info", "imageinfo")):
+        r.append(_ASK + "mounts or unmounts a file system")
+    if name in {"update-grub", "grub-install", "grub-mkconfig", "efibootmgr", "bless", "nvram", "kextload",
+                "kextunload", "kmutil", "insmod", "rmmod"} or (name == "modprobe" and re.search(r"(^|\s)(-r|--remove)\b", joined)):
+        r.append("changes the boot setup or the kernel")
+    if name == "sysctl" and re.search(r"(^|\s)-w\b|=", joined):
+        r.append("changes kernel settings")
+    if name == "setenforce" or (name.startswith("aa-") and name not in ("aa-status", "aa-enabled")) or \
+            (name == "apparmor_parser" and re.search(r"(^|\s)(-r|--remove)\b", joined)):
+        r.append("turns off or changes SELinux or AppArmor")
+    if name == "csrutil" and re.search(r"\b(disable|clear|authenticated-root)\b", joined):
+        r.append("turns off macOS System Integrity Protection")
+    if name == "spctl" and re.search(r"--master-disable|--global-disable|--disable|--add", joined):
+        r.append("turns off or bypasses Gatekeeper")
+    if name == "xattr" and re.search(r"(^|\s)-\w*[cd]", joined):
+        r.append(_ASK + "removes extended attributes (such as macOS's download quarantine)")
+    if name == "chattr":
+        r.append("changes file attributes (immutable, append-only)")
+    if name == "setfacl":
+        r.append("changes file ownership or permissions")
+    if name == "chmod" and re.search(r"[ugoa]*\+[rwxt]*s|(^|\s)[2467][0-7]{3}\b", joined):
+        r.append("makes a program run as its owner (setuid/setgid)")
+    if name == "systemd-run":
+        r.append(_ASK + "starts a background service")
+    if name in {"groupadd", "groupdel", "groupmod", "gpasswd", "visudo", "vipw", "chsh", "sysadminctl", "dseditgroup",
+                "adduser", "deluser", "addgroup", "delgroup"} or \
+            (name == "dscl" and re.search(r"(^|\s)-(create|delete|passwd|append|change|merge)\b", joined)):
+        r.append("changes user accounts")
+    if (name == "nft" and re.search(r"\b(add|delete|flush|insert|replace)\b", joined)) or \
+            (name == "firewall-cmd" and re.search(r"--(add|remove|set|reload|panic|zone)", joined)) or \
+            (name == "pfctl" and re.search(r"(^|\s)-\w*[edff]", joined)) or name == "socketfilterfw":
+        r.append("changes the firewall or network setup")
+    if (name == "ip" and re.search(r"\b(link\s+(set|del\w*)|route\s+(del|add|flush|replace|change)|addr\s+(del|flush|add)|"
+                                   r"rule\s+(del|add))\b", joined)) or \
+            (name == "ifconfig" and re.search(r"\b(down|delete|-alias|alias)\b", joined)) or \
+            (name == "nmcli" and re.search(r"\b(down|delete|off|modify)\b", joined)) or \
+            (name == "networksetup" and re.search(r"-(set|remove|delete|create|add)", joined)) or \
+            (name == "scutil" and "--set" in joined) or (name == "route" and re.search(r"\b(add|del|delete|flush)\b", joined)):
+        r.append("changes the firewall or network setup")
+    if name in ("pmset", "systemsetup") and re.search(r"(^|\s)-\w|\b(sleep|disablesleep|autorestart|hibernatemode)\b", joined) \
+            and not re.search(r"(^|\s)-g\b", joined):
+        r.append("changes power or system settings")
+    if name == "defaults" and args[:1] and args[0] in ("write", "delete", "import", "rename"):
+        r.append(_ASK + "changes macOS settings (defaults)")
+    if name == "tmutil" and re.search(r"\b(delete\w*|disable\w*|thinlocalsnapshots|removedestination|"
+                                      r"addexclusion|removeexclusion)\b", joined):
+        r.append("deletes or turns off Time Machine backups")
+    if name == "security" and re.search(r"\b(find-(generic|internet)-password|dump-keychain|export|delete-\w+|"
+                                        r"unlock-keychain|set-keychain-password|add-trusted-cert|remove-trusted-cert|"
+                                        r"authorizationdb)\b", joined) or \
+            name == "secret-tool" and re.search(r"\b(lookup|search|clear)\b", joined):
+        r.append("reads or changes stored passwords or certificates (keychain)")
+    if name == "osascript":
+        if "administrator privileges" in joined:
+            r.append("runs with administrator rights")
+        for inner in re.findall(r"do shell script\s+\"([^\"]+)\"", joined) + re.findall(r"do shell script\s+'([^']+)'", joined):
+            r += _assess(inner, "sh", workspace, 1)
+        r.append(_ASK + "runs AppleScript (it can control other apps)")
+    if name == "open" and re.search(r"\.(app|pkg|mpkg|command|dmg|terminal|workflow|tool)\b|(^|\s)-a\b", joined):
+        r.append(_ASK + "opens an app or installer")
+    if name == "installer":
+        r.append("installs software")
+    if name in {"apt", "apt-get", "aptitude", "dnf", "yum", "zypper", "pacman", "apk", "snap", "flatpak", "brew",
+                "port", "emerge", "nix-env", "dpkg", "rpm"} and re.search(
+            r"\b(install|remove|purge|uninstall|erase|autoremove|reinstall|upgrade|dist-upgrade|full-upgrade|tap|"
+            r"untap|zap)\b|(^|\s)-(s|r|u|i|e)\w*\b", joined) and not re.search(r"\b(list|search|info|show|query)\b", joined):
+        r.append(_ASK + "installs, removes or upgrades software")
+    if name in ("ssh", "mosh"):
+        r.append(_ASK + "connects to another machine")
+    if name in ("scp", "sftp", "ftp", "rsync") and re.search(r"(^|\s)([\w.-]+@)?[\w.-]{2,}:(?![\\/]{2})", " " + joined):
+        r.append(_ASK + "copies files to or from another machine")
+    if name == "rsync" and re.search(r"--delete|--remove-source-files", joined):
+        r.append(_ASK + "deletes files at the destination (rsync --delete)")
+    if name in ("nc", "ncat", "netcat", "socat"):
+        if re.search(r"(^|\s)-\w*[ec]\b|exec:|system:", joined):
+            r.append("opens a remote shell (a reverse shell)")
+        elif re.search(r"(^|\s)-\w*l", joined):
+            r.append(_ASK + "listens for network connections")
+    return r
 
 
 def _code(code: str, workspace: Path | None, depth: int) -> list[str]:
@@ -298,10 +482,18 @@ def _stage(words: list[str], workspace: Path | None, depth: int) -> list[str]:
     # deleting, moving, overwriting
     if name in _DELETERS or (name == "git" and args[:1] == ["rm"]):
         reasons += _delete_rules(name, args, workspace)
-    if name in _MOVERS and any(_SYSTEM_PATH.search(a) for a in args if not a.startswith("-")):
+    if name == "find":
+        reasons += _find_rules(args, workspace, depth)
+    base = workspace.resolve() if workspace else None
+    if name in _MOVERS and any(_system(a, base) for a in args if not a.startswith("-")):
         reasons.append("moves system or home folders")
+    if name in _MOVERS and "/dev/null" in args:
+        reasons.append("destroys files (moves them to /dev/null)")
+    reasons += _posix_rules(name, args, joined, workspace)
     if name in ("clear-content", "clc", "set-content", "sc", "out-file", "copy", "cp", "copy-item", "xcopy",
-                "robocopy") and any(re.match(r"^[a-z]:[\\/](windows|program files)|^/(etc|boot|usr)/", a) for a in args):
+                "robocopy", "tee", "truncate", "install", "ln", "rsync", "dd") and any(re.match(
+                r"^(of=)?([a-z]:[\\/](windows|program files)|/(etc|boot|usr|bin|sbin|lib|lib64|opt|system|library|applications)/)",
+                a) for a in args):
         reasons.append("overwrites system files")
     if name == "robocopy" and re.search(r"(^|\s)/(mir|purge)\b", joined):
         reasons.append("mirrors folders (deletes files at the destination)")
@@ -343,7 +535,8 @@ def _stage(words: list[str], workspace: Path | None, depth: int) -> list[str]:
                 "suspend-service"}:
         reasons.append("changes Windows services")
     if name in ("systemctl", "service", "launchctl") and re.search(
-            r"\b(start|stop|restart|disable|enable|mask|kill|reload|load|unload|remove|bootout)\b", joined):
+            r"\b(start|stop|restart|disable|enable|mask|kill|reload|load|unload|remove|bootout|bootstrap|kickstart|"
+            r"submit|poweroff|reboot|suspend|hibernate|halt|isolate|set-default)\b", joined):
         reasons.append("changes system services")
     if name == "net" and args[:1] and (args[0] in ("stop", "start") or args[0] in (
             "user", "localgroup", "group", "share", "accounts", "use") and (re.search(r"(^|\s)/\w", joined) or len(args) > 2)):
@@ -368,7 +561,7 @@ def _stage(words: list[str], workspace: Path | None, depth: int) -> list[str]:
         reasons.append("changes the firewall or network setup")
     if (name == "schtasks" and re.search(r"/(create|change|delete|run)\b", joined)) or name in {
             "register-scheduledtask", "unregister-scheduledtask", "set-scheduledtask", "new-scheduledtask", "at"} or (
-            name == "crontab" and re.search(r"(^|\s)-[re]\b", joined)):
+            name == "crontab" and (re.search(r"(^|\s)-[re]\b", joined) or any(not a.startswith("-") for a in args))):
         reasons.append("changes scheduled tasks")
     if name in {"taskkill", "tskill", "stop-process", "spps", "kill", "pkill", "killall"}:
         reasons.append("stops other programs" + (" (system processes)" if _PROCESS_SYSTEM.search(joined) else ""))
@@ -381,6 +574,9 @@ def _stage(words: list[str], workspace: Path | None, depth: int) -> list[str]:
         reasons.append("reads stored credentials")
 
     # running hidden or downloaded code
+    if name == "eval" and args:
+        reasons += _assess(joined, "", workspace, depth + 1)
+        reasons.append(_ASK + "runs a string as code (eval)")
     if name in {"iex", "invoke-expression"} or re.search(r"\[scriptblock\]::create|invoke-expression|\biex\b", joined):
         reasons.append("runs a string as code (Invoke-Expression)")
     if name in {"mshta", "regsvr32", "rundll32", "wscript", "cscript", "installutil", "msbuild", "regasm", "regsvcs",
@@ -439,7 +635,7 @@ def _assess(command: str, shell: str, workspace: Path | None, depth: int) -> lis
         for m in re.finditer(r"`([^`]+)`", command):
             reasons += _assess(m.group(1), shell, workspace, depth + 1)
     s = normalize(command)
-    for m in re.finditer(r"\$\(([^()]*)\)", s):  # $(...), also inside double quotes
+    for m in re.finditer(r"[$<>]\(([^()]*)\)", s):  # $(...), <(...), >(...), also inside double quotes
         reasons += _assess(m.group(1), shell, workspace, depth + 1)
     if re.search(r"frombase64string|\[system\.convert\]|\[convert\]::from|b64decode|base64\s+(-d|--decode)", s) and re.search(
             r"\biex\b|invoke-expression|scriptblock|\.invoke\(|&\s*\(|start-process|\|\s*(powershell|pwsh|sh|bash)", s):
@@ -450,8 +646,17 @@ def _assess(command: str, shell: str, workspace: Path | None, depth: int) -> lis
         reasons.append("is a fork bomb")
     if _SECRET_PATH.search(s):
         reasons.append("reads credentials or private keys")
-    if re.search(r">\s*['\"]?(/dev/(sd|nvme|hd|disk)|[a-z]:[\\/](windows|program files)|/etc/|/boot/)", s):
+    if re.search(r">\s*['\"]?(/dev/(sd|nvme|hd|disk|mmcblk|rdisk)|[a-z]:[\\/](windows|program files)|/etc/|/boot/|"
+                 r"/usr/|/system/|/library/)", s):
         reasons.append("overwrites a system file or disk")
+    if _PERSIST.search(s) and _WRITES.search(s):
+        reasons.append("changes a startup file (it runs at every login or on a schedule)")
+    if re.search(r"\beval\b[^;|&]*([$<]\(|`)\s*(curl|wget|iwr|irm|invoke-webrequest)\b", s):
+        reasons.append("downloads and runs code")
+    if re.search(r"/dev/(tcp|udp)/", s):
+        reasons.append("opens a network connection from the shell (a reverse shell)")
+    if re.search(r"\b(bash|sh|zsh|source|\.)\s+<\(\s*(curl|wget)\b", s):
+        reasons.append("downloads and runs code")
     for stages in _split(s):
         names = []
         for st in stages:
@@ -481,7 +686,9 @@ def check(command: str, shell: str = "", workspace: Path | str | None = None) ->
 # ------------------------------------------------------------------------------- file changes
 
 _SCRIPT_EXT = {".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".sh", ".bash", ".zsh", ".vbs", ".vbe", ".wsf", ".wsh",
-               ".hta", ".reg", ".lnk", ".scr", ".msc", ".jse"}
+               ".hta", ".reg", ".lnk", ".scr", ".msc", ".jse",
+               ".command", ".tool", ".fish", ".ksh", ".csh", ".applescript", ".scpt", ".desktop", ".service", ".timer"}
+_OPENED_BY_SYSTEM = {".reg", ".lnk", ".desktop", ".command", ".tool", ".service", ".timer"}
 _RUNS_ON = [  # (pattern on the folder-relative path, why a change there needs your eyes)
     (r"(^|/)\.git/hooks/", "changes a git hook (git runs it on commit, checkout, push…)"),
     (r"(^|/)\.git/", "changes git's own files (.git/config can set commands git runs)"),
@@ -497,6 +704,8 @@ _RUNS_ON = [  # (pattern on the folder-relative path, why a change there needs y
     (r"(^|/)\.claude/settings(\.local)?\.json$|(^|/)\.mcp\.json$", "changes Claude Code settings (hooks and MCP servers run commands)"),
     (r"(^|/)\.npmrc$|(^|/)\.yarnrc(\.yml)?$|(^|/)pip\.conf$|(^|/)\.envrc$", "changes package-manager or shell settings"),
     (r"(^|/)directory\.build\.(props|targets)$", "changes MSBuild settings for every project (they can run commands)"),
+    (r"(^|/)\.devcontainer/", "changes the dev container setup (its commands run when the container is built)"),
+    (r"(^|/)rakefile$|(^|/)\.cargo/config(\.toml)?$", "changes build scripts (they run on every build)"),
 ]
 _COMMENT = re.compile(r"^\s*(#|::|rem\b|'|//|;)", re.I)
 
@@ -530,10 +739,15 @@ def check_write(path: str, old: str | None, new: str, workspace: Path | str | No
             for r in _assess(cmd, "", ws, 0):
                 (v.ask if r.startswith(_ASK) else v.block).append(f"{what} that {r.lstrip(_ASK)}")
 
-    if ext in _SCRIPT_EXT:
-        v.ask.append("writes a script (a command could run it later)" if ext not in (".reg", ".lnk")
-                     else "writes a file Windows runs when it's opened")
-        block_from(_added_lines(old, new), "adds a command")
+    shebang = new.startswith("#!")
+    if ext in _SCRIPT_EXT or (shebang and not ext):
+        v.ask.append("writes a file the system runs when it's opened" if ext in _OPENED_BY_SYSTEM
+                     else "writes a script (a command could run it later)")
+        if ext in (".desktop", ".service", ".timer"):      # Exec=, ExecStart=, ExecStop=…
+            block_from(re.findall(r"^\s*exec\w*\s*=\s*-?(.+)$", "\n".join(_added_lines(old, new)), re.I | re.M),
+                       "adds a command")
+        elif ext not in (".applescript", ".scpt") and not (shebang and re.match(r"#!.*\b(python|node|ruby|perl)", new)):
+            block_from(_added_lines(old, new), "adds a command")
     for pattern, why in _RUNS_ON:
         if re.search(pattern, rel):
             v.ask.append(why)
@@ -609,7 +823,7 @@ def check_mcp(args: dict, workspace: Path | str | None = None) -> Verdict:
         if _PATH_KEYS.search(key) and value.strip():
             p = value.strip().strip("'\"")
             looks_absolute = re.match(r"^([a-zA-Z]:[\\/]|[\\/]|~|\$env:|%)", p)
-            if _SYSTEM_PATH.search(low.strip()) and not command:
+            if _system(low.strip(), ws) and not command:
                 found.append(_ASK + f"works on a system or home folder ({p})")
             elif looks_absolute and (ws is None or _inside(p, ws) is None):
                 found.append(_ASK + f"works outside the open folder ({p})")

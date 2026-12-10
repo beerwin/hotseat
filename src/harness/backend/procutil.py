@@ -11,7 +11,9 @@ _job = None
 def popen_kwargs() -> dict:
     if sys.platform == "win32":
         return {"creationflags": subprocess.CREATE_NO_WINDOW}
-    return {"preexec_fn": _set_pdeathsig}
+    if sys.platform.startswith("linux"):
+        return {"preexec_fn": _set_pdeathsig}
+    return {}  # macOS has no parent-death signal: the harness stops its servers on exit (atexit, shutdown)
 
 
 def _set_pdeathsig() -> None:  # runs in the child on Linux

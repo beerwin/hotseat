@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+import sys
 import shlex
 import threading
 from pathlib import Path
@@ -31,7 +32,10 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "host": ("Server", "Listen address", "127.0.0.1 = this machine only. 0.0.0.0 exposes the harness to your network (it has no authentication)."),
     "port": ("Server", "Port", "Clients connect to http://<address>:<port>."),
     "backend_host": ("Server", "Backend address", "Where the llama-server processes listen. Leave at 127.0.0.1."),
-    "llama_server": ("Files", "llama-server", "The llama-server program. A bare name is looked up on PATH, then in the winget package folder."),
+    "llama_server": ("Files", "llama-server", "The llama-server program. A bare name is looked up on PATH, then where installers put it "
+                                     "(winget, Homebrew, ~/.local/bin, ~/llama.cpp/build/bin). Settings can differ per "
+                                     "system in harness.yaml ({windows: …, macos: …, linux: …, default: …}); this edits "
+                                     "this system's value."),
     "registry": ("Files", "Model list file", "models.yaml, relative to the settings file's folder."),
     "models_dir": ("Files", "Models folder", "Where downloaded model files are stored."),
     "log_dir": ("Files", "Log folder", "llama-server output goes to <log folder>/<model>.log."),
@@ -302,7 +306,7 @@ class OptionsDialog(QDialog):
         self.c_compact.setSpecialValueText("off")
         self.c_compact.setValue(client_setting(self.client, "client/compact_percent"))
         self.c_appearance = QComboBox()
-        for label, key in (("Follow Windows", "system"), ("Light", "light"), ("Dark", "dark")):
+        for label, key in (("Follow the system", "system"), ("Light", "light"), ("Dark", "dark")):
             self.c_appearance.addItem(label, key)
         self.c_appearance.setCurrentIndex(max(0, self.c_appearance.findData(client_setting(self.client, "client/appearance"))))
         from .theme import CODE_THEMES
@@ -324,8 +328,9 @@ class OptionsDialog(QDialog):
             self.c_compact, "When a chat fills this much of the model's context, its older part is summarised "
                             "before the next request. Off: only when you press Compact (or the context overflows)."))
         form.addRow("", self.c_reopen)
-        form.addRow("Appearance", _with_hint(self.c_appearance, "Light or dark. Follow Windows switches with the "
-                                             "system setting (Settings › Personalization › Colors)."))
+        form.addRow("Appearance", _with_hint(self.c_appearance, "Light or dark. Follow the system switches with the "
+                                             "system setting" + {"win32": " (Settings › Personalization › Colors).",
+                                                                  "darwin": " (System Settings › Appearance)."}.get(sys.platform, ".")))
         form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
         lay.addStretch(1)
         return page
@@ -391,7 +396,7 @@ class OptionsDialog(QDialog):
         self.t_timeout.setValue(cmd.timeout_s)
         self.t_output = QSpinBox(minimum=4, maximum=4096, singleStep=16, suffix=" KB")
         self.t_output.setValue(cmd.max_output_kb)
-        form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your Windows account's permissions, in the open folder."))
+        form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your account's permissions, in the open folder."))
         form.addRow("Ask first", _with_hint(self.t_approval, "Commands can change or delete anything your account can. "
                                             "The toolbar's 'apply file changes without asking' doesn't cover commands; only this does."))
         form.addRow("Safety check", _with_hint(self.t_guard, "Looks through every command, including chains, pipelines, "

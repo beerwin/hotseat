@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -24,9 +25,21 @@ def new_chat_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
 
 
+def app_dir() -> Path:
+    """The client's own folder: chats, MCP servers, skills, logs.
+    Windows %APPDATA%, macOS ~/Library/Application Support, Linux $XDG_DATA_HOME or ~/.local/share."""
+    home = Path.home()
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base = home / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    return base / "local-model-harness"
+
+
 def default_dir() -> Path:
-    base = os.environ.get("APPDATA") or os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "local-model-harness" / "chats"
+    return app_dir() / "chats"
 
 
 class ChatStore:

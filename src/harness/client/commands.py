@@ -20,8 +20,19 @@ from typing import Callable
 from .guard import COMMON_PREFIXES
 
 SHELLS_WINDOWS = {"powershell": "PowerShell", "cmd": "Command Prompt"}
-SHELLS_POSIX = {"bash": "bash", "sh": "sh"}
-SHELLS = SHELLS_WINDOWS if sys.platform == "win32" else SHELLS_POSIX
+SHELLS_POSIX = {"bash": "bash", "zsh": "zsh", "sh": "sh"}
+SHELLS = SHELLS_WINDOWS if sys.platform == "win32" else {k: v for k, v in SHELLS_POSIX.items()
+                                                         if k == "sh" or shutil.which(k)}
+
+
+def default_shell() -> str:
+    """PowerShell on Windows; elsewhere the user's login shell when it's one we know (zsh on macOS)."""
+    if sys.platform == "win32":
+        return "powershell"
+    mine = os.path.basename(os.environ.get("SHELL", ""))
+    if mine in SHELLS:
+        return mine
+    return "zsh" if sys.platform == "darwin" and "zsh" in SHELLS else ("bash" if "bash" in SHELLS else "sh")
 APPROVAL_MODES = {"allowlist": "Ask unless the command starts with an allowed prefix",
                   "always": "Ask before every command",
                   "never": "Never ask (except for commands the safety check flags)"}
@@ -29,7 +40,7 @@ APPROVAL_MODES = {"allowlist": "Ask unless the command starts with an allowed pr
 
 @dataclass
 class CommandSettings:
-    shell: str = "powershell" if sys.platform == "win32" else "bash"
+    shell: str = field(default_factory=default_shell)
     timeout_s: int = 300
     max_output_kb: int = 64
     approval: str = "allowlist"                    # always | allowlist | never
@@ -102,6 +113,23 @@ def shell_argv(shell: str, command: str) -> list[str]:
     return [shutil.which(shell) or "/bin/sh", "-c", command]
 
 
+# Apps started from the Finder or Dock on macOS get a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin), without
+# Homebrew or the user's tools; add the usual places so `uv`, `node`, `git` from Homebrew are found.
+EXTRA_PATH = {"darwin": ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "~/.local/bin", "~/.cargo/bin"],
+              "linux": ["~/.local/bin", "~/.cargo/bin", "/home/linuxbrew/.linuxbrew/bin"]}
+
+
+def command_env() -> dict:
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1", TERM="dumb")
+    key = "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else ""
+    if key:
+        parts = env.get("PATH", "").split(os.pathsep)
+        extra = [os.path.expanduser(p) for p in EXTRA_PATH[key]]
+        env["PATH"] = os.pathsep.join(parts + [p for p in extra if p not in parts and os.path.isdir(p)])
+        env.setdefault("LANG", "en_US.UTF-8")
+    return env
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
@@ -109,8 +137,13 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
                        creationflags=subprocess.CREATE_NO_WINDOW)
     else:
+        import signal
         try:
-            os.killpg(proc.pid, 9)
+            os.killpg(proc.pid, signal.SIGTERM)    # the whole group: the shell and what it started
+            try:
+                proc.wait(2)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
             proc.kill()
 
@@ -121,7 +154,10 @@ def _decode(raw: bytes) -> str:
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        return raw.decode("oem" if sys.platform == "win32" else "latin-1", errors="replace")
+        if sys.platform == "win32":
+            return raw.decode("oem", errors="replace")
+        import locale
+        return raw.decode(locale.getpreferredencoding(False) or "latin-1", errors="replace")
 
 
 def _clip(text: str, limit: int) -> str:
@@ -140,7 +176,7 @@ def run(command: str, cwd: str, settings: CommandSettings, timeout_s: float | No
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1", TERM="dumb")
+    env = command_env()
     t0 = time.monotonic()
     proc = subprocess.Popen(shell_argv(settings.shell, command), cwd=cwd, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **kwargs)

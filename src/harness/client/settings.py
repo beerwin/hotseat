@@ -19,7 +19,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from ..config import HarnessConfig, default_config_path
+from ..config import PLATFORM, HarnessConfig, default_config_path, for_platform, is_per_platform
 from ..registry import CAPABILITIES, ModelSpec, Registry
 
 # Model keys in the order new entries are written.
@@ -131,8 +131,11 @@ class Settings:
 
     def harness_values(self) -> dict:
         """Every setting: the file's value, or the default when the file doesn't set it."""
-        return {k: _plain(self.harness_doc[k]) if k in self.harness_doc else _harness_default(k)
-                for k in HARNESS_KEYS}
+        out = {}
+        for k in HARNESS_KEYS:
+            v = for_platform(_plain(self.harness_doc[k])) if k in self.harness_doc else None
+            out[k] = _harness_default(k) if v is None else v
+        return out
 
     def models(self) -> list[dict]:
         """Each model as a dict, plus `_index`: its position in the file (None for new ones)."""
@@ -206,6 +209,13 @@ class Settings:
                 continue
             if k not in doc and v == _harness_default(k):
                 continue  # keep the file short: don't write defaults it never mentioned
+            if is_per_platform(doc.get(k)):
+                # a per-platform setting: change only this system's value
+                entry = doc[k]
+                current = for_platform(_plain(entry))
+                if (current if current is not None else _harness_default(k)) != v:
+                    entry[PLATFORM] = [_scalar(x) for x in v] if isinstance(v, list) else _scalar(v)
+                continue
             if isinstance(v, list):
                 old = doc.get(k)
                 seq = old if isinstance(old, CommentedSeq) else CommentedSeq()
