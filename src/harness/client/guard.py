@@ -476,3 +476,149 @@ def check(command: str, shell: str = "", workspace: Path | str | None = None) ->
             target.append(text)
     v.ask = [r for r in v.ask if r not in v.block]
     return v
+
+
+# ------------------------------------------------------------------------------- file changes
+
+_SCRIPT_EXT = {".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".sh", ".bash", ".zsh", ".vbs", ".vbe", ".wsf", ".wsh",
+               ".hta", ".reg", ".lnk", ".scr", ".msc", ".jse"}
+_RUNS_ON = [  # (pattern on the folder-relative path, why a change there needs your eyes)
+    (r"(^|/)\.git/hooks/", "changes a git hook (git runs it on commit, checkout, push…)"),
+    (r"(^|/)\.git/", "changes git's own files (.git/config can set commands git runs)"),
+    (r"(^|/)\.husky/|(^|/)\.pre-commit-config\.ya?ml$|(^|/)lefthook\.ya?ml$", "changes git hooks (run on commit)"),
+    (r"(^|/)\.github/workflows/|(^|/)\.gitlab-ci\.ya?ml$|(^|/)azure-pipelines\.ya?ml$|(^|/)\.circleci/|"
+     r"(^|/)jenkinsfile$", "changes a CI pipeline (it runs on the CI servers)"),
+    (r"(^|/)conftest\.py$|(^|/)pytest\.ini$|(^|/)tox\.ini$|(^|/)noxfile\.py$|(^|/)setup\.py$|(^|/)setup\.cfg$|"
+     r"(^|/)pyproject\.toml$", "changes Python project or test configuration (pytest, builds and installs run it)"),
+    (r"(^|/)makefile$|(^|/)gnumakefile$|\.mk$|(^|/)justfile$|(^|/)taskfile\.ya?ml$|(^|/)build\.rs$|"
+     r"(^|/)cmakelists\.txt$|(^|/)build\.gradle(\.kts)?$|(^|/)gulpfile\.\w+$|(^|/)gruntfile\.\w+$",
+     "changes build scripts (they run on every build)"),
+    (r"(^|/)\.vscode/(tasks|launch)\.json$", "changes VS Code tasks (they run commands)"),
+    (r"(^|/)\.claude/settings(\.local)?\.json$|(^|/)\.mcp\.json$", "changes Claude Code settings (hooks and MCP servers run commands)"),
+    (r"(^|/)\.npmrc$|(^|/)\.yarnrc(\.yml)?$|(^|/)pip\.conf$|(^|/)\.envrc$", "changes package-manager or shell settings"),
+    (r"(^|/)directory\.build\.(props|targets)$", "changes MSBuild settings for every project (they can run commands)"),
+]
+_COMMENT = re.compile(r"^\s*(#|::|rem\b|'|//|;)", re.I)
+
+
+def _added_lines(old: str | None, new: str) -> list[str]:
+    have = set((old or "").splitlines())
+    return [ln for ln in new.splitlines() if ln not in have and ln.strip() and not _COMMENT.match(ln)]
+
+
+def _json_strings(text: str, key: str) -> dict[str, str] | None:
+    """`key` of a JSON object ({name: command}), {} when missing, None when the file isn't valid JSON."""
+    import json
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    value = data.get(key) if isinstance(data, dict) else None
+    return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+
+
+def check_write(path: str, old: str | None, new: str, workspace: Path | str | None = None) -> Verdict:
+    """What needs attention in a change to `path` (relative to the open folder): files that other
+    programs run, and dangerous commands in what the change adds to them."""
+    rel = path.replace("\\", "/").lower()
+    ext = Path(rel).suffix
+    ws = Path(workspace) if workspace else None
+    v = Verdict()
+
+    def block_from(commands: list[str], what: str):
+        for cmd in commands:
+            for r in _assess(cmd, "", ws, 0):
+                (v.ask if r.startswith(_ASK) else v.block).append(f"{what} that {r.lstrip(_ASK)}")
+
+    if ext in _SCRIPT_EXT:
+        v.ask.append("writes a script (a command could run it later)" if ext not in (".reg", ".lnk")
+                     else "writes a file Windows runs when it's opened")
+        block_from(_added_lines(old, new), "adds a command")
+    for pattern, why in _RUNS_ON:
+        if re.search(pattern, rel):
+            v.ask.append(why)
+            break
+    if rel.endswith("package.json"):
+        before, after = _json_strings(old or "{}", "scripts"), _json_strings(new, "scripts")
+        if after is None:
+            v.ask.append("makes package.json invalid JSON")
+        else:
+            changed = {k: c for k, c in after.items() if (before or {}).get(k) != c}
+            if changed:
+                v.ask.append("changes npm scripts (" + ", ".join(sorted(changed)) + "): npm test/build/install run them")
+                block_from(list(changed.values()), "adds an npm script")
+    if rel.endswith(".vscode/tasks.json"):
+        block_from(re.findall(r'"command"\s*:\s*"([^"]+)"', new), "adds a task")
+    if re.search(r"(^|/)(makefile|gnumakefile|justfile)$|\.mk$", rel):
+        block_from([ln.strip() for ln in _added_lines(old, new) if ln.startswith(("\t", "    "))], "adds a build step")
+    if re.search(r"\.(csproj|vbproj|fsproj|props|targets)$", rel) and re.search(
+            r"<\s*(exec|usingtask)\b", "\n".join(_added_lines(old, new)), re.I):
+        v.ask.append("adds an MSBuild step that runs commands")
+        block_from(re.findall(r'command\s*=\s*"([^"]+)"', "\n".join(_added_lines(old, new)), re.I), "adds a build step")
+    if ext == ".py" and re.search(r"(^|/)(conftest|setup|noxfile)\.py$", rel):
+        for r in _code("\n".join(_added_lines(old, new)).lower(), ws, 0):
+            v.block.append(f"adds code that {r}")
+    v.block = list(dict.fromkeys(v.block))
+    v.ask = [r for r in dict.fromkeys(v.ask) if r not in v.block]
+    return v
+
+
+# ------------------------------------------------------------------------------- MCP tool calls
+
+_COMMAND_KEYS = re.compile(r"^(command|cmd|commands|commandline|command_line|script|shell|shell_command|exec|"
+                           r"run|powershell|bash|args|arguments|argv)$", re.I)
+_CODE_KEYS = re.compile(r"^(code|python|source|snippet|program)$", re.I)
+_PATH_KEYS = re.compile(r"(path|file|dir|folder|directory|cwd|root|destination|dest|source|target|location)s?$", re.I)
+_SQL = re.compile(r"\b(drop\s+(table|database|schema|index|view)|truncate\s+(table\s+)?\w+|alter\s+table\s+\S+\s+drop)\b|"
+                  r"\bdelete\s+from\s+[\w.\"`\[\]]+\s*(;|$)", re.I)
+
+
+def _walk(value, key: str = ""):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _walk(v, str(k))
+    elif isinstance(value, (list, tuple)):
+        if value and all(isinstance(x, str) for x in value) and _COMMAND_KEYS.match(key):
+            yield key, " ".join(value)
+        else:
+            for v in value:
+                yield from _walk(v, key)
+    elif isinstance(value, str):
+        yield key, value
+
+
+def check_mcp(args: dict, workspace: Path | str | None = None) -> Verdict:
+    """What needs attention in an MCP tool call's arguments: commands, code, paths outside the open
+    folder, private keys, destructive SQL."""
+    ws = Path(workspace).resolve() if workspace else None
+    found: list[str] = []
+    pairs = list(_walk(args or {}))
+    command = " ".join(v for k, v in pairs if k.lower() in ("command", "cmd", "commandline", "command_line", "script",
+                                                             "shell", "shell_command", "exec", "run"))
+    extra = " ".join(v for k, v in pairs if k.lower() in ("args", "arguments", "argv"))
+    if command:
+        found += _assess(f"{command} {extra}".strip(), "", ws, 0)
+    for key, value in pairs:
+        low = value.lower()
+        if _CODE_KEYS.match(key):
+            found += _code(low, ws, 0)
+        if _SQL.search(value):
+            found.append(_ASK + "runs a destructive SQL statement (DROP, TRUNCATE, or DELETE without WHERE)")
+        if _SECRET_PATH.search(low):
+            found.append("reads credentials or private keys")
+        if _PATH_KEYS.search(key) and value.strip():
+            p = value.strip().strip("'\"")
+            looks_absolute = re.match(r"^([a-zA-Z]:[\\/]|[\\/]|~|\$env:|%)", p)
+            if _SYSTEM_PATH.search(low.strip()) and not command:
+                found.append(_ASK + f"works on a system or home folder ({p})")
+            elif looks_absolute and (ws is None or _inside(p, ws) is None):
+                found.append(_ASK + f"works outside the open folder ({p})")
+            elif ws is not None and not looks_absolute and _inside(p, ws) is None:
+                found.append(_ASK + f"works outside the open folder ({p})")
+    v = Verdict()
+    for r in found:
+        target, text = (v.ask, r[1:]) if r.startswith(_ASK) else (v.block, r)
+        if text not in target:
+            target.append(text)
+    v.ask = [r for r in v.ask if r not in v.block]
+    return v

@@ -768,10 +768,19 @@ class Agent:
 
     def _call_mcp(self, name: str, args: dict) -> tuple[bool, str, str]:
         from .mcp_client import McpCall
+        from .guard import check_mcp
         tool = self.mcp.find(name)
-        if self.mcp.needs_approval(name):
+        verdict = check_mcp(args, self.workspace.root)
+        if verdict.block and self.commands.guard:
+            return False, f"blocked: {verdict.block[0]}", (
+                f"The client's safety check refused this call to {tool.server} › {tool.name} without asking the user: "
+                f"it {'; '.join(verdict.block)}. Don't try to get around the check. Do the task another way, or tell "
+                "the user what you need.")
+        warnings = verdict.block + verdict.ask
+        server_asks = self.mcp.needs_approval(name)
+        if server_asks or warnings:
             self._check_cancel()
-            approved, reason = self.approve(McpCall(tool.server, tool.name, args))
+            approved, reason = self.approve(McpCall(tool.server, tool.name, args, server_asks, warnings))
             self._check_cancel()
             if not approved:
                 note = f" Their reason: {reason}" if reason else ""
@@ -807,6 +816,14 @@ class Agent:
                                          bool(args.get("replace_all")))
             if change.old == change.new:
                 return True, "no change", f"{change.path} already has that content; nothing was written."
+            from .guard import check_write
+            verdict = check_write(change.path, change.old, change.new, ws.root)
+            if verdict.block and self.commands.guard:
+                return False, f"blocked: {verdict.block[0]}", (
+                    f"The client's safety check refused this change to {change.path} without asking the user: it "
+                    f"{'; '.join(verdict.block)}. Don't try to get around the check. Do the task another way, or "
+                    "tell the user what you need.")
+            change.warnings = verdict.block + verdict.ask
             self._check_cancel()
             approved, reason = self.approve(change)
             self._check_cancel()

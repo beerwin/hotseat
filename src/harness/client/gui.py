@@ -79,6 +79,16 @@ def command_settings(settings: QSettings) -> CommandSettings:
         allowlist=allow)
 
 
+def must_review(change) -> bool:
+    """Asks even with "Apply file changes without asking": commands (they follow Options › Tools),
+    calls to MCP servers set to ask, and anything the safety check flagged."""
+    if isinstance(change, CommandRequest):
+        return True
+    if isinstance(change, McpCall):
+        return change.ask or bool(change.warnings)
+    return bool(getattr(change, "warnings", None))
+
+
 def disabled_tools(settings: QSettings) -> set[str]:
     return set(_as_list(settings.value("tools/disabled", [])))
 
@@ -346,7 +356,8 @@ class MainWindow(QMainWindow):
             self.act_open: "Open a folder to work in",
             self.act_new: "Start a new chat",
             self.act_attach: "Attach files or images to your next message (or drop / paste them into the chat)",
-            self.act_auto_apply: "Apply file changes and run MCP tools without asking (off: review each one first)",
+            self.act_auto_apply: ("Apply file changes without asking (off: review each one first).\n"
+                                  "Commands, MCP servers set to ask, and changes the safety check flags always ask."),
             self.start_btn: "Start the harness (it stops when this window closes)",
             self.act_options: "Options: harness settings, models and this client",
         }
@@ -392,6 +403,8 @@ class MainWindow(QMainWindow):
 
         self.review = QFrame(objectName="review")
         rv = QVBoxLayout(self.review)
+        self.review_warn = QLabel(objectName="reviewWarn", wordWrap=True)
+        self.review_warn.hide()
         self.review_title = QLabel()
         self.review_title.setWordWrap(True)
         f = self.review_title.font()
@@ -414,6 +427,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.reject_btn)
         row.addWidget(self.apply_btn)
         rv.addWidget(self.review_title)
+        rv.addWidget(self.review_warn)
         rv.addWidget(self.diff_view, 1)
         rv.addWidget(self.allow_prefix_box)
         rv.addLayout(row)
@@ -614,7 +628,7 @@ class MainWindow(QMainWindow):
         self.act_send = A("Send", self.send, "Ctrl+Return", "send")
         self.act_stop = A("Stop", self.stop, "Esc", "stop")
         self.act_compact = A("Compact", self.compact_now, "Ctrl+Shift+K", "compact")
-        self.act_auto_apply = A("Apply changes without asking", None, None, "check-check", True)
+        self.act_auto_apply = A("Apply file changes without asking", None, None, "check-check", True)
         self.act_auto_apply.toggled.connect(self._set_auto_approve)
         self.act_rename = A("Rename…", lambda: self.rename_chat(self.chat_id), "F2", "pencil")
         self.act_export = A("Export as Markdown…", lambda: self.export_chat(self.chat_id), "Ctrl+E", "export")
@@ -1302,7 +1316,7 @@ class MainWindow(QMainWindow):
                 self._resolve(False, reason="")
 
     def _approve(self, change) -> tuple[bool, str]:  # worker thread
-        if self._auto_approve and not isinstance(change, CommandRequest):  # commands follow Options › Tools
+        if self._auto_approve and not must_review(change):
             return True, ""
         pending = PendingApproval(change)
         self.bridge.approval.emit(pending)
@@ -1490,9 +1504,7 @@ class MainWindow(QMainWindow):
         if isinstance(ch, CommandRequest):
             from .commands import SHELLS
             self.review_title.setText("The model wants to run a command")
-            warn = ("".join(f"⚠ The safety check found that this command {w}.\n" for w in ch.warnings) + "\n"
-                    if ch.warnings else "")
-            self.diff_view.setPlainText(f"{warn}{SHELLS.get(ch.shell, ch.shell)} · {ch.cwd}\n\n{ch.command}")
+            self.diff_view.setPlainText(f"{SHELLS.get(ch.shell, ch.shell)} · {ch.cwd}\n\n{ch.command}")
             self.diff_view.setExtraSelections([])
             self.apply_btn.setText("Run")
             self.reject_btn.setText("Deny")
@@ -1516,6 +1528,10 @@ class MainWindow(QMainWindow):
             self.apply_btn.setText("Apply")
             self.reject_btn.setText("Reject")
             self.reason_edit.setPlaceholderText("Reason, if you reject (sent to the model)")
+        noun = "command" if isinstance(ch, CommandRequest) else "call" if isinstance(ch, McpCall) else "change"
+        warnings = getattr(ch, "warnings", None) or []
+        self.review_warn.setText("\n".join(f"⚠ Safety check: this {noun} {w}." for w in warnings))
+        self.review_warn.setVisible(bool(warnings))
         self.reason_edit.clear()
         self.review.show()
         self.apply_btn.setFocus()

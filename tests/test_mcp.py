@@ -179,3 +179,34 @@ def test_options_mcp_tab(tmp_path, qapp, monkeypatch):
     saved = {c.name: c for c in load_servers(mcp_path)}
     assert saved["calc"].env == {"MODE": "test"} and saved["calc"].ask is False and saved["calc"].args == [FAKE]
     assert saved["calc-2"].url == "http://localhost:9/mcp"
+
+
+def test_auto_apply_doesnt_skip_asking_servers_or_flagged_calls(tmp_path, qapp):
+    from test_client_core import sse, text_chunk, tool_chunks
+    from test_gui import FakeHarness, ask, settle, wait_for, window
+
+    quiet = fake()
+    quiet.ask = False
+    save_servers(tmp_path / "mcp.json", [fake(), ServerConfig(**{**quiet.__dict__, "name": "quiet"})])
+    fh = FakeHarness(sse(*tool_chunks("c1", "mcp__fake__add", {"a": 2, "b": 3})), sse(text_chunk("5.")),
+                     sse(*tool_chunks("c2", "mcp__quiet__add", {"a": 1, "b": 1})), sse(text_chunk("2.")),
+                     sse(*tool_chunks("c3", "mcp__quiet__shout", {"text": "x", "path": "D:\\elsewhere\\x.txt"})),
+                     sse(text_chunk("Skipped.")))
+    win, _ = window(tmp_path, fh, qapp)
+    wait_for(qapp, lambda: "6 tools" in win.mcp_label.text())
+    win.act_auto_apply.setChecked(True)
+    ask(win, "add")
+    wait_for(qapp, lambda: win.review.isVisible())                       # the server asks: the toggle doesn't skip it
+    assert not win.review_warn.isVisible()
+    win.apply_btn.click()
+    wait_for(qapp, lambda: not win.busy)
+    ask(win, "add quietly")
+    wait_for(qapp, lambda: not win.busy)                                 # quiet server, nothing flagged: no review
+    assert fh.chat_requests[3]["messages"][-1]["content"] == "2"
+    ask(win, "shout")
+    wait_for(qapp, lambda: win.review.isVisible())                       # quiet server, but flagged
+    assert "works outside the open folder (D:\\elsewhere\\x.txt)" in win.review_warn.text()
+    win.reject_btn.click()
+    wait_for(qapp, lambda: not win.busy)
+    settle(qapp, 0.2)
+    win.close()

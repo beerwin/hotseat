@@ -49,6 +49,8 @@ class McpCall:
     server: str
     tool: str
     args: dict
+    ask: bool = False                                   # the server is set to ask before each call
+    warnings: list = field(default_factory=list)        # safety check: why it must be reviewed
 
 
 @dataclass

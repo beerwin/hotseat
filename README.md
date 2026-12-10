@@ -128,7 +128,7 @@ models about the files in one folder:
   gets, the shell, when to ask (every time, unless an allowed prefix matches, never), the allowed prefixes
   (whole words, never chained commands; **Add common prefixes** fills in read-only commands, version checks
   and the usual test and build commands, which is also the default), the timeout and how much output is
-  kept. The toolbar's "apply without asking" doesn't cover commands.
+  kept. The toolbar's "apply file changes without asking" doesn't cover commands.
 - **Safety check** (`guard.py`, on by default): every command is checked before anything else, whatever
   the prefix or approval setting. It looks inside chains, pipelines, `$(…)`, nested shells (`powershell -c`,
   `cmd /c`, `bash -c`, `wsl`, `sudo`, `Start-Process`), `-EncodedCommand` payloads and inline `python -c` /
@@ -142,6 +142,17 @@ models about the files in one folder:
   own): deleting a folder or a wildcard inside the open folder, sending data with curl/Invoke-WebRequest,
   running a command named by a variable. With the check off, what it would refuse asks instead. It
   matches known patterns: a guard rail against a model's mistakes, not a sandbox.
+  - **File changes:** changes to files other programs run always ask, even with "apply file changes
+    without asking": scripts (`.ps1`, `.bat`, `.cmd`, `.sh`…), `.git/` (hooks, config), git hook
+    managers, CI pipelines, `conftest.py` / `pyproject.toml` / `setup.py` and other test and build
+    configuration, Makefiles, `build.rs`, `.vscode/tasks.json`, `.claude/settings.json`, `.mcp.json`,
+    MSBuild `<Exec>` steps, and changed npm scripts. The lines a change adds to these (npm scripts, task
+    commands, Makefile recipes, conftest/setup code) are checked like commands, and a change adding
+    something the check blocks is refused.
+  - **MCP calls:** command-like arguments (`command`, `cmd`, `script`, `args`…) and code arguments are
+    checked like commands; paths to private keys are refused; paths outside the open folder and
+    destructive SQL (DROP, TRUNCATE, DELETE without WHERE) ask. A server set to ask always asks; the
+    toolbar toggle no longer overrides it.
 - **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.
@@ -152,8 +163,9 @@ models about the files in one folder:
   long is compacted and retried once. Compaction costs a summary (about a minute) and a re-read of the
   shorter prompt, so it is best left to the threshold.
 - **Review:** when the model wants to create or change a file, the change appears as a diff with
-  **Apply** and **Reject** (add a reason and the model sees it). Tick *Apply changes without asking* to
-  skip the review. A change is refused if the file was modified on disk after the model read it.
+  **Apply** and **Reject** (add a reason and the model sees it). Tick *Apply file changes without asking*
+  to skip the review; changes the safety check flags, calls to MCP servers set to ask, and commands
+  still ask. A change is refused if the file was modified on disk after the model read it.
 - **Right:** opened files. Code is syntax-highlighted (Pygments) and editable; Ctrl+S saves. Markdown
   and HTML have **Code / Preview / Split**, and the preview follows your edits. The HTML preview is a
   Chromium view (QtWebEngine) with real CSS, but JavaScript is off and network requests are blocked:

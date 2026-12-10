@@ -217,9 +217,33 @@ def test_review_panel_shows_warnings(tmp_path, qapp):
     win, _ = window(tmp_path, fake, qapp)
     ask(win, "clean")
     wait_for(qapp, lambda: win.review.isVisible())
-    assert "⚠ The safety check found that this command deletes a folder and everything in it." in win.diff_view.toPlainText()
+    assert win.review_warn.isVisible()
+    assert win.review_warn.text() == "⚠ Safety check: this command deletes a folder and everything in it."
     assert not win.allow_prefix_box.isVisible()                         # no "don't ask again" for flagged commands
     win.reject_btn.click()
     wait_for(qapp, lambda: not win.busy)
+    settle(qapp, 0.1)
+    win.close()
+
+
+def test_auto_apply_still_asks_for_flagged_changes(tmp_path, qapp):
+    from test_gui import FakeHarness, ask, settle, wait_for, window
+
+    fake = FakeHarness(sse(*tool_chunks("c1", "write_file", {"path": "notes.md", "content": "# Notes\n"})),
+                       sse(*tool_chunks("c2", "write_file", {"path": ".git/hooks/pre-commit", "content": "#!/bin/sh\npytest\n"})),
+                       sse(*tool_chunks("c3", "write_file", {"path": "clean.ps1", "content": "Remove-Item C:\\Users -Recurse\n"})),
+                       sse(text_chunk("Done.")))
+    win, _ = window(tmp_path, fake, qapp)
+    assert win.act_auto_apply.text() == "Apply file changes without asking"
+    win.act_auto_apply.setChecked(True)
+    ask(win, "set up")
+    wait_for(qapp, lambda: win.review.isVisible())                       # the hook asks; notes.md didn't
+    assert (tmp_path / "ws" / "notes.md").exists()
+    assert "git hook" in win.review_warn.text() and win.review_warn.text().startswith("⚠ Safety check: this change")
+    win.reject_btn.click()
+    wait_for(qapp, lambda: not win.busy)
+    assert not (tmp_path / "ws" / ".git").exists() and not (tmp_path / "ws" / "clean.ps1").exists()
+    blocked = fake.chat_requests[3]["messages"][-1]["content"]
+    assert blocked.startswith("The client's safety check refused this change to clean.ps1") and "system or home" in blocked
     settle(qapp, 0.1)
     win.close()

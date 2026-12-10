@@ -11,7 +11,7 @@ import difflib
 import fnmatch
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SKIP_DIRS = {
@@ -32,6 +32,7 @@ class Change:
     old: str | None         # None: the file does not exist yet
     new: str
     newline: str = "\n"     # line ending to write with (kept from the existing file)
+    warnings: list = field(default_factory=list, compare=False)  # safety check: why it must be reviewed
 
     @property
     def created(self) -> bool:

@@ -346,7 +346,8 @@ class OptionsDialog(QDialog):
             ("list_files", "List files", "See which files and folders the open folder has."),
             ("read_file", "Read files", "Read text files in the open folder."),
             ("search_files", "Search files", "Search the folder's files for text."),
-            ("write_file", "Create and replace files", "You review each change unless 'apply without asking' is on."),
+            ("write_file", "Create and replace files", "You review each change unless 'apply file changes without asking' is on "
+                                                       "(changes the safety check flags always ask)."),
             ("edit_file", "Edit files", "Change parts of files; reviewed like the above."),
             ("run_command", "Run commands", "Run shell commands (builds, tests, git, skill scripts) in the open folder."),
             ("skills", "Use skills", "Load the instructions and files of the skills in Options › Skills."),
@@ -384,7 +385,7 @@ class OptionsDialog(QDialog):
         al.setContentsMargins(0, 0, 0, 0)
         al.addWidget(self.t_allow)
         al.addWidget(common_btn, 0, Qt.AlignLeft)
-        self.t_guard = QCheckBox("Refuse dangerous commands automatically")
+        self.t_guard = QCheckBox("Refuse dangerous commands, file changes and MCP calls automatically")
         self.t_guard.setChecked(cmd.guard)
         self.t_timeout = QSpinBox(minimum=5, maximum=86400, singleStep=30, suffix=" s")
         self.t_timeout.setValue(cmd.timeout_s)
@@ -392,13 +393,16 @@ class OptionsDialog(QDialog):
         self.t_output.setValue(cmd.max_output_kb)
         form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your Windows account's permissions, in the open folder."))
         form.addRow("Ask first", _with_hint(self.t_approval, "Commands can change or delete anything your account can. "
-                                            "The toolbar's 'apply without asking' doesn't cover commands; only this does."))
+                                            "The toolbar's 'apply file changes without asking' doesn't cover commands; only this does."))
         form.addRow("Safety check", _with_hint(self.t_guard, "Looks through every command, including chains, pipelines, "
                                                "nested shells, encoded PowerShell and escapes, for recursive or system-wide "
                                                "deletes, disk, registry, service, account and security changes, hidden or "
-                                               "downloaded code, credential reads, uploads, force pushes and the like. Those are "
-                                               "refused and the model is told why. Unchecked, they ask you instead; they never "
-                                               "run on their own. Deleting a folder inside the open folder always asks."))
+                                               "downloaded code, credential reads, uploads, force pushes and the like; the same "
+                                               "for what file changes add to scripts, npm scripts, Makefiles and tasks, and for "
+                                               "MCP call arguments. Those are refused and the model is told why. Unchecked, they "
+                                               "ask you instead; they never run on their own. Deleting a folder inside the open "
+                                               "folder, and changes to files other programs run (scripts, git hooks, CI, build "
+                                               "and test configuration), always ask."))
         form.addRow("Allowed prefixes", _with_hint(allow_box, "With 'ask unless…': commands that start with one of these "
                                                    "(as whole words, and not chained with ; | && or redirects) run without asking. "
                                                    "The review panel's 'don't ask again' adds to this list."))
@@ -630,8 +634,9 @@ class OptionsDialog(QDialog):
         self.http_rows = [("URL", self.s_url), ("Headers", self.s_headers)]
         for label, w in self.stdio_rows + self.http_rows:
             form.addRow(label, w)
-        form.addRow("Calls", _with_hint(self.s_ask, "Off: the model runs this server's tools without asking "
-                                                     "(the toolbar's 'apply without asking' also skips asking)."))
+        form.addRow("Calls", _with_hint(self.s_ask, "On: every call asks, even with 'apply file changes without asking'. "
+                                                     "Off: the model calls this server's tools without asking, unless "
+                                                     "the safety check flags a call."))
         form.addRow("Timeout", _with_hint(self.s_timeout, "Longest a single tool call may take."))
         form.addRow("", test_row)
         self._mcp_form = form

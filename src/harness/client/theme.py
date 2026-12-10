@@ -153,6 +153,8 @@ QLineEdit:focus {{ border: 1px solid {t.accent}; }}
 QLineEdit:disabled {{ background: {t.window}; color: {t.muted}; }}
 QDialog QPlainTextEdit {{ background: {t.base}; border: 1px solid {t.border}; border-radius: 6px; padding: 4px; }}
 QDialog QPlainTextEdit:focus {{ border: 1px solid {t.accent}; }}
+QLabel#reviewWarn {{ color: {"#f0b45a" if t.dark else "#9a5b00"}; background: {"#3a2f1c" if t.dark else "#fff4e0"};
+    border: 1px solid {"#6b5226" if t.dark else "#f0c987"}; border-radius: 6px; padding: 6px 8px; }}
 QFrame#composer {{ background: {t.base}; border: 1px solid {t.border}; border-radius: 12px; }}
 QFrame#composer[focused="true"] {{ border: 1px solid {t.accent}; }}
 QPlainTextEdit#message {{ background: transparent; border: none; padding: 2px;
