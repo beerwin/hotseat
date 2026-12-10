@@ -43,7 +43,20 @@ from .agent import (
 )
 from .workspace import Change, Workspace, WorkspaceError
 
-DEFAULT_URL = os.environ.get("HARNESS_URL", "http://127.0.0.1:8642")
+def default_url() -> str:
+    """$HARNESS_URL, else the host and port in harness.yaml."""
+    if os.environ.get("HARNESS_URL"):
+        return os.environ["HARNESS_URL"]
+    try:
+        from ..config import load_config
+        cfg = load_config()
+        host = "127.0.0.1" if cfg.host in ("0.0.0.0", "::", "") else cfg.host
+        return f"http://{host}:{cfg.port}"
+    except Exception:
+        return "http://127.0.0.1:8642"
+
+
+DEFAULT_URL = default_url()
 _MD_FEATURES = QTextDocument.MarkdownFeature(
     QTextDocument.MarkdownFeature.MarkdownDialectGitHub.value | QTextDocument.MarkdownFeature.MarkdownNoHTML.value)
 
@@ -155,6 +168,7 @@ class Bridge(QObject):
     approval = Signal(object)
     status = Signal(object)
     models = Signal(object)
+    stopped = Signal(str)   # the old harness is gone (message: "" or an error); start the new one
 
 
 class MessageBox(QPlainTextEdit):
@@ -178,11 +192,14 @@ class Editor(QPlainTextEdit):
 # ---- main window ----------------------------------------------------------------
 
 class MainWindow(QMainWindow):
-    def __init__(self, base_url: str = DEFAULT_URL, workspace: str | None = None, *,
+    def __init__(self, base_url: str | None = None, workspace: str | None = None, *,
                  http: httpx.Client | None = None, settings: QSettings | None = None,
-                 poll_ms: int = 3000):
+                 poll_ms: int = 3000, auto_start: bool = True, config_path: str | Path | None = None):
         super().__init__()
-        self.base_url = base_url.rstrip("/")
+        self._url_given = base_url is not None
+        self.base_url = (base_url or default_url()).rstrip("/")
+        self.config_path = config_path
+        self.auto_start = auto_start
         self.http = http or httpx.Client(timeout=httpx.Timeout(10, read=None))
         self.settings = settings or QSettings("local-model-harness", "client")
         self.bridge = Bridge()
@@ -190,6 +207,7 @@ class MainWindow(QMainWindow):
         self.bridge.approval.connect(self._on_approval)
         self.bridge.status.connect(self._on_status)
         self.bridge.models.connect(self._on_models)
+        self.bridge.stopped.connect(self._on_stopped)
 
         self.workspace: Workspace | None = None
         self.agent: Agent | None = None
@@ -205,6 +223,8 @@ class MainWindow(QMainWindow):
         self._models_loaded = False
         self._polling = False
         self._last_stats = ""
+        self._auto_started = False
+        self._restarting = False
 
         self.setWindowTitle("Harness")
         self.resize(1400, 860)
@@ -232,8 +252,10 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
         self.act_open = QAction("Open folder…", self, triggered=self.choose_workspace)
         self.act_new = QAction("New chat", self, triggered=self.new_chat)
+        self.act_options = QAction("Options…", self, triggered=self.open_options)
         tb.addAction(self.act_open)
         tb.addAction(self.act_new)
+        tb.addAction(self.act_options)
         tb.addSeparator()
         tb.addWidget(QLabel(" Model "))
         self.model_box = QComboBox(minimumContentsLength=22)
@@ -251,7 +273,7 @@ class MainWindow(QMainWindow):
         self.harness_label = QLabel("Harness: checking…")
         tb.addWidget(self.harness_label)
         self.start_btn = QPushButton("Start harness", clicked=self.start_harness)
-        self.start_btn.setToolTip("Runs `harness serve` in the background; it stops when this window closes.")
+        self.start_btn.setToolTip("Runs the harness in the background; it stops when this window closes.")
         self.start_btn.hide()
         tb.addWidget(self.start_btn)
 
@@ -554,11 +576,29 @@ class MainWindow(QMainWindow):
 
         threading.Thread(target=run, daemon=True).start()
 
+    @property
+    def _local_url(self) -> bool:
+        return httpx.URL(self.base_url).host in ("127.0.0.1", "localhost", "::1")
+
     def _on_status(self, st: dict | None) -> None:
-        starting = self.harness_proc is not None and self.harness_proc.poll() is None
+        proc = self.harness_proc
+        starting = proc is not None and proc.poll() is None
         if st is None:
-            self.harness_label.setText("Harness: starting…" if starting else "Harness: not running")
-            self.start_btn.setVisible(not starting)
+            if self._restarting:
+                self.harness_label.setText("Harness: restarting…")
+                self.start_btn.hide()
+                return
+            if not starting and self.auto_start and not self._auto_started and self._local_url:
+                self._auto_started = True  # once; after that the button is the way to retry
+                self.start_harness()
+                return
+            if starting:
+                self.harness_label.setText("Harness: starting…")
+            elif proc is not None:
+                self.harness_label.setText(f"Harness: stopped (exit code {proc.returncode}; see {self._serve_log})")
+            else:
+                self.harness_label.setText("Harness: not running")
+            self.start_btn.setVisible(not starting and self._local_url)
             return
         self.start_btn.hide()
         main = st.get("main") or {}
@@ -568,7 +608,8 @@ class MainWindow(QMainWindow):
             text = f"{main['model']} loaded"
         else:
             text = "running, no model loaded"
-        self.harness_label.setText(f"Harness: {text}")
+        owner = " (started elsewhere)" if proc is None else ""
+        self.harness_label.setText(f"Harness: {text}{owner}")
 
     def _on_models(self, ids: list[str]) -> None:
         self._models_loaded = True
@@ -583,24 +624,124 @@ class MainWindow(QMainWindow):
         if self.agent and model:
             self.agent.model = model
 
-    def start_harness(self) -> None:
-        from ..backend.procutil import bind_to_harness, popen_kwargs
-
+    @property
+    def _serve_log(self) -> Path:
         log_dir = Path(os.environ.get("TEMP", "/tmp"))
         try:
             from ..config import load_config
-            log_dir = load_config().log_path
+            log_dir = load_config(self.config_path).log_path
             log_dir.mkdir(parents=True, exist_ok=True)
         except Exception:
             pass
-        log = open(log_dir / "harness-serve.log", "ab")
+        return log_dir / "harness-serve.log"
+
+    def start_harness(self) -> None:
+        from ..backend.procutil import bind_to_harness, popen_kwargs
+        from ..config import default_config_path
+
+        if self.harness_proc is not None and self.harness_proc.poll() is None:
+            return
+        config = Path(self.config_path or default_config_path()).resolve()
+        port = httpx.URL(self.base_url).port or 8642
+        log_path = self._serve_log
+        log = open(log_path, "ab")
         self.harness_proc = subprocess.Popen(
-            [sys.executable, "-m", "harness", "serve"], stdout=log, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, **popen_kwargs())
-        bind_to_harness(self.harness_proc)
+            [sys.executable, "-m", "harness", "serve", "--config", str(config), "--port", str(port)],
+            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **popen_kwargs())
+        log.close()
+        bind_to_harness(self.harness_proc)  # it stops when this window closes
+        self._models_loaded = False
         self.start_btn.hide()
         self.harness_label.setText("Harness: starting…")
-        self.status.showMessage(f"Starting the harness (log: {log_dir / 'harness-serve.log'})")
+        self.status.showMessage(f"Starting the harness (log: {log_path})", 8000)
+
+    # ---- options and restart ---------------------------------------------------------
+
+    def open_options(self) -> None:
+        from .options import OptionsDialog
+        from .settings import Settings
+
+        try:
+            settings = Settings.load(self.config_path)
+        except Exception as e:
+            QMessageBox.warning(self, "Options", f"Can't read the settings: {e}")
+            return
+        dlg = OptionsDialog(settings, self)
+        dlg.exec()
+        if not dlg.saved:
+            return
+        if not self._url_given:
+            from ..config import load_config
+            cfg = load_config(settings.harness_path)
+            host = "127.0.0.1" if cfg.host in ("0.0.0.0", "::", "") else cfg.host
+            self._new_url = f"http://{host}:{cfg.port}"
+        else:
+            self._new_url = self.base_url
+        if not self._local_url:
+            self.status.showMessage("Saved. Restart the harness on its machine to apply the changes.", 10000)
+            return
+        if self.busy:
+            QMessageBox.information(self, "Options", "Saved. The harness restarts to apply the changes "
+                                    "once you start it again; a reply is still running now.")
+            return
+        answer = QMessageBox.question(self, "Options", "Saved. Restart the harness now to apply the changes? "
+                                      "The loaded model is unloaded.")
+        if answer == QMessageBox.Yes:
+            self.restart_harness()
+
+    def restart_harness(self) -> None:
+        if self.busy or self._restarting:
+            return
+        self._restarting = True
+        self.harness_label.setText("Harness: restarting…")
+        self.status.showMessage("Restarting the harness…")
+        proc, old_url = self.harness_proc, self.base_url
+
+        def stop():
+            # Always ask the harness to stop itself: it then unloads its models cleanly. (Killing
+            # the process would not do: the venv's python.exe is a launcher, and its child would
+            # keep the port and the llama-servers.)
+            try:
+                try:
+                    r = self.http.post(old_url + "/harness/shutdown", timeout=5)
+                    if r.status_code != 200 and proc is None:
+                        self.bridge.stopped.emit(f"the running harness refused to stop: {r.text[:200]}")
+                        return
+                except httpx.HTTPError:
+                    pass  # already gone
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    try:
+                        self.http.get(old_url + "/health", timeout=1)
+                    except httpx.HTTPError:
+                        break
+                    time.sleep(0.3)
+                else:
+                    if proc is None:
+                        self.bridge.stopped.emit("the running harness did not stop within 30 s")
+                        return
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                self.bridge.stopped.emit("")
+            except Exception as e:
+                self.bridge.stopped.emit(str(e))
+
+        threading.Thread(target=stop, daemon=True).start()
+
+    def _on_stopped(self, error: str) -> None:
+        self._restarting = False
+        if error:
+            QMessageBox.warning(self, "Restart", f"Couldn't restart: {error}")
+            return
+        self.base_url = getattr(self, "_new_url", self.base_url).rstrip("/")
+        if self.agent:
+            self.agent.base_url = self.base_url
+        self.harness_proc = None
+        self.start_harness()
+        self._poll()
 
     # ---- files ---------------------------------------------------------------------
 
@@ -721,11 +862,12 @@ class MainWindow(QMainWindow):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Desktop client for the local model harness.")
     ap.add_argument("workspace", nargs="?", help="Folder the model may read and change.")
-    ap.add_argument("--url", default=DEFAULT_URL, help=f"Harness URL (default {DEFAULT_URL}).")
+    ap.add_argument("--url", default=None, help=f"Harness URL (default {DEFAULT_URL}, from harness.yaml).")
+    ap.add_argument("--no-start", action="store_true", help="Don't start the harness if it isn't running.")
     args = ap.parse_args(argv)
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Harness")
-    win = MainWindow(args.url, args.workspace)
+    win = MainWindow(args.url, args.workspace, auto_start=not args.no_start)
     win.show()
     return app.exec()
 

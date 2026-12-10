@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -188,3 +189,111 @@ def test_reasoning_is_plain_and_collapses():
     assert "> \\# calc" in live and "> 1\\. first" in live and "> \\- point" in live
     done = render_markdown(entries, live=False)
     assert done.startswith("> *Thought (9 words): \\# calc 1. first - point the \\*real\\* plan") and done.endswith("Answer.")
+
+
+# ---- starting / connecting / options ----------------------------------------------
+
+def test_starts_the_harness_when_none_is_running(tmp_path, qapp, monkeypatch):
+    def down(request):
+        raise httpx.ConnectError("refused")
+
+    started = []
+    monkeypatch.setattr(MainWindow, "start_harness", lambda self: started.append(self.base_url))
+    settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat)
+    win = MainWindow("http://127.0.0.1:1", None, http=httpx.Client(transport=httpx.MockTransport(down)),
+                     settings=settings, poll_ms=50)
+    wait_for(qapp, lambda: started)
+    settle(qapp, 0.3)
+    assert started == ["http://127.0.0.1:1"]  # once, not on every poll
+    win.close()
+
+    # A remote harness is never started from here; a running one is just used.
+    started.clear()
+    win = MainWindow("http://gpu-box:8642", None, http=httpx.Client(transport=httpx.MockTransport(down)),
+                     settings=settings, poll_ms=50)
+    settle(qapp, 0.4)
+    assert not started and "not running" in win.harness_label.text()
+    win.close()
+
+
+def test_restart_stops_a_foreign_harness_then_starts_one(tmp_path, qapp, monkeypatch):
+    state = {"up": True, "shutdown": 0}
+
+    def harness(request):
+        if request.url.path == "/harness/shutdown":
+            state["shutdown"] += 1
+            state["up"] = False
+            return httpx.Response(200, json={"status": "shutting down"})
+        if not state["up"]:
+            raise httpx.ConnectError("refused")
+        return FakeHarness()(request)
+
+    started = []
+    monkeypatch.setattr(MainWindow, "start_harness", lambda self: started.append(self.base_url))
+    settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat)
+    win = MainWindow("http://127.0.0.1:8642", None, http=httpx.Client(transport=httpx.MockTransport(harness)),
+                     settings=settings, poll_ms=10_000)
+    wait_for(qapp, lambda: "started elsewhere" in win.harness_label.text())
+    win.restart_harness()
+    wait_for(qapp, lambda: started)
+    assert state["shutdown"] == 1 and started == ["http://127.0.0.1:8642"]
+    win.close()
+
+
+def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
+    import shutil as sh
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from harness.client.options import OptionsDialog
+    from harness.client.settings import Settings
+    from harness.config import PROJECT_ROOT, load_config
+    from harness.registry import load_registry
+
+    for name in ("harness.yaml", "models.yaml"):
+        sh.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg.show()
+    if os.environ.get("HARNESS_GUI_SHOTS"):
+        settle(qapp, 0.2)
+        dlg.grab().save(os.path.join(os.environ["HARNESS_GUI_SHOTS"], "options-harness.png"))
+    dlg.widgets["port"].setValue(9100)
+    dlg.widgets["auto_download"].setChecked(True)
+    dlg.widgets["background_model_patterns"].setText("haiku, mini")
+
+    dlg.tabs.setCurrentIndex(1)
+    ids = [m["id"] for m in dlg.models]
+    dlg.model_list.setCurrentRow(ids.index("qwen3-coder-30b-a3b"))
+    assert dlg.m_id.text() == "qwen3-coder-30b-a3b" and dlg.m_caps["code"].value() == 9
+    assert "--no-op-offload" in dlg.m_args.text()
+    dlg.m_caps["code"].setValue(10)
+    dlg.m_args.setText("-ngl 99 --n-cpu-moe 99")
+
+    dlg._add_model()
+    dlg.m_id.setText("tiny")
+    dlg.src_local.setChecked(True)
+    dlg.m_path.setText("D:/m/tiny.gguf")
+    assert not dlg.m_repo.isVisible() and dlg.m_path.isVisible()
+    if os.environ.get("HARNESS_GUI_SHOTS"):
+        dlg.model_list.setCurrentRow(ids.index("qwen3-coder-30b-a3b"))
+        settle(qapp, 0.2)
+        dlg.grab().save(os.path.join(os.environ["HARNESS_GUI_SHOTS"], "options-models.png"))
+        dlg.model_list.setCurrentRow(len(dlg.models) - 1)
+
+    # A second router is refused with a readable message, and nothing is written.
+    dlg.m_role.setCurrentText("router")
+    dlg._save()
+    assert warnings and "router" in warnings[-1] and not dlg.saved
+    dlg.m_role.setCurrentText("main")
+    dlg._save()
+    assert dlg.saved
+
+    cfg = load_config(tmp_path / "harness.yaml")
+    assert cfg.port == 9100 and cfg.auto_download and cfg.background_model_patterns == ["haiku", "mini"]
+    reg = load_registry(tmp_path / "models.yaml")
+    assert reg.get("qwen3-coder-30b-a3b").capabilities["code"] == 10
+    assert reg.get("qwen3-coder-30b-a3b").args == ["-ngl", "99", "--n-cpu-moe", "99"]
+    assert reg.get("tiny").path == Path("D:/m/tiny.gguf")
+    assert "# Model registry." in (tmp_path / "models.yaml").read_text(encoding="utf-8")

@@ -13,7 +13,7 @@ swapping `llama-server` processes as needed. See README.md for behaviour and con
 - `src/harness/api/app.py`: endpoints; streaming pass-through with keepalives (`keepalive_stream`).
 - `scripts/bench.py`: speed/tool/vision check of models through a running harness.
 - `src/harness/cli.py`: `harness serve | models | pull | route | status | gui`.
-- `src/harness/client/`: desktop client. `workspace.py` (file tools confined to a folder; prepare a `Change`, then `apply`), `agent.py` (GUI-free chat/tool loop, events), `gui.py` (PySide6 window; agent runs on a thread, `Bridge` signals carry events and approvals back).
+- `src/harness/client/`: desktop client. `workspace.py` (file tools confined to a folder; prepare a `Change`, then `apply`), `agent.py` (GUI-free chat/tool loop, events), `gui.py` (PySide6 window; agent runs on a thread, `Bridge` signals carry events and approvals back); auto-starts/connects the harness), `settings.py` (comment-preserving harness.yaml/models.yaml edits via ruamel; keep config comments out of flow lists), `options.py` (Options dialog).
 
 ## Running
 - The harness runs on **Windows**: the winget `llama-server.exe` (Vulkan) is the working GPU path for the Quadro M4000. WSL CUDA can't be used (CUDA 13 dropped Maxwell).

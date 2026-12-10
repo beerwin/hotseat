@@ -80,8 +80,16 @@ models about the files in one folder:
   **Apply** and **Reject** (add a reason and the model sees it). Tick *Apply changes without asking* to
   skip the review. A change is refused if the file was modified on disk after the model read it.
 - **Right:** opened files, editable; Ctrl+S saves. A file the model changes reloads in its tab.
-- **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders. If the harness isn't
-  running, *Start harness* starts it in the background (it stops when the window closes).
+- **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders, open **Options**.
+- **Harness:** at launch the client connects to the harness at the address in `harness.yaml`. If none is
+  running there, it starts one in the background, and that one stops when the window closes
+  (`--no-start` turns this off). The toolbar shows what's loaded, or *started elsewhere* for a harness
+  the client didn't start.
+- **Options:** every `harness.yaml` setting, with an explanation of each, and the model list: add,
+  duplicate, remove and edit models (source, context, VRAM, scores, llama-server flags), and download
+  missing ones with a progress bar. Saving validates everything first and keeps the files' comments,
+  then offers to restart the harness so the changes apply. The restart uses `POST /harness/shutdown`,
+  which only accepts requests from this machine.
 
 The model can only reach files inside the chosen folder: it can list, read, search, create and edit
 them. It cannot run commands. Use `--url` (or `HARNESS_URL`) to point the client at a harness elsewhere.
@@ -104,7 +112,8 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `harness status` | what the running proxy has loaded |
 | `harness gui [folder]` | the desktop client |
 
-HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate).
+HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
+`POST /harness/shutdown` (stops the harness and its models; only from this machine).
 
 ## Configuration
 

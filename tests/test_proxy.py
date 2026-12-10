@@ -172,3 +172,15 @@ def test_client_leaving_mid_wait_frees_the_model(tmp_path, registry):
         r = c.post("/v1/messages", json={"model": "general", "max_tokens": 5,
                                          "messages": [{"role": "user", "content": "again"}]})
         assert r.status_code == 200
+
+
+def test_shutdown_endpoint(tmp_path, registry):
+    with client(tmp_path, registry) as c:
+        assert c.post("/harness/shutdown").status_code == 501  # not under `harness serve`
+
+        class FakeServer:
+            should_exit = False
+
+        c.app.state.uvicorn_server = FakeServer()
+        assert c.post("/harness/shutdown").json() == {"status": "shutting down"}
+        assert c.app.state.uvicorn_server.should_exit

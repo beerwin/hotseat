@@ -50,7 +50,10 @@ def serve(
         cfg.dump_dir = dump_requests.resolve()
     typer.echo(f"llama-server: {cfg.llama_server_command()[0]}")
     typer.echo(f"models dir:   {cfg.models_path}")
-    uvicorn.run(create_app(cfg, reg), host=host or cfg.host, port=port or cfg.port, log_level="warning")
+    api = create_app(cfg, reg)
+    server = uvicorn.Server(uvicorn.Config(api, host=host or cfg.host, port=port or cfg.port, log_level="warning"))
+    api.state.uvicorn_server = server  # lets POST /harness/shutdown stop it cleanly
+    server.run()
 
 
 @app.command("models")
@@ -138,13 +141,18 @@ if __name__ == "__main__":
 @app.command()
 def gui(
     workspace: Optional[Path] = typer.Argument(None, help="Folder the model may read and change."),
-    url: Optional[str] = typer.Option(None, help="Harness URL (default http://127.0.0.1:8642 or $HARNESS_URL)."),
+    url: Optional[str] = typer.Option(None, help="Harness URL (default: $HARNESS_URL, else host/port from harness.yaml)."),
+    no_start: bool = typer.Option(False, "--no-start", help="Don't start the harness if it isn't running."),
 ):
     """Open the desktop client."""
     try:
-        from .client.gui import DEFAULT_URL, main
+        from .client.gui import main
     except ImportError as e:
         typer.echo(f"The desktop client needs PySide6: uv sync --extra gui ({e})", err=True)
         raise typer.Exit(1)
     args = [str(workspace)] if workspace else []
-    raise typer.Exit(main([*args, "--url", url or DEFAULT_URL]))
+    if url:
+        args += ["--url", url]
+    if no_start:
+        args.append("--no-start")
+    raise typer.Exit(main(args))

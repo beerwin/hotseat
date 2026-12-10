@@ -271,6 +271,19 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
     async def health():
         return {"status": "ok"}
 
+    @app.post("/harness/shutdown")
+    async def shutdown(request: Request):
+        """Stop the harness (and its models). Only from this machine; used by the desktop client
+        to restart a harness it didn't start, after settings change."""
+        client = request.client.host if request.client else ""
+        if client not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            return error_response("openai", 403, "shutdown is only allowed from this machine", "permission_error")
+        server = getattr(request.app.state, "uvicorn_server", None)
+        if server is None:
+            return error_response("openai", 501, "not running under `harness serve`")
+        server.should_exit = True
+        return {"status": "shutting down"}
+
     @app.get("/harness/status")
     async def status(request: Request):
         return {
