@@ -21,12 +21,12 @@ from pathlib import Path
 import httpx
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QColor, QFontDatabase, QKeySequence, QShortcut, QSyntaxHighlighter, QTextCharFormat,
+    QAction, QColor, QKeySequence, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizePolicy, QSplitter, QTabWidget, QToolBar, QTreeView, QVBoxLayout, QWidget,
+    QSizePolicy, QSplitter, QTabWidget, QTextEdit, QToolBar, QTreeView, QVBoxLayout, QWidget,
 )
 
 try:
@@ -40,12 +40,14 @@ from .agent import (
 )
 from .history import ChatStore, new_chat_id, title_for
 from .transcript import FAILED, WORKING, Entry, Transcript, render
+from . import theme, viewers
 from .viewers import FileView, kind_for
 from .widgets import TwoLineDelegate, mono_font
 from .workspace import Change, Workspace, WorkspaceError
 
 # Client settings (QSettings keys) and their defaults.
-CLIENT_DEFAULTS = {"client/max_tokens": 4096, "client/compact_percent": 75, "client/reopen_last_chat": True}
+CLIENT_DEFAULTS = {"client/max_tokens": 4096, "client/compact_percent": 75, "client/reopen_last_chat": True,
+                   "client/appearance": "system", "client/code_theme": "auto"}
 
 
 def default_url() -> str:
@@ -79,9 +81,9 @@ class DiffHighlighter(QSyntaxHighlighter):
     def __init__(self, doc):
         super().__init__(doc)
         self.add, self.rem, self.meta = QTextCharFormat(), QTextCharFormat(), QTextCharFormat()
-        self.add.setForeground(QColor("#2f9e44"))
-        self.rem.setForeground(QColor("#d9480f"))
-        self.meta.setForeground(QColor("#4c6ef5"))
+        self.add.setForeground(QColor("#3fb950"))
+        self.rem.setForeground(QColor("#f85149"))
+        self.meta.setForeground(QColor("#6e9cf7"))
 
     def highlightBlock(self, text: str) -> None:
         if text.startswith(("+++", "---")) or text.startswith("@@"):
@@ -163,6 +165,8 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Harness")
         self.resize(1400, 860)
+        self.apply_appearance()
+        QApplication.instance().styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
         self._build_ui()
 
         self._render_timer = QTimer(self, interval=80, timeout=self._render_if_dirty)
@@ -243,7 +247,7 @@ class MainWindow(QMainWindow):
         self.transcript.setFrameShape(QFrame.NoFrame)
         self.transcript.document().setDocumentMargin(14)
 
-        self.review = QFrame(frameShape=QFrame.StyledPanel)
+        self.review = QFrame(objectName="review")
         rv = QVBoxLayout(self.review)
         self.review_title = QLabel()
         self.review_title.setWordWrap(True)
@@ -252,12 +256,14 @@ class MainWindow(QMainWindow):
         self.review_title.setFont(f)
         self.diff_view = QPlainTextEdit(readOnly=True)
         self.diff_view.setFont(mono_font(10))
+        self.diff_view.setFrameShape(QFrame.NoFrame)
         self.diff_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self._diff_hl = DiffHighlighter(self.diff_view.document())
         self.reason_edit = QLineEdit(placeholderText="Reason, if you reject (sent to the model)")
         self.apply_btn = QPushButton("Apply", clicked=lambda: self._resolve(True))
         self.reject_btn = QPushButton("Reject", clicked=lambda: self._resolve(False))
         self.apply_btn.setDefault(True)
+        self.apply_btn.setProperty("primary", True)
         row = QHBoxLayout()
         row.addWidget(self.reason_edit, 1)
         row.addWidget(self.reject_btn)
@@ -269,9 +275,11 @@ class MainWindow(QMainWindow):
 
         self.input = MessageBox(placeholderText="Ask about your files, or tell the model what to change.  "
                                                 "Enter sends, Shift+Enter starts a new line.")
+        self.input.setObjectName("message")
         self.input.setMaximumHeight(140)
         self.input.submitted.connect(self.send)
         self.send_btn = QPushButton("Send", clicked=self.send)
+        self.send_btn.setProperty("primary", True)
         self.stop_btn = QPushButton("Stop", clicked=self.stop)
         self.compact_btn = QPushButton("Compact", clicked=self.compact_now)
         self.compact_btn.setToolTip("Summarise the older part of this chat so it takes less of the model's "
@@ -355,6 +363,23 @@ class MainWindow(QMainWindow):
         self._refresh_chats()
         self._update_context()
         self._update_buttons()
+
+    # ---- appearance --------------------------------------------------------------------
+
+    def apply_appearance(self) -> None:
+        """The light/dark theme and the code colours, from the client settings."""
+        theme.apply(client_setting(self.settings, "client/appearance"))
+        viewers.CODE_THEME = client_setting(self.settings, "client/code_theme")
+        if hasattr(self, "tabs"):
+            for i in range(self.tabs.count()):
+                self.tabs.widget(i).apply_theme(viewers.CODE_THEME)
+            self._diff_hl.rehighlight()
+            self._shade_diff()
+            self._dirty = True
+
+    def _system_scheme_changed(self, *_):
+        if client_setting(self.settings, "client/appearance") == "system":
+            self.apply_appearance()
 
     def _configure_agent(self) -> None:
         if not self.agent:
@@ -651,6 +676,7 @@ class MainWindow(QMainWindow):
         ch = pending.change
         self.review_title.setText(f"The model wants to {ch.summary}")
         self.diff_view.setPlainText(ch.diff)
+        self._shade_diff()
         self.reason_edit.clear()
         self.review.show()
         self.apply_btn.setFocus()
@@ -659,6 +685,27 @@ class MainWindow(QMainWindow):
             tool.note = "waiting for your review"
             self._dirty = True
         self.status.showMessage("Review the change: Apply or Reject")
+
+    def _shade_diff(self) -> None:
+        """Added and removed lines as full-width tinted rows."""
+        t = theme.current()
+        sels = []
+        block = self.diff_view.document().begin()
+        while block.isValid():
+            text = block.text()
+            color = None
+            if text.startswith("+") and not text.startswith("+++"):
+                color = t.added
+            elif text.startswith("-") and not text.startswith("---"):
+                color = t.removed
+            if color:
+                sel = QTextEdit.ExtraSelection()
+                sel.format.setBackground(QColor(color))
+                sel.format.setProperty(QTextFormat.FullWidthSelection, True)
+                sel.cursor = QTextCursor(block)
+                sels.append(sel)
+            block = block.next()
+        self.diff_view.setExtraSelections(sels)
 
     def _resolve(self, approved: bool, reason: str | None = None) -> None:
         pending, self.pending = self.pending, None
@@ -794,6 +841,7 @@ class MainWindow(QMainWindow):
         if not dlg.saved:
             return
         self._configure_agent()
+        self.apply_appearance()
         self._update_context()
         if not dlg.harness_changed:
             self.status.showMessage("Saved.", 5000)

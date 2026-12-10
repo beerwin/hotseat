@@ -137,6 +137,7 @@ class OptionsDialog(QDialog):
 
         where = _hint(f"Settings: {settings.harness_path}    Models: {settings.models_path}")
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setProperty("primary", True)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
 
@@ -264,6 +265,15 @@ class OptionsDialog(QDialog):
         self.c_compact = QSpinBox(minimum=0, maximum=95, singleStep=5, suffix=" %")
         self.c_compact.setSpecialValueText("off")
         self.c_compact.setValue(client_setting(self.client, "client/compact_percent"))
+        self.c_appearance = QComboBox()
+        for label, key in (("Follow Windows", "system"), ("Light", "light"), ("Dark", "dark")):
+            self.c_appearance.addItem(label, key)
+        self.c_appearance.setCurrentIndex(max(0, self.c_appearance.findData(client_setting(self.client, "client/appearance"))))
+        from .theme import CODE_THEMES
+        self.c_code_theme = QComboBox()
+        for name in CODE_THEMES:
+            self.c_code_theme.addItem("Auto (GitHub, light or dark to match)" if name == "auto" else name, name)
+        self.c_code_theme.setCurrentIndex(max(0, self.c_code_theme.findData(client_setting(self.client, "client/code_theme"))))
         self.c_reopen = QCheckBox("Reopen the last chat when the client starts")
         self.c_reopen.setChecked(client_setting(self.client, "client/reopen_last_chat"))
         box = QGroupBox("Desktop client")
@@ -276,6 +286,9 @@ class OptionsDialog(QDialog):
             self.c_compact, "When a chat fills this much of the model's context, its older part is summarised "
                             "before the next request. Off: only when you press Compact (or the context overflows)."))
         form.addRow("", self.c_reopen)
+        form.addRow("Appearance", _with_hint(self.c_appearance, "Light or dark. Follow Windows switches with the "
+                                             "system setting (Settings › Personalization › Colors)."))
+        form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.addWidget(box)
@@ -618,6 +631,8 @@ class OptionsDialog(QDialog):
             self.client.setValue("client/max_tokens", self.c_max_tokens.value())
             self.client.setValue("client/compact_percent", self.c_compact.value())
             self.client.setValue("client/reopen_last_chat", self.c_reopen.isChecked())
+            self.client.setValue("client/appearance", self.c_appearance.currentData())
+            self.client.setValue("client/code_theme", self.c_code_theme.currentData())
             self.client.sync()
         self.saved = True
         self.accept()

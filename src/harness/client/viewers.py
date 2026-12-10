@@ -13,12 +13,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QFont, QImageReader, QPalette, QPixmap, QSyntaxHighlighter, QTextCharFormat,
-    QTextDocument,
+    QColor, QDesktopServices, QFont, QImageReader, QPainter, QPixmap, QSyntaxHighlighter, QTextCharFormat,
+    QTextDocument, QTextFormat,
 )
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea, QSizePolicy,
-    QSplitter, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea, QSizePolicy, QSplitter, QTextBrowser,
+    QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 try:  # Chromium, for HTML with real CSS
@@ -29,7 +29,8 @@ try:  # Chromium, for HTML with real CSS
 except ImportError:  # pragma: no cover - the fallback renders HTML with Qt's basic CSS support
     QWebEngineView = None
 
-from .widgets import fix_mono, mono_font  # noqa: E402
+from . import theme  # noqa: E402
+from .widgets import fix_mono, mono_font, shade_code  # noqa: E402
 
 IMAGE_SUFFIXES = {"." + bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()}
 MARKDOWN_SUFFIXES = {".md", ".markdown", ".mdown", ".mkd"}
@@ -48,8 +49,11 @@ def kind_for(path: Path) -> str:
     return "text"
 
 
+CODE_THEME = "auto"  # set by the main window from the client settings
+
+
 def dark_palette() -> bool:
-    return QApplication.palette().color(QPalette.Base).lightness() < 128
+    return theme.current().dark
 
 
 # ---- syntax highlighting -----------------------------------------------------------------
@@ -69,16 +73,19 @@ class CodeHighlighter(QSyntaxHighlighter):
     """Pygments colours. The whole document is lexed (so multi-line strings and comments are
     right), again shortly after each edit; highlightBlock applies the stored spans per line."""
 
-    def __init__(self, document, lexer):
+    def __init__(self, document, lexer, style_name: str = "auto"):
         super().__init__(document)
-        from pygments.styles import get_style_by_name
-
         self.lexer = lexer
-        self.style = get_style_by_name("monokai" if dark_palette() else "default")
+        self.style = theme.code_style(style_name)
         self._formats: dict = {}
         self._spans: dict[int, list[tuple[int, int, QTextCharFormat]]] = {}
         self._timer = QTimer(self, singleShot=True, interval=300, timeout=self.relex)
         document.contentsChange.connect(self._changed)
+        self.relex()
+
+    def set_style(self, style_name: str) -> None:
+        self.style = theme.code_style(style_name)
+        self._formats = {}
         self.relex()
 
     def _changed(self, _pos, removed, added):
@@ -123,17 +130,97 @@ class CodeHighlighter(QSyntaxHighlighter):
             self.setFormat(start, length, fmt)
 
 
+class _Gutter(QWidget):
+    def __init__(self, editor: "Editor"):
+        super().__init__(editor)
+        self.editor = editor
+
+    def sizeHint(self):
+        return QSize(self.editor.gutter_width(), 0)
+
+    def paintEvent(self, event):
+        self.editor.paint_gutter(event)
+
+
 class Editor(QPlainTextEdit):
+    """Code editor: line numbers, current-line highlight, colours from the code theme."""
+
     def __init__(self, path: Path, rel: str, newline: str):
         super().__init__()
         self.path, self.rel, self.newline = path, rel, newline
         self.setFont(mono_font(10))
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.setFrameShape(QPlainTextEdit.NoFrame)
         self.setTabStopDistance(4 * self.fontMetrics().horizontalAdvance(" "))
+        self.gutter = _Gutter(self)
+        self.blockCountChanged.connect(self._fit_gutter)
+        self.updateRequest.connect(self._scroll_gutter)
+        self.cursorPositionChanged.connect(self._mark_line)
         self.highlighter = None
         lexer = lexer_for(path)
         if lexer is not None:
-            self.highlighter = CodeHighlighter(self.document(), lexer)
+            self.highlighter = CodeHighlighter(self.document(), lexer, CODE_THEME)
+        self.set_code_theme(CODE_THEME)
+        self._fit_gutter()
+
+    def set_code_theme(self, name: str) -> None:
+        self.colors = theme.code_colors(name)
+        c = self.colors
+        self.setStyleSheet(f"QPlainTextEdit {{ background: {c['bg']}; color: {c['fg']}; border: none;"
+                           f" selection-background-color: {theme.current().accent_soft};"
+                           f" selection-color: {c['fg']}; }}")
+        if self.highlighter is not None:
+            self.highlighter.set_style(name)
+        self._mark_line()
+        self.gutter.update()
+
+    # ---- line numbers ----------------------------------------------------------------------
+
+    def gutter_width(self) -> int:
+        digits = max(3, len(str(max(1, self.blockCount()))))
+        return 22 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def _fit_gutter(self, *_):
+        self.setViewportMargins(self.gutter_width(), 0, 0, 0)
+
+    def _scroll_gutter(self, rect, dy):
+        if dy:
+            self.gutter.scroll(0, dy)
+        else:
+            self.gutter.update(0, rect.y(), self.gutter.width(), rect.height())
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        cr = self.contentsRect()
+        self.gutter.setGeometry(cr.left(), cr.top(), self.gutter_width(), cr.height())
+
+    def paint_gutter(self, event) -> None:
+        p = QPainter(self.gutter)
+        p.fillRect(event.rect(), QColor(self.colors["bg"]))
+        p.setFont(self.font())
+        block = self.firstVisibleBlock()
+        n = block.blockNumber()
+        top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + round(self.blockBoundingRect(block).height())
+        current = self.textCursor().blockNumber()
+        h = self.fontMetrics().height()
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                p.setPen(QColor(self.colors["gutter_current" if n == current else "gutter"]))
+                p.drawText(0, top, self.gutter.width() - 12, h, Qt.AlignRight | Qt.AlignVCenter, str(n + 1))
+            block = block.next()
+            top, bottom = bottom, bottom + round(self.blockBoundingRect(block).height())
+            n += 1
+        p.end()
+
+    def _mark_line(self) -> None:
+        sel = QTextEdit.ExtraSelection()
+        sel.format.setBackground(QColor(self.colors["line"]))
+        sel.format.setProperty(QTextFormat.FullWidthSelection, True)
+        sel.cursor = self.textCursor()
+        sel.cursor.clearSelection()
+        self.setExtraSelections([sel])
+        self.gutter.update()
 
     def load(self, text: str) -> None:
         """Replace the text (opening or reloading a file), coloured at once."""
@@ -202,7 +289,7 @@ class MarkdownPreview(QTextBrowser):
     def __init__(self):
         super().__init__(openExternalLinks=True)
         self.document().setDocumentMargin(16)
-        self.code_bg = "#2b2f36" if dark_palette() else "#f1f3f5"
+
 
     def show_markdown(self, text: str, path: Path) -> None:
         self.setSearchPaths([str(path.parent)])  # relative images
@@ -211,7 +298,7 @@ class MarkdownPreview(QTextBrowser):
         doc = QTextDocument()
         doc.setMarkdown(text)  # GitHub dialect; inline HTML allowed (it never runs scripts)
         # Qt writes each code line as its own <pre>; shade them so a fenced block reads as one block.
-        html = fix_mono(doc.toHtml()).replace('<pre style="', f'<pre style=" background-color:{self.code_bg};')
+        html = shade_code(fix_mono(doc.toHtml()))
         self.setHtml(html)
         bar.setValue(keep)
 
@@ -360,6 +447,13 @@ class FileView(QWidget):
             self.preview.show_markdown(text, self.path)
         else:
             self.preview.show_html(text, self.path)
+
+    def apply_theme(self, code_theme: str) -> None:
+        """The app or code theme changed."""
+        if self.editor is not None:
+            self.editor.set_code_theme(code_theme)
+        if self.kind == "markdown":
+            self.refresh_preview()
 
     # ---- file state -----------------------------------------------------------------------
 

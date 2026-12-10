@@ -29,6 +29,13 @@ def fix_mono(html: str) -> str:
     return re.sub(r"font-family:'(Courier New|Courier|monospace)'", f"font-family:{_MONO_CSS}", html)
 
 
+def shade_code(html: str) -> str:
+    """Qt writes each line of a code block as its own <pre>; give them the theme's code background
+    so a fenced block reads as one block."""
+    from . import theme
+    return html.replace('<pre style="', f'<pre style=" background-color:{theme.current().code_bg};')
+
+
 class Hint(QLabel):
     """Dimmed, word-wrapped help text that is exactly as tall as its text.
 

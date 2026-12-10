@@ -17,11 +17,11 @@ from PySide6.QtCore import QPointF, QUrl, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QTextDocument
 from PySide6.QtWidgets import QTextBrowser
 
-from .widgets import _MONO_CSS, fix_mono
+from . import theme
+from .widgets import _MONO_CSS, fix_mono, shade_code
 
 WORKING, DONE, FAILED = "working", "done", "failed"
 BUSY_URL = QUrl("status:busy")
-GREY = "#868e96"
 BLUE = QColor("#3b82f6")
 _MD_FEATURES = QTextDocument.MarkdownFeature(
     QTextDocument.MarkdownFeature.MarkdownDialectGitHub.value | QTextDocument.MarkdownFeature.MarkdownNoHTML.value)
@@ -97,20 +97,21 @@ def meta(e: Entry, now: float) -> str:
     return " · ".join(parts)
 
 
-_md_cache: dict[str, str] = {}
+_md_cache: dict[tuple, str] = {}
 
 
 def md_html(text: str) -> str:
     """Markdown to an HTML fragment (raw HTML in the text is shown as text)."""
-    if text in _md_cache:
-        return _md_cache[text]
+    key = (text, theme.current().dark)
+    if key in _md_cache:
+        return _md_cache[key]
     doc = QTextDocument()
     doc.setMarkdown(text, _MD_FEATURES)
     m = re.search(r"<body[^>]*>(.*)</body>", doc.toHtml(), re.S)
-    out = fix_mono(m.group(1)) if m else html.escape(text)
+    out = shade_code(fix_mono(m.group(1))) if m else html.escape(text)
     if len(_md_cache) > 400:
         _md_cache.clear()
-    _md_cache[text] = out
+    _md_cache[key] = out
     return out
 
 
@@ -123,7 +124,7 @@ def marker(e: Entry) -> str:
 
 
 def _grey(text: str) -> str:
-    return f'<span style="color:{GREY}">{text}</span>'
+    return f'<span style="color:{theme.current().muted}">{text}</span>'
 
 
 def _tool_label(name: str, args: dict) -> str:
@@ -140,12 +141,14 @@ def render(entries: list[Entry], now: float | None = None) -> str:
         m = meta(e, now)
         stats = _grey(" · " + html.escape(m)) if m else ""
         if e.kind == "user":
-            if i:
-                out.append("<hr>")
-            out.append("<p><b>You</b></p>" + md_html(e.text))
+            t = theme.current()
+            out.append(f'<table width="100%" cellspacing="0" cellpadding="10" bgcolor="{t.user_bg}" '
+                       f'style="margin-top:{14 if i else 0}px; margin-bottom:6px"><tr><td>'
+                       f'<b>You</b>{md_html(e.text)}</td></tr></table>')
         elif e.kind == "info":
-            out.append(f'<p style="color:{GREY}"><i>{md_html(e.text)}</i></p>' if "`" in e.text
-                       else f'<p style="color:{GREY}"><i>{html.escape(e.text)}</i></p>')
+            grey = theme.current().muted
+            out.append(f'<p style="color:{grey}"><i>{md_html(e.text)}</i></p>' if "`" in e.text
+                       else f'<p style="color:{grey}"><i>{html.escape(e.text)}</i></p>')
         elif e.kind == "assistant":
             head = marker(e) + f"<b>{html.escape(e.model or 'model')}</b>"
             if e.route:
@@ -166,10 +169,10 @@ def render(entries: list[Entry], now: float | None = None) -> str:
             if thought:
                 if e.status == WORKING and not e.text:
                     shown = ("…" + thought[-700:]) if len(thought) > 700 else thought
-                    out.append(f'<p style="color:{GREY}; margin-left:18px"><i>{html.escape(shown)}</i></p>')
+                    out.append(f'<p style="color:{theme.current().muted}; margin-left:18px"><i>{html.escape(shown)}</i></p>')
                 else:  # finished thinking: one line, so the answer stands out
                     words = thought.split()
-                    out.append(f'<p style="color:{GREY}; margin-left:18px"><i>Thought ({len(words)} words): '
+                    out.append(f'<p style="color:{theme.current().muted}; margin-left:18px"><i>Thought ({len(words)} words): '
                                f'{html.escape(" ".join(words[:24]))}…</i></p>')
             if e.text:
                 out.append(md_html(e.text))

@@ -109,6 +109,10 @@ models about the files in one folder:
   only CSS, images and fonts next to the file load, and clicked links open in your browser. Images
   (PNG, JPEG, GIF, WebP, SVG, BMP, ICO, TIFF) show fitted or at 100%. A file the model changes reloads
   in its tab.
+- **Look:** a light and a dark theme (Fusion with JetBrains-style colours) that follow Windows' light/dark
+  setting, or one chosen in Options › Client. Code is coloured with GitHub's light or dark palette by
+  default, or another theme (One Dark, Dracula, Nord, Solarized, …); editors have line numbers and a
+  highlighted current line.
 - **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders, open **Options**
   (harness settings, models, and on the *Client* tab: the longest answer in tokens, the compaction
   threshold, and reopening the last chat).
