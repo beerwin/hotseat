@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -67,6 +69,26 @@ TOOLS = [
         }, "required": ["path", "old_text", "new_text"]},
     }},
 ]
+
+RUN_COMMAND_TOOL = {"type": "function", "function": {
+    "name": "run_command",
+    "description": "Run a shell command in the workspace folder and get its output (stdout and stderr) and exit "
+                   "code: builds, tests, git, linters, scripts. The user may have to approve each command. "
+                   "Commands that wait for input fail; pass everything on the command line.",
+    "parameters": {"type": "object", "properties": {
+        "command": {"type": "string", "description": "The command line, for the shell named in the system prompt."},
+        "cwd": {"type": "string", "description": "Folder to run in: relative to the workspace, or a skill's folder. "
+                                                 "Default: the workspace."},
+        "timeout_s": {"type": "integer", "description": "Stop the command after this many seconds (capped by the user's setting)."},
+    }, "required": ["command"]},
+}}
+
+# Tool groups the user can turn off in Options › Tools.
+TOOL_GROUPS = {
+    "list_files": ["list_files"], "read_file": ["read_file"], "search_files": ["search_files"],
+    "write_file": ["write_file"], "edit_file": ["edit_file"], "run_command": ["run_command"],
+    "skills": ["use_skill", "read_skill_file"],
+}
 
 SKILL_TOOLS = [
     {"type": "function", "function": {
@@ -192,6 +214,13 @@ class ToolStarted:
 
 
 @dataclass
+class ToolOutput:
+    """Output of a running command, as it arrives."""
+    call_id: str
+    text: str
+
+
+@dataclass
 class ToolFinished:
     call_id: str
     name: str
@@ -247,7 +276,7 @@ class Finished:
 
 
 Event = (RequestStarted | Routed | TextDelta | ReasoningDelta | ContentReplaced | ToolCallDelta | ToolStarted
-         | ToolFinished | Stats | Compacting | CompactProgress | Compacted | Finished)
+         | ToolOutput | ToolFinished | Stats | Compacting | CompactProgress | Compacted | Finished)
 
 SUMMARY_PROMPT = (
     "You compact a conversation between a user and an assistant that works on the files in a folder. "
@@ -311,6 +340,8 @@ class Agent:
         model_ctx: dict[str, int] | None = None,
         mcp=None,
         skills=None,
+        commands=None,
+        disabled_tools: set[str] | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.workspace = workspace
@@ -321,6 +352,10 @@ class Agent:
         self.max_tokens = max_tokens
         self.mcp = mcp                               # McpManager (or None): extra tools from MCP servers
         self.skills = skills                         # SkillSet (or None): Agent Skills the model may load
+        from .commands import CommandSettings
+        self.commands = commands or CommandSettings()  # run_command: shell, timeout, approval
+        self.disabled_tools: set[str] = set(disabled_tools or ())  # TOOL_GROUPS keys turned off
+        self._call: tuple[str, Callable] | None = None  # (call id, on_event) of the tool running now
         self.compact_threshold = compact_threshold   # fraction of the model's context; 0 = never automatically
         self.model_ctx = model_ctx or {}             # model id -> context size (from /v1/models)
         self.last_model: str | None = None           # the model the harness last routed to
@@ -347,12 +382,24 @@ class Agent:
 
     # ---- context size --------------------------------------------------------
 
+    def _off(self, tool: str) -> bool:
+        return any(tool in TOOL_GROUPS[g] for g in self.disabled_tools if g in TOOL_GROUPS)
+
     def all_tools(self) -> list[dict]:
-        skill_tools = SKILL_TOOLS if self.skills is not None and self.skills.enabled else []
-        return TOOLS + skill_tools + (self.mcp.openai_tools() if self.mcp else [])
+        tools = [t for t in TOOLS + [RUN_COMMAND_TOOL] if not self._off(t["function"]["name"])]
+        if self.skills is not None and self.skills.enabled and not self._off("use_skill"):
+            tools += SKILL_TOOLS
+        return tools + (self.mcp.openai_tools() if self.mcp else [])
 
     def system(self) -> str:
-        return system_prompt(self.workspace) + (self.skills.prompt_section() if self.skills is not None else "")
+        text = system_prompt(self.workspace)
+        if not self._off("run_command"):
+            from .commands import SHELLS
+            text += (f" run_command runs in {SHELLS.get(self.commands.shell, self.commands.shell)} "
+                     f"({sys.platform}); write commands for that shell.")
+        if self.skills is not None and not self._off("use_skill"):
+            text += self.skills.prompt_section()
+        return text
 
     def _tool_params(self) -> dict:
         return {t["function"]["name"]: t["function"]["parameters"].get("properties", {}) for t in self.all_tools()}
@@ -648,6 +695,7 @@ class Agent:
             on_event(ToolFinished(call["id"], name, False, "invalid arguments"))
             return f"Error: the arguments were not valid JSON ({e}). Call the tool again."
         on_event(ToolStarted(call["id"], name, args))
+        self._call = (call["id"], on_event)
         try:
             ok, summary, result = self._dispatch(name, args)
         except WorkspaceError as e:
@@ -665,12 +713,49 @@ class Agent:
             raise WorkspaceError(f"there is no skill called {args.get('name')!r}" + (f" (skills: {known})" if known else ""))
         try:
             if name == "use_skill":
-                text = instructions(skill)
+                text = instructions(skill) + f"\n\nThis skill's folder: {skill.path}"
+                if not self._off("run_command"):
+                    text += " (run its scripts with run_command; cwd may be this folder)"
                 return True, f"loaded ({len(text.splitlines())} lines)", text
             text = read_file(skill, str(args["path"]))
             return True, f"{len(text.splitlines())} lines", text
         except SkillError as e:
             raise WorkspaceError(str(e)) from e
+
+    def _command_cwd(self, cwd: str) -> Path:
+        """The workspace, a folder inside it, or a skill's folder."""
+        if not cwd:
+            return self.workspace.root
+        p = Path(cwd)
+        if p.is_absolute() and self.skills is not None:
+            for skill in self.skills.enabled:
+                root = skill.path.resolve()
+                if p.resolve() == root or root in p.resolve().parents:
+                    return p.resolve()
+        folder = self.workspace.resolve(cwd)
+        if not folder.is_dir():
+            raise WorkspaceError(f"{cwd} is not a folder")
+        return folder
+
+    def _run_command(self, args: dict) -> tuple[bool, str, str]:
+        from .commands import CommandRequest, run
+        command = str(args.get("command", "")).strip()
+        if not command:
+            raise WorkspaceError("no command given")
+        cwd = self._command_cwd(str(args.get("cwd") or ""))
+        if not self.commands.allowed_without_asking(command):
+            self._check_cancel()
+            approved, reason = self.approve(CommandRequest(command, str(cwd), self.commands.shell))
+            self._check_cancel()
+            if not approved:
+                note = f" Their reason: {reason}" if reason else ""
+                return False, "denied", f"The user didn't let this command run.{note}"
+        call_id, on_event = self._call or ("", lambda e: None)
+        result = run(command, str(cwd), self.commands, args.get("timeout_s"),
+                     on_output=lambda text: on_event(ToolOutput(call_id, text)), cancel=self._cancel)
+        self._check_cancel()
+        ok = result.exit_code == 0
+        return ok, result.summary(), result.for_model()
 
     def _call_mcp(self, name: str, args: dict) -> tuple[bool, str, str]:
         from .mcp_client import McpCall
@@ -688,8 +773,12 @@ class Agent:
     def _dispatch(self, name: str, args: dict) -> tuple[bool, str, str]:
         if self.mcp is not None and self.mcp.find(name) is not None:
             return self._call_mcp(name, args)
+        if self._off(name):
+            raise WorkspaceError(f"the {name} tool is turned off in this client's settings")
         if name in ("use_skill", "read_skill_file"):
             return self._skill_tool(name, args)
+        if name == "run_command":
+            return self._run_command(args)
         ws = self.workspace
         if name == "list_files":
             out = ws.list_files(args.get("path", "."), bool(args.get("recursive")))

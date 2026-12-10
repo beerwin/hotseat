@@ -121,6 +121,13 @@ models about the files in one folder:
   its files with `read_skill_file`; starting a message with `/skill-name` hands it the skill directly.
   Options › Skills lists them (on/off, preview), creates one from a template, imports a skill folder, and
   removes your own. Skills can't run their scripts: the client has no tool that runs commands.
+- **Commands** (`run_command`): the model can run shell commands (builds, tests, git, a skill's scripts)
+  in the open folder, in PowerShell or Command Prompt. Each command is shown with **Run / Deny**, with
+  "Don't ask again for commands starting with …"; output streams into the tool line's details; a timeout
+  or Stop kills the command and everything it started. Options › **Tools**: which built-in tools the model
+  gets, the shell, when to ask (every time, unless an allowed prefix matches, never), the allowed prefixes
+  (whole words, never chained commands), the timeout and how much output is kept. The toolbar's "apply
+  without asking" doesn't cover commands.
 - **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.

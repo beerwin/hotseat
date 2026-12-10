@@ -1,0 +1,172 @@
+"""The run_command tool: running, approval, limits, and its settings."""
+
+import os
+import sys
+import threading
+import time
+
+import httpx
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6.QtCore")
+
+from harness.client.agent import Agent, ToolOutput  # noqa: E402
+from harness.client.commands import CommandRequest, CommandSettings, run  # noqa: E402
+from harness.client.workspace import Workspace  # noqa: E402
+
+from test_client_core import Script, sse, text_chunk, tool_chunks  # noqa: E402
+from test_gui import qapp  # noqa: E402,F401  (the shared QApplication fixture)
+
+WIN = sys.platform == "win32"
+SHELLS = ["powershell", "cmd"] if WIN else ["bash"]
+SLEEP = {"powershell": "Start-Sleep 30", "cmd": "ping -n 30 127.0.0.1 >nul", "bash": "sleep 30"}
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_output_and_exit_codes(tmp_path, shell):
+    s = CommandSettings(shell=shell)
+    seen = []
+    r = run("echo hello", str(tmp_path), s, on_output=seen.append)
+    assert r.exit_code == 0 and r.output.strip().strip('"') == "hello" and "".join(seen).strip().strip('"') == "hello"
+    r = run("exit 3", str(tmp_path), s)
+    assert r.exit_code == 3 and r.summary().startswith("exit 3")
+    r = run("echo árvíztűrő", str(tmp_path), s)                  # non-ASCII survives
+    assert "árvíztűrő" in r.output
+
+
+def test_timeout_and_cancel_kill_the_command(tmp_path):
+    shell = SHELLS[0]
+    s = CommandSettings(shell=shell, timeout_s=2)
+    t = time.monotonic()
+    r = run(SLEEP[shell], str(tmp_path), s)
+    assert r.timed_out and r.exit_code is None and time.monotonic() - t < 15
+    assert "timed out after" in r.for_model()
+    cancel = threading.Event()
+    threading.Timer(1.0, cancel.set).start()
+    r = run(SLEEP[shell], str(tmp_path), CommandSettings(shell=shell), cancel=cancel)
+    assert r.cancelled and r.summary() == "stopped"
+
+
+def test_long_output_is_cut(tmp_path):
+    s = CommandSettings(shell=SHELLS[0], max_output_kb=4)
+    cmd = "1..3000 | ForEach-Object { \"line $_\" }" if SHELLS[0] == "powershell" else "seq 1 3000 | sed 's/^/line /'"
+    r = run(cmd, str(tmp_path), s)
+    assert "characters left out" in r.output and r.output.startswith("line 1") and r.output.rstrip().endswith("line 3000")
+    assert len(r.output) < 5000
+
+
+def test_allowlist_rules():
+    s = CommandSettings(approval="allowlist", allowlist=["git status", "uv run pytest"])
+    assert s.allowed_without_asking("git status") and s.allowed_without_asking("git  status --short")
+    assert s.allowed_without_asking("uv run pytest -q tests")
+    assert not s.allowed_without_asking("git statusx")                       # whole words only
+    assert not s.allowed_without_asking("git status; rm -rf x")              # no chains
+    assert not s.allowed_without_asking("git status | Out-File x")
+    assert not s.allowed_without_asking("git push")
+    assert CommandSettings(approval="never").allowed_without_asking("anything")
+    assert not CommandSettings(approval="always", allowlist=["git status"]).allowed_without_asking("git status")
+    assert CommandRequest("git status --short", ".", "cmd").suggested_prefix() == "git status"
+    assert CommandRequest("python -m pytest", ".", "cmd").suggested_prefix() == "python"
+    assert CommandRequest("npm run build", ".", "cmd").suggested_prefix() == "npm run"
+
+
+def make_agent(tmp_path, script, approve=lambda req: (True, ""), **kw):
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    (ws / "sub").mkdir(exist_ok=True)
+    return Agent("http://h", Workspace(ws), approve, http=httpx.Client(transport=httpx.MockTransport(script)), **kw)
+
+
+def test_agent_runs_commands_with_approval(tmp_path):
+    shell = SHELLS[0]
+    asked = []
+    script = Script(sse(*tool_chunks("c1", "run_command", {"command": "echo built", "cwd": "sub"})),
+                    sse(*tool_chunks("c2", "run_command", {"command": "echo nope"})),
+                    sse(*tool_chunks("c3", "run_command", {"command": "echo x", "cwd": "../.."})),
+                    sse(text_chunk("Done.")))
+    answers = iter([(True, ""), (False, "not now")])
+    agent = make_agent(tmp_path, script, approve=lambda req: (asked.append(req) or next(answers)),
+                       commands=CommandSettings(shell=shell))
+    events = []
+    agent.send("build it", events.append)
+    assert [r.command for r in asked] == ["echo built", "echo nope"] and asked[0].cwd.endswith("sub")
+    assert script.requests[1]["messages"][-1]["content"].startswith("Exit code 0")
+    assert "built" in script.requests[1]["messages"][-1]["content"]
+    assert script.requests[2]["messages"][-1]["content"] == "The user didn't let this command run. Their reason: not now"
+    assert "outside the workspace" in script.requests[3]["messages"][-1]["content"]
+    assert any(isinstance(e, ToolOutput) and "built" in e.text for e in events)   # streamed
+    assert "run_command runs in" in script.requests[0]["messages"][0]["content"]
+
+
+def test_allowlist_never_and_turning_tools_off(tmp_path):
+    shell = SHELLS[0]
+    script = Script(sse(*tool_chunks("c1", "run_command", {"command": "echo ok"})), sse(text_chunk("Fine.")))
+    agent = make_agent(tmp_path, script, approve=lambda req: pytest.fail("should not ask"),
+                       commands=CommandSettings(shell=shell, approval="allowlist", allowlist=["echo"]))
+    agent.send("go", lambda e: None)
+    assert "ok" in script.requests[1]["messages"][-1]["content"]
+
+    off = make_agent(tmp_path, Script(), disabled_tools={"run_command", "write_file"})
+    names = {t["function"]["name"] for t in off.all_tools()}
+    assert "run_command" not in names and "write_file" not in names and "read_file" in names
+    assert "run_command runs in" not in off.system()
+    script = Script(sse(*tool_chunks("c1", "run_command", {"command": "echo x"})), sse(text_chunk("OK.")))
+    off = make_agent(tmp_path, script, disabled_tools={"run_command"})
+    off.send("go", lambda e: None)
+    assert "turned off" in script.requests[1]["messages"][-1]["content"]
+
+
+def test_review_panel_and_dont_ask_again(tmp_path, qapp):
+    from test_gui import FakeHarness, ask, settle, wait_for, window
+
+    fake = FakeHarness(sse(*tool_chunks("c1", "run_command", {"command": "echo from-the-model"})), sse(text_chunk("Ran it.")))
+    win, _ = window(tmp_path, fake, qapp)
+    win.settings.setValue("commands/shell", SHELLS[0])
+    win._configure_agent()
+    win.act_auto_apply.setChecked(True)                         # doesn't cover commands
+    ask(win, "run it")
+    wait_for(qapp, lambda: win.review.isVisible())
+    assert win.review_title.text() == "The model wants to run a command" and win.apply_btn.text() == "Run"
+    assert "echo from-the-model" in win.diff_view.toPlainText()
+    assert win.allow_prefix_box.isVisible() and "“echo from-the-model”" in win.allow_prefix_box.text()
+    win.allow_prefix_box.setChecked(True)
+    win.apply_btn.click()
+    wait_for(qapp, lambda: not win.busy)
+    wait_for(qapp, lambda: "Ran it." in win.transcript.toPlainText())
+    assert "$ echo from-the-model — exit 0" in win.transcript.toPlainText()
+    assert win.settings.value("commands/approval") == "allowlist"
+    allow = win.settings.value("commands/allowlist")
+    assert (allow if isinstance(allow, list) else [allow]) == ["echo from-the-model"]
+    assert win.agent.commands.allowed_without_asking("echo from-the-model --again")
+    assert not win.agent.commands.allowed_without_asking("echo something-else")
+    tool = next(e for e in win.entries if e.kind == "tool")
+    assert "from-the-model" in tool.tool["result"]
+    settle(qapp, 0.1)
+    win.close()
+
+
+def test_options_tools_tab(tmp_path, qapp):
+    import shutil
+
+    from PySide6.QtCore import QSettings
+
+    from harness.client.gui import command_settings, disabled_tools
+    from harness.client.options import OptionsDialog
+    from harness.client.settings import Settings
+    from harness.config import PROJECT_ROOT
+
+    for name in ("harness.yaml", "models.yaml"):
+        shutil.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
+    client = QSettings(str(tmp_path / "c.ini"), QSettings.IniFormat)
+    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), client=client)
+    dlg.show_tab("Tools")
+    assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "Tools" and all(b.isChecked() for b in dlg.t_boxes.values())
+    dlg.t_boxes["run_command"].setChecked(False)
+    dlg.t_approval.setCurrentIndex(dlg.t_approval.findData("allowlist"))
+    dlg.t_allow.setPlainText("git status\n\nuv run pytest\n")
+    dlg.t_timeout.setValue(60)
+    dlg._save()
+    assert disabled_tools(client) == {"run_command"}
+    cmd = command_settings(client)
+    assert cmd.approval == "allowlist" and cmd.allowlist == ["git status", "uv run pytest"] and cmd.timeout_s == 60

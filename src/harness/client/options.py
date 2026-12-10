@@ -165,6 +165,7 @@ class OptionsDialog(QDialog):
         tabs.addTab(self._models_tab(), "Models")
         if client is not None:
             tabs.addTab(self._client_tab(), "Client")
+            tabs.addTab(self._tools_tab(), "Tools")
         if self.mcp_path is not None:
             tabs.addTab(self._mcp_tab(), "MCP")
         if self.skills_dir is not None:
@@ -328,6 +329,62 @@ class OptionsDialog(QDialog):
         form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
         lay.addStretch(1)
         return page
+
+    def _tools_tab(self) -> QWidget:
+        from .commands import APPROVAL_MODES, SHELLS
+        from .gui import command_settings, disabled_tools
+
+        off = disabled_tools(self.client)
+        cmd = command_settings(self.client)
+        page = QWidget()
+        lay = QVBoxLayout(page)
+
+        box = _section("Built-in tools", lay)
+        form = QFormLayout(box)
+        self.t_boxes: dict[str, QCheckBox] = {}
+        for key, label, help_text in (
+            ("list_files", "List files", "See which files and folders the open folder has."),
+            ("read_file", "Read files", "Read text files in the open folder."),
+            ("search_files", "Search files", "Search the folder's files for text."),
+            ("write_file", "Create and replace files", "You review each change unless 'apply without asking' is on."),
+            ("edit_file", "Edit files", "Change parts of files; reviewed like the above."),
+            ("run_command", "Run commands", "Run shell commands (builds, tests, git, skill scripts) in the open folder."),
+            ("skills", "Use skills", "Load the instructions and files of the skills in Options › Skills."),
+        ):
+            cb = QCheckBox(label)
+            cb.setChecked(key not in off)
+            self.t_boxes[key] = cb
+            form.addRow("", _with_hint(cb, help_text))
+
+        box = _section("Commands", lay)
+        form = QFormLayout(box)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        self.t_shell = QComboBox()
+        for key, label in SHELLS.items():
+            self.t_shell.addItem(label, key)
+        self.t_shell.setCurrentIndex(max(0, self.t_shell.findData(cmd.shell)))
+        self.t_approval = QComboBox()
+        for key, label in APPROVAL_MODES.items():
+            self.t_approval.addItem(label, key)
+        self.t_approval.setCurrentIndex(max(0, self.t_approval.findData(cmd.approval)))
+        self.t_allow = QPlainTextEdit("\n".join(cmd.allowlist), placeholderText="one per line, e.g.\ngit status\nuv run pytest")
+        self.t_allow.setMaximumHeight(90)
+        self.t_timeout = QSpinBox(minimum=5, maximum=86400, singleStep=30, suffix=" s")
+        self.t_timeout.setValue(cmd.timeout_s)
+        self.t_output = QSpinBox(minimum=4, maximum=4096, singleStep=16, suffix=" KB")
+        self.t_output.setValue(cmd.max_output_kb)
+        form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your Windows account's permissions, in the open folder."))
+        form.addRow("Ask first", _with_hint(self.t_approval, "Commands can change or delete anything your account can. "
+                                            "The toolbar's 'apply without asking' doesn't cover commands; only this does."))
+        form.addRow("Allowed prefixes", _with_hint(self.t_allow, "With 'ask unless…': commands that start with one of these "
+                                                   "(as whole words, and not chained with ; | && or redirects) run without asking. "
+                                                   "The review panel's 'don't ask again' adds to this list."))
+        form.addRow("Timeout", _with_hint(self.t_timeout, "A command running longer is stopped, with everything it started."))
+        form.addRow("Output kept", _with_hint(self.t_output, "Longer output is cut in the middle before the model sees it."))
+        lay.addStretch(1)
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setWidget(page)
+        return scroll
 
     def show_tab(self, title: str) -> None:
         for i in range(self.tabs.count()):
@@ -1089,6 +1146,13 @@ class OptionsDialog(QDialog):
                 self.client.setValue("skills/disabled", disabled)
                 self.skills_changed = True
         if self.client is not None:
+            self.client.setValue("tools/disabled", sorted(k for k, box in self.t_boxes.items() if not box.isChecked()))
+            self.client.setValue("commands/shell", self.t_shell.currentData())
+            self.client.setValue("commands/approval", self.t_approval.currentData())
+            self.client.setValue("commands/allowlist",
+                                 [ln.strip() for ln in self.t_allow.toPlainText().splitlines() if ln.strip()])
+            self.client.setValue("commands/timeout", self.t_timeout.value())
+            self.client.setValue("commands/max_output_kb", self.t_output.value())
             self.client.setValue("client/max_tokens", self.c_max_tokens.value())
             self.client.setValue("client/compact_percent", self.c_compact.value())
             self.client.setValue("client/reopen_last_chat", self.c_reopen.isChecked())

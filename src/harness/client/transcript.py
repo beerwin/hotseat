@@ -131,6 +131,9 @@ def _grey(text: str) -> str:
 
 
 def _tool_label(name: str, args: dict) -> str:
+    if name == "run_command":
+        cmd = " ".join(str(args.get("command", "")).split())
+        return "$ " + (cmd if len(cmd) <= 90 else cmd[:89] + "…")
     if name == "use_skill":
         return f"skill › {args.get('name', '')}"
     if name == "read_skill_file":

@@ -41,11 +41,12 @@ except ImportError:  # moved to QtGui in some builds
 
 from .agent import (
     WRITE_TOOLS, Agent, CompactProgress, Compacted, Compacting, ContentReplaced, Event, Finished,
-    ReasoningDelta, RequestStarted, Routed, Stats, TextDelta, ToolCallDelta, ToolFinished, ToolStarted,
+    ReasoningDelta, RequestStarted, Routed, Stats, TextDelta, ToolCallDelta, ToolFinished, ToolOutput, ToolStarted,
 )
 from .attachments import AttachError, Attachment, build_content, human_size
 from .attachments import from_file as attach_file
 from .attachments import from_image as attach_image
+from .commands import CommandRequest, CommandSettings
 from .history import ChatStore, new_chat_id, title_for
 from .mcp_client import McpCall, McpManager, load_servers
 from .skills import SkillSet, discover
@@ -59,6 +60,24 @@ from .workspace import Change, Workspace, WorkspaceError
 # Client settings (QSettings keys) and their defaults.
 CLIENT_DEFAULTS = {"client/max_tokens": 4096, "client/compact_percent": 75, "client/reopen_last_chat": True,
                    "client/appearance": "system", "client/code_theme": "auto"}
+
+
+def _as_list(v) -> list:
+    return [v] if isinstance(v, str) else list(v or [])
+
+
+def command_settings(settings: QSettings) -> CommandSettings:
+    d = CommandSettings()
+    return CommandSettings(
+        shell=str(settings.value("commands/shell", d.shell)),
+        timeout_s=int(settings.value("commands/timeout", d.timeout_s)),
+        max_output_kb=int(settings.value("commands/max_output_kb", d.max_output_kb)),
+        approval=str(settings.value("commands/approval", d.approval)),
+        allowlist=[x for x in _as_list(settings.value("commands/allowlist", [])) if x])
+
+
+def disabled_tools(settings: QSettings) -> set[str]:
+    return set(_as_list(settings.value("tools/disabled", [])))
 
 
 def default_url() -> str:
@@ -381,6 +400,8 @@ class MainWindow(QMainWindow):
         self.diff_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self._diff_hl = DiffHighlighter(self.diff_view.document())
         self.reason_edit = QLineEdit(placeholderText="Reason, if you reject (sent to the model)")
+        self.allow_prefix_box = QCheckBox()
+        self.allow_prefix_box.hide()
         self.apply_btn = QPushButton("Apply", clicked=lambda: self._resolve(True))
         self.reject_btn = QPushButton("Reject", clicked=lambda: self._resolve(False))
         self.apply_btn.setDefault(True)
@@ -391,6 +412,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.apply_btn)
         rv.addWidget(self.review_title)
         rv.addWidget(self.diff_view, 1)
+        rv.addWidget(self.allow_prefix_box)
         rv.addLayout(row)
         self.review.hide()
 
@@ -1126,6 +1148,8 @@ class MainWindow(QMainWindow):
     def _configure_agent(self) -> None:
         if not self.agent:
             return
+        self.agent.commands = command_settings(self.settings)
+        self.agent.disabled_tools = disabled_tools(self.settings)
         self.agent.max_tokens = client_setting(self.settings, "client/max_tokens")
         self.agent.compact_threshold = client_setting(self.settings, "client/compact_percent") / 100
         self.agent.model_ctx = self.model_ctx
@@ -1274,8 +1298,8 @@ class MainWindow(QMainWindow):
             if self.pending:
                 self._resolve(False, reason="")
 
-    def _approve(self, change: Change) -> tuple[bool, str]:  # worker thread
-        if self._auto_approve:
+    def _approve(self, change) -> tuple[bool, str]:  # worker thread
+        if self._auto_approve and not isinstance(change, CommandRequest):  # commands follow Options › Tools
             return True, ""
         pending = PendingApproval(change)
         self.bridge.approval.emit(pending)
@@ -1323,6 +1347,13 @@ class MainWindow(QMainWindow):
         elif isinstance(ev, ToolStarted):
             self._end_step()
             self.entries.append(Entry.working("tool", tool={"id": ev.call_id, "name": ev.name, "args": ev.args}))
+        elif isinstance(ev, ToolOutput):
+            entry = next((e for e in reversed(self.entries)
+                          if e.kind == "tool" and e.tool.get("id") == ev.call_id), None)
+            if entry is not None:
+                out = entry.tool.get("result", "") + ev.text
+                entry.tool["result"] = out[-65536:]
+                entry.note = "running"
         elif isinstance(ev, ToolFinished):
             entry = next((e for e in reversed(self.entries)
                           if e.kind == "tool" and e.tool.get("id") == ev.call_id), None)
@@ -1451,7 +1482,22 @@ class MainWindow(QMainWindow):
     def _on_approval(self, pending: PendingApproval) -> None:
         self.pending = pending
         ch = pending.change
-        if isinstance(ch, McpCall):
+        self.allow_prefix_box.hide()
+        self.allow_prefix_box.setChecked(False)
+        if isinstance(ch, CommandRequest):
+            from .commands import SHELLS
+            self.review_title.setText("The model wants to run a command")
+            self.diff_view.setPlainText(f"{SHELLS.get(ch.shell, ch.shell)} · {ch.cwd}\n\n{ch.command}")
+            self.diff_view.setExtraSelections([])
+            self.apply_btn.setText("Run")
+            self.reject_btn.setText("Deny")
+            self.reason_edit.setPlaceholderText("Reason, if you deny (sent to the model)")
+            prefix = ch.suggested_prefix()
+            if prefix:
+                self.allow_prefix_box.setText(f"Don't ask again for commands starting with “{prefix}”")
+                self.allow_prefix_box.setProperty("prefix", prefix)
+                self.allow_prefix_box.show()
+        elif isinstance(ch, McpCall):
             self.review_title.setText(f"The model wants to call {ch.server} › {ch.tool} (MCP)")
             self.diff_view.setPlainText(json.dumps(ch.args, indent=2, ensure_ascii=False) if ch.args else "(no arguments)")
             self.diff_view.setExtraSelections([])
@@ -1472,7 +1518,9 @@ class MainWindow(QMainWindow):
         if tool:
             tool.note = "waiting for your review"
             self._dirty = True
-        self.status.showMessage("Review the change: Apply or Reject")
+        self.status.showMessage("Review the command: Run or Deny" if isinstance(ch, CommandRequest) else
+                                "Review the tool call: Allow or Deny" if isinstance(ch, McpCall) else
+                                "Review the change: Apply or Reject")
 
     def _shade_diff(self) -> None:
         """Added and removed lines as full-width tinted rows."""
@@ -1501,8 +1549,19 @@ class MainWindow(QMainWindow):
             return
         pending.approved = approved
         pending.reason = self.reason_edit.text().strip() if reason is None else reason
+        if approved and isinstance(pending.change, CommandRequest) and self.allow_prefix_box.isChecked():
+            self._allow_command_prefix(self.allow_prefix_box.property("prefix"))
         pending.done.set()
         self._hide_review()
+
+    def _allow_command_prefix(self, prefix: str) -> None:
+        allow = _as_list(self.settings.value("commands/allowlist", []))
+        if prefix and prefix not in allow:
+            self.settings.setValue("commands/allowlist", allow + [prefix])
+        if str(self.settings.value("commands/approval", "always")) == "always":
+            self.settings.setValue("commands/approval", "allowlist")
+        self._configure_agent()
+        self.status.showMessage(f"Commands starting with “{prefix}” now run without asking (Options › Tools)", 8000)
 
     def _hide_review(self) -> None:
         if self.pending:  # turn ended while waiting
