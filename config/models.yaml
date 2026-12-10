@@ -35,7 +35,9 @@ models:
     vram_mb: 7200
     # Measured on the M4000: same generation speed as the MoE models, but 2-3x slower prompts.
     capabilities: {chat: 7, reasoning: 6, code: 5, vision: 6, tools: 6}
-    args: [-ngl, 99, -ub, 128]
+    # --no-mmproj-offload: images are encoded on the CPU. On the GPU one encoder step can run past
+    # Windows' 2 s watchdog (TDR) on this card, which resets the GPU and crashes llama-server.
+    args: [-ngl, 99, -ub, 128, --no-mmproj-offload]
 
   - id: qwen3-coder-30b-a3b
     description: MoE coding model. Attention and KV cache on the GPU, experts in system RAM.
@@ -58,4 +60,5 @@ models:
     ctx: 65536
     vram_mb: 5500
     capabilities: {reasoning: 9, chat: 8, code: 7, vision: 8, tools: 8}
-    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 1024, -t, 24, -tb, 46]
+    # --no-mmproj-offload: images are encoded on the CPU (a GPU encoder step can trip the 2 s watchdog).
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 1024, -t, 24, -tb, 46, --no-mmproj-offload]

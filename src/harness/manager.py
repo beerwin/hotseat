@@ -199,7 +199,12 @@ class ModelManager:
         """If the process serving model_id has died, say so with the end of its log."""
         for srv in (self._main, self._router):
             if srv is not None and srv.spec.id == model_id and srv.proc is not None and not srv.alive:
-                return f"llama-server for {model_id} exited with code {srv.proc.returncode}:\n{srv.log_tail(12)}"
+                code = srv.proc.returncode
+                hint = ""
+                if code in (3221226505, -1073740791):  # 0xC0000409, what a GPU reset does to it on Windows
+                    hint = (" This is how llama-server dies when Windows resets the GPU (a step took longer than"
+                            " the 2-second display watchdog); see README, 'GPU watchdog'.")
+                return f"llama-server for {model_id} exited with code {code}.{hint}\n{srv.log_tail(12)}"
         return None
 
     # ---- idle unload -----------------------------------------------------

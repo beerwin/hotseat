@@ -30,6 +30,7 @@ p.add_argument("--alias", default="fake")
 p.add_argument("--fake-fail", action="store_true")
 p.add_argument("--fake-startup-delay", type=float, default=0)
 p.add_argument("--fake-crash-on-request", action="store_true")
+p.add_argument("--fake-crash-mid-stream", action="store_true")
 p.add_argument("--slot-save-path")
 p.add_argument("--fake-no-slot-save", action="store_true")
 p.add_argument("--mmproj")
@@ -113,6 +114,10 @@ async def chat(request: Request):
                 chunk = {"object": "chat.completion.chunk", "model": args.alias,
                          "choices": [{"index": 0, "delta": {"content": piece}}]}
                 yield f"data: {json.dumps(chunk)}\n\n"
+                if args.fake_crash_mid_stream:
+                    await asyncio.sleep(0.2)
+                    print("encoding image slice...", flush=True)
+                    os._exit(1)
             yield "data: [DONE]\n\n"
         return StreamingResponse(gen(), media_type="text/event-stream")
     return {

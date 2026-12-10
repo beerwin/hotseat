@@ -185,3 +185,20 @@ def test_shutdown_endpoint(tmp_path, registry):
         c.app.state.uvicorn_server = FakeServer()
         assert c.post("/harness/shutdown").json() == {"status": "shutting down"}
         assert c.app.state.uvicorn_server.should_exit
+
+
+def test_crash_mid_stream_is_reported(tmp_path):
+    from harness.registry import ModelSpec
+
+    from conftest import make_registry
+
+    reg = make_registry(tmp_path, [ModelSpec(id="crashy", path=tmp_path / "dummy.gguf",
+                                             capabilities={"chat": 1}, args=["--fake-crash-mid-stream"])])
+    with client(tmp_path, reg) as c:
+        with c.stream("POST", "/v1/chat/completions", json={
+                "model": "crashy", "stream": True, "messages": [{"role": "user", "content": "describe"}]}) as r:
+            text = "".join(r.iter_text())
+        assert '"content": "cra' in text                      # the part that arrived
+        assert "crashy backend error: llama-server for crashy exited with code 1." in text
+        assert "encoding image slice" in text                  # the end of its log
+        assert c.get("/harness/status").json()["inflight"] == 0

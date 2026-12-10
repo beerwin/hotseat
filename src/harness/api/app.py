@@ -101,6 +101,12 @@ async def keepalive_stream(
                 chunk = nxt.result()
             except StopAsyncIteration:
                 break
+            except httpx.HTTPError as e:  # the backend died mid-answer: say why, from its log
+                await asyncio.sleep(0.5)
+                detail = mgr.crash_report(lease.model_id) or f"{type(e).__name__}: {e}"
+                log.error("%s backend error: %s", lease.model_id, detail)
+                yield _sse_error(fmt, f"{lease.model_id} backend error: {detail}")
+                return
             nxt = None
             if chunk:
                 tail = (tail + chunk)[-2:]
