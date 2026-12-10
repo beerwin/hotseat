@@ -34,6 +34,18 @@ server log prints every decision.
   current one finish, and new requests for the current model queue behind it, so it can't starve.
   Then the old process is stopped and the new one started. The main model is unloaded after `idle_ttl_s`.
 
+**KV cache across unloads.** Before a model is swapped out, unloaded for being idle, or stopped with the
+harness, its KV cache (what it has already read) is saved to `kv_cache_dir`, and restored when the model
+loads again, so a conversation continues without re-reading its whole prompt. A cache saved under
+different settings (model file, context, flags) is discarded. Measured: a 2k-token cache saves and restores
+in 0.4 s (about 50 KB per token for the coder's q8_0 cache). Two limits of llama-server:
+- It can't save a cache while a vision file is loaded, so by default (`load_vision_on_demand`) vision files
+  load only for requests with images; the model then reloads once with vision (about 15 s).
+- For Qwen3.5 models (hybrid attention/recurrent layers) a restored cache is saved and restored, but
+  llama-server can't reuse it for the next turn: their in-memory checkpoints aren't part of the save.
+  Within one load they continue quickly; across a swap they re-read the prompt. The coder (plain
+  attention) reuses its restored cache fully.
+
 llama-server processes are bound to the harness (a Windows job object, or `PR_SET_PDEATHSIG` on Linux),
 so they die with it and don't keep holding VRAM. Their output goes to `logs/<model-id>.log`.
 

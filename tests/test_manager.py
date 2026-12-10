@@ -106,3 +106,113 @@ async def test_waits_for_health(tmp_path):
             assert await model_of(lease) == "slow"
     finally:
         await mgr.shutdown()
+
+
+# ---- KV cache kept across unloads ----------------------------------------------
+
+async def say(lease, text: str) -> None:
+    async with httpx.AsyncClient() as c:
+        await c.post(lease.base_url + "/v1/chat/completions", json={"messages": [{"role": "user", "content": text}]})
+
+
+async def slot0(lease) -> str:
+    async with httpx.AsyncClient() as c:
+        return (await c.get(lease.base_url + "/slots")).json()[0]["fake_text"]
+
+
+async def test_kv_cache_survives_a_swap(tmp_path, registry):
+    import json
+
+    cfg = make_config(tmp_path)
+    mgr = ModelManager(cfg, registry)
+    try:
+        async with mgr.use("general") as lease:
+            await say(lease, "a long conversation")
+        async with mgr.use("coder"):  # swaps general out: its cache is saved
+            pass
+        d = tmp_path / "kv" / "general"
+        manifest = json.loads((d / "manifest.json").read_text())
+        assert manifest["slots"] == {"0": len("a long conversation")}
+        assert (d / "slot0.bin").exists() and not (d / "slot1.bin").exists()  # empty slot not kept
+        async with mgr.use("general") as lease:  # loaded again: restored
+            assert await slot0(lease) == "a long conversation"
+    finally:
+        await mgr.shutdown()
+    # shutdown saved the router-less main slot too
+    assert json.loads((tmp_path / "kv" / "general" / "manifest.json").read_text())["slots"]
+
+
+async def test_kv_cache_from_other_settings_is_discarded(tmp_path):
+    cfg = make_config(tmp_path)
+    reg = make_registry(tmp_path)
+    mgr = ModelManager(cfg, reg)
+    try:
+        async with mgr.use("general") as lease:
+            await say(lease, "old")
+    finally:
+        await mgr.shutdown()
+    reg2 = make_registry(tmp_path)
+    reg2.models["general"] = reg2.models["general"].model_copy(update={"ctx": 4096})
+    mgr = ModelManager(cfg, reg2)
+    try:
+        async with mgr.use("general") as lease:
+            assert await slot0(lease) == ""
+        assert not (tmp_path / "kv" / "general" / "slot0.bin").exists()
+    finally:
+        await mgr.shutdown()
+
+
+async def test_models_that_refuse_slot_saving_still_swap(tmp_path, caplog):
+    reg = make_registry(tmp_path, [ModelSpec(id="vision", path=tmp_path / "dummy.gguf",
+                                             capabilities={"chat": 1}, args=["--fake-no-slot-save"])])
+    mgr = ModelManager(make_config(tmp_path), reg)
+    try:
+        async with mgr.use("vision") as lease:
+            await say(lease, "hi")
+        async with mgr.use("general"):
+            pass
+        assert mgr.main_id == "general"
+        assert "can't save its KV cache: This feature is not supported by multimodal" in caplog.text
+    finally:
+        await mgr.shutdown()
+
+
+async def test_kv_cache_can_be_turned_off(tmp_path, registry):
+    mgr = ModelManager(make_config(tmp_path, save_kv_cache=False), registry)
+    try:
+        async with mgr.use("general") as lease:
+            await say(lease, "x")
+        async with mgr.use("coder"):
+            pass
+        assert not (tmp_path / "kv").exists()
+    finally:
+        await mgr.shutdown()
+
+
+async def test_vision_file_loaded_only_for_images(tmp_path):
+    (tmp_path / "mmproj.gguf").write_bytes(b"GGUF")
+    reg = make_registry(tmp_path, [ModelSpec(id="seer", path=tmp_path / "dummy.gguf",
+                                             mmproj_path=tmp_path / "mmproj.gguf",
+                                             capabilities={"chat": 1, "vision": 5})])
+    mgr = ModelManager(make_config(tmp_path), reg)
+    try:
+        async with mgr.use("seer") as lease:
+            assert mgr.status()["main"]["vision"] is False
+            await say(lease, "text first")
+        async with mgr.use("seer", vision=True) as lease:  # reload with the vision file
+            assert mgr.status()["main"]["vision"] is True and mgr.loads == 2
+        async with mgr.use("seer"):  # text works on the vision variant: no reload
+            assert mgr.loads == 2
+        async with mgr.use("general"):  # swap out: vision variant can't save, the text save stays
+            pass
+        async with mgr.use("seer") as lease:
+            assert await slot0(lease) == "text first"
+    finally:
+        await mgr.shutdown()
+
+    mgr = ModelManager(make_config(tmp_path, load_vision_on_demand=False), reg)
+    try:
+        async with mgr.use("seer"):
+            assert mgr.status()["main"]["vision"] is True
+    finally:
+        await mgr.shutdown()

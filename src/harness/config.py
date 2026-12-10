@@ -36,6 +36,13 @@ class HarnessConfig(BaseModel):
     vram_budget_mb: int = 7500
     auto_download: bool = False
     preload_router: bool = True
+    # Save a model's KV cache to disk when it is unloaded and restore it when it loads again,
+    # so long conversations don't have to re-read their prompt.
+    save_kv_cache: bool = True
+    kv_cache_dir: Path = Path("../cache/kv")
+    # Load a model's vision file (mmproj) only for requests with images. Text-only work then uses
+    # less VRAM, and llama-server can save its KV cache (it refuses to with a vision file loaded).
+    load_vision_on_demand: bool = True
 
     classifier: bool = True
     classifier_timeout_s: float = 30
@@ -63,6 +70,10 @@ class HarnessConfig(BaseModel):
     @property
     def log_path(self) -> Path:
         return self.resolve(self.log_dir)
+
+    @property
+    def kv_cache_path(self) -> Path:
+        return self.resolve(self.kv_cache_dir)
 
     @property
     def registry_path(self) -> Path:

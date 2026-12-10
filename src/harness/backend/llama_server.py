@@ -37,6 +37,7 @@ class LlamaServer:
         host: str,
         port: int,
         log_dir: Path,
+        slot_save_dir: Path | None = None,
     ):
         self.spec = spec
         self.files = files
@@ -44,6 +45,7 @@ class LlamaServer:
         self.host = host
         self.port = port
         self.log_file = log_dir / f"{spec.id}.log"
+        self.slot_save_dir = slot_save_dir
         self.proc: subprocess.Popen | None = None
         self.started_at: float | None = None
         self._log = None
@@ -68,6 +70,9 @@ class LlamaServer:
         ]
         if self.files.mmproj is not None:
             a += ["--mmproj", str(self.files.mmproj)]
+        if self.slot_save_dir is not None:
+            self.slot_save_dir.mkdir(parents=True, exist_ok=True)
+            a += ["--slot-save-path", str(self.slot_save_dir)]
         return a + list(self.spec.args)
 
     async def start(self, timeout: float) -> None:

@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable
 
+from .backend.kvcache import KVCache
 from .backend.llama_server import LlamaServer, free_port
 from .config import HarnessConfig
 from .downloader import ModelFiles, ensure_downloaded
@@ -54,22 +55,40 @@ class ModelManager:
         self._last_used = time.monotonic()
         self._reaper: asyncio.Task | None = None
         self.loads = 0
+        self.kv = KVCache(cfg.kv_cache_path) if cfg.save_kv_cache else None
 
     # ---- lifecycle -------------------------------------------------------
 
     def _default_factory(self, spec: ModelSpec, files: ModelFiles, port: int) -> LlamaServer:
         return LlamaServer(
-            spec, files, self.cfg.llama_server_command(), self.cfg.backend_host, port, self.cfg.log_path
+            spec, files, self.cfg.llama_server_command(), self.cfg.backend_host, port, self.cfg.log_path,
+            slot_save_dir=self.kv.dir_for(spec.id) if self.kv else None,
         )
 
     def _files(self, spec: ModelSpec) -> ModelFiles:
         return ensure_downloaded(spec, self.cfg.models_path, allow_download=self.cfg.auto_download)
 
-    async def _spawn(self, spec: ModelSpec) -> LlamaServer:
+    async def _spawn(self, spec: ModelSpec, vision: bool = True) -> LlamaServer:
         files = await asyncio.to_thread(self._files, spec)
+        if not vision and files.mmproj is not None:
+            files = ModelFiles(files.model, None)  # text only: less VRAM, and the KV cache can be saved
         srv = self._factory(spec, files, free_port(self.cfg.backend_host))
         await srv.start(self.cfg.startup_timeout_s)
+        if self.kv:
+            try:
+                await self.kv.restore(srv)
+            except Exception:
+                log.exception("%s: restoring its KV cache failed", spec.id)
         return srv
+
+    async def _retire(self, srv: LlamaServer) -> None:
+        """Stop a model, saving its KV cache first."""
+        if self.kv and srv.alive:
+            try:
+                await self.kv.save(srv)
+            except Exception:
+                log.exception("%s: saving its KV cache failed", srv.spec.id)
+        await srv.stop()
 
     async def start(self) -> None:
         if self.cfg.preload_router:
@@ -86,7 +105,7 @@ class ModelManager:
                 await self._reaper
         for srv in (self._main, self._router):
             if srv is not None:
-                await srv.stop()
+                await self._retire(srv)
         self._main = self._router = None
 
     # ---- router slot -----------------------------------------------------
@@ -103,37 +122,46 @@ class ModelManager:
     def main_id(self) -> str | None:
         return self._main.spec.id if self._main is not None and self._main.alive else None
 
-    async def acquire(self, model_id: str) -> Lease:
+    def _wants_vision(self, spec: ModelSpec, vision: bool) -> bool:
+        has_vision = bool(spec.mmproj or spec.mmproj_path)
+        return has_vision and (vision or not self.cfg.load_vision_on_demand)
+
+    async def acquire(self, model_id: str, vision: bool = False) -> Lease:
+        """Lease the model. `vision`: the request has images, so the model's vision file must be
+        loaded (with load_vision_on_demand it is otherwise left out)."""
         spec = self.registry.get(model_id)
         if spec.role == "router":
             srv = await self.ensure_router()
             return Lease(spec.id, srv.base_url, main=False)
 
+        vision = self._wants_vision(spec, vision)
+        key = f"{model_id}+vision" if vision else model_id
         async with self._cond:
-            self._waiting[model_id] += 1
+            self._waiting[key] += 1
             try:
                 while True:
                     if self._swapping is None:
-                        matches = self.main_id == model_id
-                        others = any(m != model_id for m in self._waiting)
+                        loaded = self._main if self.main_id == model_id else None
+                        matches = loaded is not None and (not vision or loaded.files.mmproj is not None)
+                        others = any(k != key for k in self._waiting)
                         if matches and not others:
                             self._inflight += 1
                             return Lease(model_id, self._main.base_url, main=True)
                         if self._inflight == 0 and not matches:
-                            self._swapping = model_id
+                            self._swapping = key
                             break
                     await self._cond.wait()
             finally:
-                self._waiting[model_id] -= 1
-                if not self._waiting[model_id]:
-                    del self._waiting[model_id]
+                self._waiting[key] -= 1
+                if not self._waiting[key]:
+                    del self._waiting[key]
 
         # We own the slot: swap outside the lock so other leases can still be released.
         try:
             old, self._main = self._main, None
             if old is not None:
-                await old.stop()
-            srv = await self._spawn(spec)
+                await self._retire(old)
+            srv = await self._spawn(spec, vision)
         except BaseException:
             async with self._cond:
                 self._swapping = None
@@ -160,8 +188,8 @@ class ModelManager:
             self._cond.notify_all()
 
     @contextlib.asynccontextmanager
-    async def use(self, model_id: str):
-        lease = await self.acquire(model_id)
+    async def use(self, model_id: str, vision: bool = False):
+        lease = await self.acquire(model_id, vision)
         try:
             yield lease
         finally:
@@ -186,7 +214,7 @@ class ModelManager:
             self._swapping = "(unload)"
         try:
             log.info("unloading idle %s", srv.spec.id)
-            await srv.stop()
+            await self._retire(srv)
         finally:
             async with self._cond:
                 self._swapping = None
@@ -207,6 +235,7 @@ class ModelManager:
                 return None
             return {
                 "model": srv.spec.id,
+                "vision": srv.files.mmproj is not None,
                 "alive": srv.alive,
                 "url": srv.base_url,
                 "uptime_s": round(time.monotonic() - srv.started_at, 1) if srv.started_at else None,

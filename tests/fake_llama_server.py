@@ -5,6 +5,9 @@ Extra flags: --fake-fail (exit at once), --fake-startup-delay S (report "loading
 Request field "fake_delay" makes a completion take that many seconds (before any response bytes, as
 llama-server does while it processes a prompt); "fake_status" makes it fail with that HTTP status.
 The classifier request (system prompt "You route tasks...") answers with the capability named by "[cap:x]" in the prompt.
+Slots: two; each request's last user text becomes slot 0's "cache". GET /slots and POST
+/slots/{id}?action=save|restore work like llama-server's when --slot-save-path is given
+(--fake-no-slot-save: refuse them, as llama-server does for multimodal models).
 """
 
 import argparse
@@ -27,6 +30,9 @@ p.add_argument("--alias", default="fake")
 p.add_argument("--fake-fail", action="store_true")
 p.add_argument("--fake-startup-delay", type=float, default=0)
 p.add_argument("--fake-crash-on-request", action="store_true")
+p.add_argument("--slot-save-path")
+p.add_argument("--fake-no-slot-save", action="store_true")
+p.add_argument("--mmproj")
 args, _ = p.parse_known_args()
 
 if args.fake_fail:
@@ -35,6 +41,38 @@ if args.fake_fail:
 
 app = FastAPI()
 started = time.monotonic()
+slots = [{"id": i, "text": ""} for i in range(2)]
+
+
+def remember(text: str) -> None:
+    slots[0]["text"] = text
+
+
+@app.get("/slots")
+async def get_slots():
+    return [{"id": s["id"], "n_ctx": 4096, "is_processing": False, "n_tokens": len(s["text"]),
+             "fake_text": s["text"]} for s in slots]
+
+
+@app.post("/slots/{slot_id}")
+async def slot_action(slot_id: int, action: str, request: Request):
+    if not args.slot_save_path or args.fake_no_slot_save or args.mmproj:
+        return JSONResponse({"error": {"code": 501, "message": "This feature is not supported by multimodal", "type": "not_supported_error"}},
+                            status_code=501)
+    name = (await request.json())["filename"]
+    path = os.path.join(args.slot_save_path, name)
+    if action == "save":
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"text": slots[slot_id]["text"]}, f)
+        n = len(slots[slot_id]["text"])
+        return {"id_slot": slot_id, "filename": name, "n_saved": n, "n_written": n}
+    if action == "restore":
+        if not os.path.exists(path):
+            return JSONResponse({"error": {"code": 400, "message": "failed to restore slot"}}, status_code=400)
+        with open(path, encoding="utf-8") as f:
+            slots[slot_id]["text"] = json.load(f)["text"]
+        return {"id_slot": slot_id, "filename": name, "n_restored": len(slots[slot_id]["text"])}
+    return JSONResponse({"error": {"code": 400, "message": "bad action"}}, status_code=400)
 
 
 def last_user_text(messages) -> str:
@@ -62,6 +100,7 @@ async def chat(request: Request):
     body = await request.json()
     await asyncio.sleep(float(body.get("fake_delay", 0)))
     text = last_user_text(body.get("messages", []))
+    remember(text)
     first = body.get("messages", [{}])[0].get("content", "")
     if isinstance(first, str) and first.startswith("You route tasks"):  # the classifier
         m = re.search(r"\[cap:(\w+)\]", text)
@@ -91,6 +130,7 @@ async def messages(request: Request):
     if body.get("fake_status"):
         return JSONResponse({"error": {"code": body["fake_status"], "message": "the request exceeds the available context size"}},
                             status_code=int(body["fake_status"]))
+    remember(last_user_text(body.get("messages", [])))
     content = f"{args.alias}: {last_user_text(body.get('messages', []))}"
     msg = {"id": "msg_fake", "type": "message", "role": "assistant", "model": args.alias,
            "content": [{"type": "text", "text": content}], "stop_reason": "end_turn",

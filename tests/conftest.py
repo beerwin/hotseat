@@ -29,6 +29,7 @@ def make_config(tmp_path: Path, **overrides) -> HarnessConfig:
         llama_server=[sys.executable, str(FAKE)],
         models_dir=tmp_path / "models",
         log_dir=tmp_path / "logs",
+        kv_cache_dir=tmp_path / "kv",
         startup_timeout_s=30,
         preload_router=False,
         classifier=False,

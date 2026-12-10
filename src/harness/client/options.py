@@ -33,6 +33,9 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "idle_ttl_s": ("Models", "Unload after idle (s)", "The main model is unloaded after this many idle seconds; the router stays loaded."),
     "auto_download": ("Models", "Download missing models on demand", "Off: route only to downloaded models. On: a request that needs a missing model downloads it first (can take many minutes)."),
     "preload_router": ("Models", "Load the router model at start", "Keeps the small router model ready for classification and background calls."),
+    "save_kv_cache": ("Models", "Keep the KV cache across unloads", "When a model is swapped out or unloaded, save what it has read to disk, and restore it when the model loads again, so a long conversation doesn't re-read its whole prompt. Needs disk space about the size of the context."),
+    "load_vision_on_demand": ("Models", "Load vision files only for images", "A model's vision file is loaded only when a request contains an image (the model reloads, about 15 s). Text work then uses less VRAM, and its KV cache can be kept: llama-server can't save it with a vision file loaded."),
+    "kv_cache_dir": ("Files", "KV cache folder", "Where saved KV caches go (one folder per model)."),
     "startup_timeout_s": ("Models", "Model start timeout (s)", "How long a model may take to load before it counts as failed."),
     "stream_keepalive_s": ("Models", "Keepalive interval (s)", "While a streamed request waits (model load, long prompt), clients get a ping this often so they don't time out."),
     "classifier": ("Routing", "Ask the router model", "When the rules can't tell what a task needs, ask the small router model."),
@@ -45,7 +48,7 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "dump_dir": ("Debugging", "Dump requests to", "If set, every incoming request body is written to this folder."),
 }
 SECTIONS = ("Server", "Files", "Models", "Routing", "Debugging")
-DIR_FIELDS = {"models_dir", "log_dir", "dump_dir"}
+DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir"}
 
 
 def _hint(text: str) -> QLabel:

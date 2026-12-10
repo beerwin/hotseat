@@ -20,6 +20,11 @@ auto_download: false
 startup_timeout_s: 600
 stream_keepalive_s: 10       # ping streaming clients while the model loads / reads the prompt
 preload_router: true
+# Save a model's KV cache to disk when it is unloaded and restore it when it loads again.
+save_kv_cache: true
+kv_cache_dir: ../cache/kv
+# Load a model's vision file only for requests with images (then its KV cache can be saved too).
+load_vision_on_demand: true
 
 # Routing
 classifier: true            # ask the router model when the rules can't tell
