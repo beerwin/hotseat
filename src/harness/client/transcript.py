@@ -43,6 +43,8 @@ class Entry:
     tps: float = 0.0               # llama-server's own measurement, when it arrives
     writing: str = ""              # a tool call being written: "write_file → notes.md"
     note: str = ""                 # extra detail, e.g. "waiting for your review"
+    details: dict = field(default_factory=dict)   # route reason, token stats, compaction summary
+    expanded: list = field(default_factory=list)  # sections the user opened: thinking, details, summary
 
     @classmethod
     def working(cls, kind: str, **kw) -> "Entry":
@@ -134,6 +136,59 @@ def _tool_label(name: str, args: dict) -> str:
     return f"{name} {target}".strip()
 
 
+MAX_SHOWN = 12_000  # characters of a tool argument or result shown when expanded
+
+
+def _toggle(i: int, section: str, label: str, e: Entry) -> str:
+    """A ▸/▾ link that opens or closes one section of an entry (handled by the window)."""
+    arrow = "▾" if section in e.expanded else "▸"
+    return (f'<a href="toggle:{i}:{section}" style="color:{theme.current().muted}; text-decoration:none">'
+            f'{arrow} {label}</a>')
+
+
+def _block(text: str) -> str:
+    """Monospace, wrapped, shaded: tool arguments and results."""
+    if len(text) > MAX_SHOWN:
+        text = text[:MAX_SHOWN] + f"\n… ({len(text) - MAX_SHOWN:,} more characters)"
+    return (f'<pre style="white-space:pre-wrap; background-color:{theme.current().code_bg}; '
+            f'margin-left:18px; margin-top:2px; margin-bottom:6px">{html.escape(text)}</pre>')
+
+
+def _indented(inner: str) -> str:
+    return f'<p style="color:{theme.current().muted}; margin-left:18px; margin-top:0">{inner}</p>'
+
+
+def _step_details(d: dict) -> list[str]:
+    lines = []
+    if d.get("reason"):
+        lines.append(f"Why this model: {d['reason']}")
+    if d.get("prompt_tokens") is not None:
+        read = f"Read {d['prompt_tokens']:,} new prompt tokens"
+        if d.get("cached_tokens"):
+            read += f" ({d['cached_tokens']:,} more came from the cache)"
+        if d.get("prompt_per_second"):
+            read += f" at {d['prompt_per_second']:.1f} tok/s"
+        lines.append(read)
+    if d.get("completion_tokens") is not None:
+        wrote = f"Wrote {d['completion_tokens']:,} tokens"
+        if d.get("tokens_per_s"):
+            wrote += f" at {d['tokens_per_s']:.1f} tok/s"
+        lines.append(wrote)
+    if d.get("context_tokens"):
+        lines.append(f"Context in use: {d['context_tokens']:,} tokens")
+    return lines
+
+
+def _args_block(args: dict) -> str:
+    parts = []
+    for k, v in args.items():
+        if isinstance(v, str) and ("\n" in v or len(v) > 100):
+            parts.append(_indented(html.escape(k) + ":") + _block(v))
+        else:
+            parts.append(_indented(f"{html.escape(k)}: <code>{html.escape(str(v))}</code>"))
+    return "".join(parts)
+
+
 def render(entries: list[Entry], now: float | None = None) -> str:
     now = now or time.time()
     out: list[str] = []
@@ -164,16 +219,19 @@ def render(entries: list[Entry], now: float | None = None) -> str:
                 head += _grey(f" · {e.tokens:,} tokens")
             if e.note:
                 head += _grey(" · " + html.escape(e.note))
+            details = _step_details(e.details)
+            if details:
+                head += _grey(" · ") + _toggle(i, "details", "details", e)
             out.append(f"<p>{head}</p>")
+            if details and "details" in e.expanded:
+                out.append(_indented("<br>".join(html.escape(x) for x in details)))
             thought = e.reasoning.strip()
             if thought:
-                if e.status == WORKING and not e.text:
-                    shown = ("…" + thought[-700:]) if len(thought) > 700 else thought
-                    out.append(f'<p style="color:{theme.current().muted}; margin-left:18px"><i>{html.escape(shown)}</i></p>')
-                else:  # finished thinking: one line, so the answer stands out
-                    words = thought.split()
-                    out.append(f'<p style="color:{theme.current().muted}; margin-left:18px"><i>Thought ({len(words)} words): '
-                               f'{html.escape(" ".join(words[:24]))}…</i></p>')
+                words = len(thought.split())
+                label = f"Thinking… {words:,} words" if e.status == WORKING and not e.text else f"Thinking · {words:,} words"
+                out.append(f'<p style="margin-left:18px; margin-top:0">{_toggle(i, "thinking", label, e)}</p>')
+                if "thinking" in e.expanded:
+                    out.append(_indented("<i>" + html.escape(thought).replace("\n", "<br>") + "</i>"))
             if e.text:
                 out.append(md_html(e.text))
         elif e.kind == "tool":
@@ -185,12 +243,24 @@ def render(entries: list[Entry], now: float | None = None) -> str:
                 line += _grey(" · " + html.escape(e.note))
             if e.ended and e.ended - e.started >= 1 or e.status == WORKING:
                 line += stats
+            if t.get("args") or t.get("result"):
+                line += _grey(" · ") + _toggle(i, "details", "details", e)
             out.append(f"<p>{line}</p>")
+            if "details" in e.expanded:
+                if t.get("args"):
+                    out.append(_indented("<b>Arguments</b>") + _args_block(t["args"]))
+                if t.get("result"):
+                    out.append(_indented("<b>Result</b> (what the model got back)") + _block(t["result"]))
         elif e.kind == "compact":
             text = e.text or "Compacting the conversation"
             if e.status == WORKING and e.tokens:
                 text += f" · summary {e.tokens:,} tokens"
-            out.append(f"<p>{marker(e)}{html.escape(text)}{stats}</p>")
+            line = f"{marker(e)}{html.escape(text)}{stats}"
+            if e.details.get("summary"):
+                line += _grey(" · ") + _toggle(i, "summary", "summary", e)
+            out.append(f"<p>{line}</p>")
+            if e.details.get("summary") and "summary" in e.expanded:
+                out.append(_block(e.details["summary"]))
         elif e.kind == "error":
             out.append(f'<p>{marker(Entry("error", status=FAILED))}<b>Error:</b> {html.escape(e.text)}</p>')
     return "\n".join(out)

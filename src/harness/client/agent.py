@@ -142,6 +142,7 @@ class RequestStarted:
 class Routed:
     model: str
     route: str
+    reason: str = field(default="", compare=False)   # why the harness chose it
 
 
 @dataclass
@@ -173,6 +174,7 @@ class ToolFinished:
     name: str
     ok: bool
     summary: str
+    result: str = field(default="", compare=False)   # what went back to the model
 
 
 @dataclass
@@ -191,6 +193,8 @@ class Stats:
     completion_tokens: int | None = None
     tokens_per_s: float | None = None
     context_tokens: int | None = None      # everything in the model's context after this request
+    cached_tokens: int | None = field(default=None, compare=False)        # prompt tokens reused from the cache
+    prompt_per_second: float | None = field(default=None, compare=False)  # prompt reading speed
 
 
 @dataclass
@@ -210,6 +214,7 @@ class Compacted:
     pruned: int                            # tool outputs replaced by a note
     summarized: int                        # messages replaced by the summary
     error: str | None = None
+    summary: str = field(default="", compare=False)
 
 
 @dataclass
@@ -446,7 +451,8 @@ class Agent:
                 summarized = len(head)
                 self.messages = new + tail
         self._ctx_at = None
-        on_event(Compacted(before, self.context_used, pruned, summarized, error))
+        summary_text = self.messages[0]["content"] if summarized else ""
+        on_event(Compacted(before, self.context_used, pruned, summarized, error, summary_text))
 
     def _summarize(self, head: list[dict], on_event: Callable[[Event], None]) -> str:
         body = {
@@ -503,7 +509,8 @@ class Agent:
             routed = resp.headers.get("x-harness-model", body["model"])
             if not quiet:
                 self.last_model = routed
-                on_event(Routed(routed, resp.headers.get("x-harness-route", "")))
+                on_event(Routed(routed, resp.headers.get("x-harness-route", ""),
+                                resp.headers.get("x-harness-reason", "")))
             started = time.monotonic()
             tokens = 0
             for line in resp.iter_lines():
@@ -591,7 +598,7 @@ class Agent:
             ok, summary, result = False, str(e), f"Error: {e}"
         except TypeError as e:
             ok, summary, result = False, "bad arguments", f"Error: bad arguments for {name}: {e}"
-        on_event(ToolFinished(call["id"], name, ok, summary))
+        on_event(ToolFinished(call["id"], name, ok, summary, result))
         return result
 
     def _dispatch(self, name: str, args: dict) -> tuple[bool, str, str]:
@@ -647,4 +654,6 @@ def _stats(chunk: dict, elapsed: float) -> Stats:
         completion_tokens=t.get("predicted_n") or u.get("completion_tokens"),
         tokens_per_s=t.get("predicted_per_second"),
         context_tokens=context,
+        cached_tokens=t.get("cache_n"),
+        prompt_per_second=t.get("prompt_per_second"),
     )

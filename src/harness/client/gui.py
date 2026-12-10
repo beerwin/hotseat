@@ -259,6 +259,8 @@ class MainWindow(QMainWindow):
 
         # chat
         self.transcript = Transcript()
+        self.transcript.setOpenLinks(False)
+        self.transcript.anchorClicked.connect(self._link_clicked)
         self.transcript.setContextMenuPolicy(Qt.CustomContextMenu)
         self.transcript.customContextMenuRequested.connect(self._transcript_menu)
         self.transcript.setFrameShape(QFrame.NoFrame)
@@ -566,6 +568,20 @@ class MainWindow(QMainWindow):
         else:
             self.recent_menu.addSeparator()
             self.recent_menu.addAction("Clear list", lambda: self.settings.setValue("recent_folders", []))
+
+    def _link_clicked(self, url: QUrl) -> None:
+        """▸/▾ toggles open and close an entry's section; other links open in the browser."""
+        if url.scheme() == "toggle":
+            try:
+                index, section = url.path().split(":", 1)
+                e = self.entries[int(index)]
+            except (ValueError, IndexError):
+                return
+            e.expanded.remove(section) if section in e.expanded else e.expanded.append(section)
+            self._keep_scroll = True  # stay where the user clicked
+            self._dirty = True
+        elif url.scheme() in ("http", "https", "mailto"):
+            QDesktopServices.openUrl(url)
 
     def _transcript_menu(self, pos) -> None:
         menu = self.transcript.createStandardContextMenu(pos)
@@ -888,6 +904,8 @@ class MainWindow(QMainWindow):
             route = "" if ev.route.startswith("explicit") and self.model_box.currentText() == "auto" else ev.route
             if self._step:
                 self._step.model, self._step.route = ev.model, route if not self._route[0] else ""
+                if ev.reason:
+                    self._step.details["reason"] = ev.reason
             self._route = (ev.model, route)
         elif isinstance(ev, (TextDelta, ReasoningDelta, ToolCallDelta)):
             step = self._step or self._new_step()
@@ -904,6 +922,11 @@ class MainWindow(QMainWindow):
         elif isinstance(ev, Stats):
             if self._step and ev.tokens_per_s:
                 self._step.tps = ev.tokens_per_s
+            if self._step:
+                self._step.details.update({k: v for k, v in (
+                    ("prompt_tokens", ev.prompt_tokens), ("cached_tokens", ev.cached_tokens),
+                    ("prompt_per_second", ev.prompt_per_second), ("completion_tokens", ev.completion_tokens),
+                    ("tokens_per_s", ev.tokens_per_s), ("context_tokens", ev.context_tokens)) if v is not None})
             self._update_context()
         elif isinstance(ev, ToolStarted):
             self._end_step()
@@ -913,6 +936,7 @@ class MainWindow(QMainWindow):
                           if e.kind == "tool" and e.tool.get("id") == ev.call_id), None)
             if entry is not None:
                 entry.tool["summary"] = ev.summary
+                entry.tool["result"] = ev.result
                 entry.note = ""
                 entry.finish(ev.ok)
                 if ev.name in WRITE_TOOLS and ev.ok:
@@ -940,6 +964,8 @@ class MainWindow(QMainWindow):
                 e.text = f"Compacted: ~{ev.before:,} → ~{ev.after:,} tokens ({', '.join(details)})"
             else:
                 e.text = "Nothing to compact yet"
+            if ev.summary:
+                e.details["summary"] = ev.summary
             e.finish(not ev.error)
             self._compact_entry = None
             self._update_context()
@@ -991,7 +1017,8 @@ class MainWindow(QMainWindow):
             return
         self._dirty = False
         bar = self.transcript.verticalScrollBar()
-        at_bottom = bar.value() >= bar.maximum() - 30
+        at_bottom = bar.value() >= bar.maximum() - 30 and not getattr(self, "_keep_scroll", False)
+        self._keep_scroll = False
         keep = bar.value()
         self.transcript.setHtml(render(self.entries))
         bar.setValue(bar.maximum() if at_bottom else keep)

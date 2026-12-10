@@ -90,7 +90,10 @@ models about the files in one folder:
   `✓ qwen3-coder-30b-a3b · rule:code · 1:42 · 7.3 tok/s`. A line also says when it is waiting for the
   model (loading, or reading a long prompt) and, while a tool call is being written, what it writes:
   `writing write_file → ANALYSIS.md · 4,648 tokens`. The status bar shows how much of the model's
-  context the chat uses.
+  context the chat uses. Extra information sits under collapsed **▸** links, click to open: the
+  model's thinking, a step's details (why the harness picked that model, prompt tokens read and
+  cached, speeds, context in use), a tool call's arguments and the result the model got back, and
+  a compaction's summary.
 - **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.

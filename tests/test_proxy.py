@@ -20,6 +20,7 @@ def test_openai_non_stream_and_headers(tmp_path, registry):
         assert r.status_code == 200
         assert r.headers["x-harness-model"] == "coder"
         assert r.headers["x-harness-route"] == "rule:code"
+        assert "best for code" in r.headers["x-harness-reason"]
         assert r.json()["choices"][0]["message"]["content"].startswith("coder:")
 
 

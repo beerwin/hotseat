@@ -204,7 +204,10 @@ def test_lines_show_status_time_and_speed(qapp):
     assert "30 s · 7.2 tok/s" in html            # finished: llama-server's own speed
     assert "waiting for the model" in html       # no token yet
     assert "writing <code>write_file → ANALYSIS.md</code>" in html and "4,648 tokens" in html
-    assert "Thought (5 words): # plan 1. one &lt;b&gt;two&lt;/b&gt;" in html  # plain, collapsed
+    assert "▸ Thinking · 5 words" in html and "# plan" not in html          # collapsed by default
+    entries[-1].expanded.append("thinking")
+    html = render(entries, now)
+    assert "▾ Thinking · 5 words" in html and "# plan<br>1. one &lt;b&gt;two&lt;/b&gt;" in html  # plain text
 
 
 def test_busy_dot_animates(qapp):
@@ -449,4 +452,35 @@ def test_rename_export_and_copy_answer(tmp_path, qapp, monkeypatch):
     monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: Clip()))
     win.act_copy_answer.trigger()
     assert copied == ["Answer with **bold**."]
+    win.close()
+
+
+def test_details_sections_toggle(tmp_path, qapp):
+    final = {"choices": [{"index": 0, "delta": {}}],
+             "timings": {"cache_n": 900, "prompt_n": 100, "prompt_per_second": 70.5, "predicted_n": 20,
+                         "predicted_per_second": 7.5}}
+    think = {"choices": [{"index": 0, "delta": {"reasoning_content": "Let me look at hello.py first."}}]}
+    fake = FakeHarness(sse(think, *tool_chunks("c1", "read_file", {"path": "hello.py"})),
+                       sse(text_chunk("It prints hi."), final))
+    win, _ = window(tmp_path, fake, qapp)
+    ask(win, "what does hello.py do?")
+    wait_for(qapp, lambda: not win.busy)
+    wait_for(qapp, lambda: "It prints hi." in win.transcript.toPlainText())
+    text = win.transcript.toPlainText()
+    assert "▸ Thinking · 6 words" in text and "Let me look" not in text
+    assert "print('hi')" not in text  # the tool result is collapsed too
+
+    steps = [i for i, e in enumerate(win.entries) if e.kind == "assistant"]
+    tool = next(i for i, e in enumerate(win.entries) if e.kind == "tool")
+    for i, section in ((steps[0], "thinking"), (tool, "details"), (steps[-1], "details")):
+        win._link_clicked(QtCore.QUrl(f"toggle:{i}:{section}"))
+    settle(qapp, 0.2)
+    text = win.transcript.toPlainText()
+    assert "Let me look at hello.py first." in text
+    assert "path: hello.py" in text and "print('hi')" in text           # arguments and result
+    assert "Read 100 new prompt tokens (900 more came from the cache) at 70.5 tok/s" in text
+    assert "Wrote 20 tokens at 7.5 tok/s" in text and "Context in use: 1,020 tokens" in text
+    win._link_clicked(QtCore.QUrl(f"toggle:{tool}:details"))           # and closed again
+    settle(qapp, 0.2)
+    assert "print('hi')" not in win.transcript.toPlainText()
     win.close()

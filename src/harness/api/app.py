@@ -198,6 +198,8 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
         headers = {
             "X-Harness-Model": decision.model_id,
             "X-Harness-Route": f"{decision.source}:{decision.capability or '-'}",
+            # Why this model (shown in the desktop client's details); headers must be plain ASCII.
+            "X-Harness-Reason": decision.reason.encode("ascii", "replace").decode()[:300],
         }
 
         normalize = normalize_anthropic if fmt == "anthropic" else normalize_openai
