@@ -8,11 +8,12 @@ import shlex
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPlainTextEdit,
+    QPlainTextEdit, QTextBrowser,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
     QVBoxLayout, QWidget,
 )
@@ -22,6 +23,7 @@ from ..downloader import ensure_downloaded, expected_files, is_downloaded, local
 from ..registry import CAPABILITIES, ModelSpec
 from .settings import HARNESS_KEYS, Settings, field_kind
 from .mcp_client import ServerConfig, load_servers, parse_import, probe, save_servers
+from .skills import SkillError, create_skill, discover, import_skill
 from .widgets import Hint, TwoLineDelegate
 
 # key: (section, label, help). Every HarnessConfig field must be listed.
@@ -134,7 +136,8 @@ class _Download(QObject):
 
 
 class OptionsDialog(QDialog):
-    def __init__(self, settings: Settings, parent=None, client=None, mcp_path=None, workspace: str = ""):
+    def __init__(self, settings: Settings, parent=None, client=None, mcp_path=None, workspace: str = "",
+                 skills_dir=None):
         """client: the desktop client's QSettings, for the Client tab (None: no such tab).
         mcp_path: the client's mcp.json, for the MCP tab (None: no such tab)."""
         super().__init__(parent)
@@ -142,8 +145,10 @@ class OptionsDialog(QDialog):
         self.client = client
         self.mcp_path = Path(mcp_path) if mcp_path else None
         self.workspace = workspace
+        self.skills_dir = Path(skills_dir) if skills_dir else None
         self.harness_changed = False
         self.mcp_changed = False
+        self.skills_changed = False
         self.setWindowTitle("Options")
         self.resize(980, 700)
         self.saved = False
@@ -162,6 +167,8 @@ class OptionsDialog(QDialog):
             tabs.addTab(self._client_tab(), "Client")
         if self.mcp_path is not None:
             tabs.addTab(self._mcp_tab(), "MCP")
+        if self.skills_dir is not None:
+            tabs.addTab(self._skills_tab(), "Skills")
         self._initial = (self.harness_values(), copy.deepcopy(self.models))
 
         where = _hint(f"Settings: {settings.harness_path}    Models: {settings.models_path}")
@@ -321,6 +328,166 @@ class OptionsDialog(QDialog):
         form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
         lay.addStretch(1)
         return page
+
+    def show_tab(self, title: str) -> None:
+        for i in range(self.tabs.count()):
+            if self.tabs.tabText(i) == title:
+                self.tabs.setCurrentIndex(i)
+
+    # ---- Skills tab ----------------------------------------------------------------
+
+    def _skills_tab(self) -> QWidget:
+        v = self.client.value("skills/disabled", []) if self.client is not None else []
+        self._skills_disabled = set([v] if isinstance(v, str) else (v or []))
+        self._skills_disabled_initial = set(self._skills_disabled)
+        self.skill_list = QListWidget()
+        self.skill_list.setItemDelegate(TwoLineDelegate(self.skill_list))
+        self.skill_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.skill_list.currentRowChanged.connect(self._skill_select)
+        new = QPushButton("New skill…", clicked=self._skill_new)
+        imp = QPushButton("Import folder…", clicked=self._skill_import)
+        rem = QPushButton("Remove", clicked=self._skill_remove)
+        row = QHBoxLayout()
+        for b in (new, imp, rem):
+            row.addWidget(b)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(self.skill_list, 1)
+        ll.addLayout(row)
+
+        self.k_enabled = QCheckBox("Offer this skill to the model")
+        self.k_enabled.toggled.connect(self._skill_toggled)
+        self.k_where = Hint(dim=False)
+        self.k_desc = Hint(dim=False)
+        self.k_preview = QTextBrowser(openExternalLinks=True)
+        open_btn = QPushButton("Open SKILL.md", clicked=self._skill_open)
+        folder_btn = QPushButton("Open skills folder", clicked=self._skills_folder)
+        btns = QHBoxLayout()
+        btns.addWidget(open_btn)
+        btns.addWidget(folder_btn)
+        btns.addStretch(1)
+        right = self._skill_right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(8, 0, 0, 0)
+        rl.addWidget(self.k_enabled)
+        rl.addWidget(self.k_where)
+        rl.addWidget(self.k_desc)
+        rl.addWidget(self.k_preview, 1)
+        rl.addLayout(btns)
+
+        intro = _hint("Skills are folders with a SKILL.md: a name and description (which the model sees), then "
+                      "instructions it loads when a task fits. Yours are in " + str(self.skills_dir) + "; a project's "
+                      "are in its .claude/skills folder. Start a message with /skill-name to use one directly. "
+                      "Skills can't run their scripts (the client has no tool that runs commands).")
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setSizes([300, 660])
+        page = QWidget()
+        pl = QVBoxLayout(page)
+        pl.addWidget(intro)
+        pl.addWidget(split, 1)
+        self._skills_reload()
+        return page
+
+    def _skills_reload(self, select: str | None = None) -> None:
+        ws = Path(self.workspace) if self.workspace else None
+        self.skill_items = discover(self.skills_dir, ws)
+        self.skill_list.blockSignals(True)
+        self.skill_list.clear()
+        for k in self.skill_items:
+            item = QListWidgetItem(k.name)
+            off = k.name in self._skills_disabled
+            item.setData(TwoLineDelegate.TITLE, k.name)
+            item.setData(TwoLineDelegate.DETAIL, ("off · " if off else "") + ("project" if k.source == "project" else "yours")
+                         + " · " + k.description)
+            item.setToolTip(k.description)
+            self.skill_list.addItem(item)
+        self.skill_list.blockSignals(False)
+        names = [k.name for k in self.skill_items]
+        self.skill_list.setCurrentRow(names.index(select) if select in names else (0 if names else -1))
+        self._skill_right.setEnabled(bool(names))
+        if not names:
+            self.k_where.setText("")
+            self.k_desc.setText("No skills yet: create one, or import a skill folder.")
+            self.k_preview.clear()
+
+    def _skill_select(self, row: int) -> None:
+        if not 0 <= row < len(self.skill_items):
+            return
+        k = self.skill_items[row]
+        self.k_enabled.blockSignals(True)
+        self.k_enabled.setChecked(k.name not in self._skills_disabled)
+        self.k_enabled.blockSignals(False)
+        self.k_where.setText(("Project skill" if k.source == "project" else "Your skill") + f" · {k.path}")
+        self.k_desc.setText(k.description or "(no description: the model can't tell when to use it)")
+        try:
+            self.k_preview.setMarkdown(k.file.read_text(encoding="utf-8", errors="replace"))
+        except OSError as e:
+            self.k_preview.setPlainText(str(e))
+
+    def _skill_toggled(self, on: bool) -> None:
+        row = self.skill_list.currentRow()
+        if 0 <= row < len(self.skill_items):
+            name = self.skill_items[row].name
+            self._skills_disabled.discard(name) if on else self._skills_disabled.add(name)
+            self._skills_reload(name)
+
+    def _skill_new(self) -> None:
+        name, ok = QInputDialog.getText(self, "New skill", "Name (lowercase letters, digits, hyphens):")
+        if not ok or not name.strip():
+            return
+        desc, ok = QInputDialog.getText(self, "New skill", "What it does, and when the model should use it:")
+        if not ok:
+            return
+        try:
+            folder = create_skill(self.skills_dir, name.strip(), desc)
+        except SkillError as e:
+            QMessageBox.warning(self, "New skill", str(e))
+            return
+        self.skills_changed = True
+        self._skills_reload(name.strip())
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder / "SKILL.md")))
+
+    def _skill_import(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Import a skill folder (it contains SKILL.md)")
+        if not folder:
+            return
+        try:
+            skill = import_skill(Path(folder), self.skills_dir)
+        except (SkillError, OSError) as e:
+            QMessageBox.warning(self, "Import skill", str(e))
+            return
+        self.skills_changed = True
+        self._skills_reload(skill.name)
+
+    def _skill_remove(self) -> None:
+        row = self.skill_list.currentRow()
+        if not 0 <= row < len(self.skill_items):
+            return
+        k = self.skill_items[row]
+        if k.source == "project":
+            QMessageBox.information(self, "Remove skill", f"{k.name} belongs to the project: it is in {k.path}. "
+                                    "Delete it there, or turn it off here.")
+            return
+        if QMessageBox.question(self, "Remove skill", f"Delete the skill {k.name} and its folder?\n{k.path}") \
+                != QMessageBox.Yes:
+            return
+        import shutil
+        shutil.rmtree(k.path, ignore_errors=True)
+        self._skills_disabled.discard(k.name)
+        self.skills_changed = True
+        self._skills_reload()
+
+    def _skill_open(self) -> None:
+        row = self.skill_list.currentRow()
+        if 0 <= row < len(self.skill_items):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.skill_items[row].file)))
+
+    def _skills_folder(self) -> None:
+        self.skills_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.skills_dir)))
 
     # ---- MCP tab -------------------------------------------------------------------
 
@@ -916,6 +1083,11 @@ class OptionsDialog(QDialog):
             except Exception as e:  # disk errors
                 QMessageBox.warning(self, "Can't save", str(e))
                 return
+        if self.skills_dir is not None and self.client is not None:
+            disabled = sorted(self._skills_disabled)
+            if set(disabled) != self._skills_disabled_initial:
+                self.client.setValue("skills/disabled", disabled)
+                self.skills_changed = True
         if self.client is not None:
             self.client.setValue("client/max_tokens", self.c_max_tokens.value())
             self.client.setValue("client/compact_percent", self.c_compact.value())

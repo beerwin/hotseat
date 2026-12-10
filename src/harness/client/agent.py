@@ -68,6 +68,25 @@ TOOLS = [
     }},
 ]
 
+SKILL_TOOLS = [
+    {"type": "function", "function": {
+        "name": "use_skill",
+        "description": "Load a skill's instructions (and the list of files it bundles). Call it before a task "
+                       "that one of the listed skills is for, then follow the instructions.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "The skill's name, as listed."},
+        }, "required": ["name"]},
+    }},
+    {"type": "function", "function": {
+        "name": "read_skill_file",
+        "description": "Read a file bundled with a skill (templates, references, examples), by its path in the skill.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "The skill's name."},
+            "path": {"type": "string", "description": "The file's path inside the skill, as listed by use_skill."},
+        }, "required": ["name", "path"]},
+    }},
+]
+
 WRITE_TOOLS = {"write_file", "edit_file"}
 _TOOL_PARAMS = {t["function"]["name"]: t["function"]["parameters"].get("properties", {}) for t in TOOLS}
 
@@ -291,6 +310,7 @@ class Agent:
         compact_threshold: float = 0.75,
         model_ctx: dict[str, int] | None = None,
         mcp=None,
+        skills=None,
     ):
         self.base_url = base_url.rstrip("/")
         self.workspace = workspace
@@ -300,6 +320,7 @@ class Agent:
         self.max_steps = max_steps
         self.max_tokens = max_tokens
         self.mcp = mcp                               # McpManager (or None): extra tools from MCP servers
+        self.skills = skills                         # SkillSet (or None): Agent Skills the model may load
         self.compact_threshold = compact_threshold   # fraction of the model's context; 0 = never automatically
         self.model_ctx = model_ctx or {}             # model id -> context size (from /v1/models)
         self.last_model: str | None = None           # the model the harness last routed to
@@ -327,7 +348,11 @@ class Agent:
     # ---- context size --------------------------------------------------------
 
     def all_tools(self) -> list[dict]:
-        return TOOLS + (self.mcp.openai_tools() if self.mcp else [])
+        skill_tools = SKILL_TOOLS if self.skills is not None and self.skills.enabled else []
+        return TOOLS + skill_tools + (self.mcp.openai_tools() if self.mcp else [])
+
+    def system(self) -> str:
+        return system_prompt(self.workspace) + (self.skills.prompt_section() if self.skills is not None else "")
 
     def _tool_params(self) -> dict:
         return {t["function"]["name"]: t["function"]["parameters"].get("properties", {}) for t in self.all_tools()}
@@ -521,7 +546,7 @@ class Agent:
         n_messages = len(self.messages)
         body = body or {
             "model": self.request_model,
-            "messages": [{"role": "system", "content": system_prompt(self.workspace)}, *self.messages],
+            "messages": [{"role": "system", "content": self.system()}, *self.messages],
             "tools": self.all_tools(),
             "stream": True,
             "max_tokens": self.max_tokens,
@@ -632,6 +657,21 @@ class Agent:
         on_event(ToolFinished(call["id"], name, ok, summary, result))
         return result
 
+    def _skill_tool(self, name: str, args: dict) -> tuple[bool, str, str]:
+        from .skills import SkillError, instructions, read_file
+        skill = self.skills.get(str(args.get("name", ""))) if self.skills is not None else None
+        if skill is None:
+            known = ", ".join(s.name for s in self.skills.enabled) if self.skills is not None else ""
+            raise WorkspaceError(f"there is no skill called {args.get('name')!r}" + (f" (skills: {known})" if known else ""))
+        try:
+            if name == "use_skill":
+                text = instructions(skill)
+                return True, f"loaded ({len(text.splitlines())} lines)", text
+            text = read_file(skill, str(args["path"]))
+            return True, f"{len(text.splitlines())} lines", text
+        except SkillError as e:
+            raise WorkspaceError(str(e)) from e
+
     def _call_mcp(self, name: str, args: dict) -> tuple[bool, str, str]:
         from .mcp_client import McpCall
         tool = self.mcp.find(name)
@@ -648,6 +688,8 @@ class Agent:
     def _dispatch(self, name: str, args: dict) -> tuple[bool, str, str]:
         if self.mcp is not None and self.mcp.find(name) is not None:
             return self._call_mcp(name, args)
+        if name in ("use_skill", "read_skill_file"):
+            return self._skill_tool(name, args)
         ws = self.workspace
         if name == "list_files":
             out = ws.list_files(args.get("path", "."), bool(args.get("recursive")))

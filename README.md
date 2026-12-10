@@ -113,6 +113,14 @@ models about the files in one folder:
   asking" is on. `${workspace}` in a setting means the open folder, which is also the default working
   folder. The status bar shows connected servers and tools (amber if one failed; details in the
   tooltip); a server's own error output goes to `logs\mcp-<name>.log` next to mcp.json.
+- **Skills** (Options › **Skills**, and the **Skills** button above the message box): Agent Skills, folders
+  with a `SKILL.md` (a `name` and `description` in YAML front matter, then instructions) and any files it
+  refers to, as Claude Code uses them. Yours are in `%APPDATA%\local-model-harness\skills\<name>\`;
+  a project's are in its `.claude/skills/<name>/` (a project skill wins over yours of the same name). The
+  model sees each enabled skill's name and description, loads one with `use_skill` when it fits and reads
+  its files with `read_skill_file`; starting a message with `/skill-name` hands it the skill directly.
+  Options › Skills lists them (on/off, preview), creates one from a template, imports a skill folder, and
+  removes your own. Skills can't run their scripts: the client has no tool that runs commands.
 - **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.

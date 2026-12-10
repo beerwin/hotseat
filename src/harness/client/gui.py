@@ -13,6 +13,7 @@ import argparse
 import base64
 import functools
 import json
+import re
 import os
 import subprocess
 import sys
@@ -47,6 +48,7 @@ from .attachments import from_file as attach_file
 from .attachments import from_image as attach_image
 from .history import ChatStore, new_chat_id, title_for
 from .mcp_client import McpCall, McpManager, load_servers
+from .skills import SkillSet, discover
 from .transcript import FAILED, WORKING, Entry, Transcript, chat_markdown, render
 from . import theme, viewers
 from .viewers import FileView, kind_for
@@ -216,7 +218,8 @@ class MainWindow(QMainWindow):
     def __init__(self, base_url: str | None = None, workspace: str | None = None, *,
                  http: httpx.Client | None = None, settings: QSettings | None = None,
                  poll_ms: int = 3000, auto_start: bool = True, config_path: str | Path | None = None,
-                 chat_store: ChatStore | None = None, mcp_path: str | Path | None = None):
+                 chat_store: ChatStore | None = None, mcp_path: str | Path | None = None,
+                 skills_dir: str | Path | None = None):
         super().__init__()
         self._url_given = base_url is not None
         self.base_url = (base_url or default_url()).rstrip("/")
@@ -226,6 +229,8 @@ class MainWindow(QMainWindow):
         self.settings = settings or QSettings("local-model-harness", "client")
         self.store = chat_store or ChatStore()
         self.mcp_path = Path(mcp_path) if mcp_path else self.store.folder.parent / "mcp.json"
+        self.skills_dir = Path(skills_dir) if skills_dir else self.store.folder.parent / "skills"
+        self.skills = SkillSet([])
         self.mcp = McpManager(on_change=lambda: self.bridge.mcp_changed.emit(), log_dir=self.mcp_path.parent / "logs")
         self.chat_id: str | None = None
         self.model_ctx: dict[str, int] = {}
@@ -424,8 +429,18 @@ class MainWindow(QMainWindow):
         tools = QHBoxLayout()
         tools.setContentsMargins(2, 0, 2, 0)
         tools.setSpacing(2)
+        self.skills_btn = QToolButton(objectName="composerTool", autoRaise=True, text="Skills")
+        self.skills_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.skills_btn.setIconSize(QSize(16, 16))
+        self.skills_btn.setPopupMode(QToolButton.InstantPopup)
+        self.skills_btn.setToolTip("Use a skill: inserts /skill-name at the start of your message")
+        self._iconize(self.skills_btn, "wand")
+        self.skills_menu = QMenu(self.skills_btn)
+        self.skills_menu.aboutToShow.connect(self._fill_skills_menu)
+        self.skills_btn.setMenu(self.skills_menu)
         tools.addWidget(self.attach_btn)
         tools.addWidget(self.compact_btn)
+        tools.addWidget(self.skills_btn)
         tools.addStretch(1)
         tools.addWidget(keys)
 
@@ -739,6 +754,39 @@ class MainWindow(QMainWindow):
             menu.addSeparator() if act is None else menu.addAction(act)
         menu.exec(self.transcript.viewport().mapToGlobal(pos))
 
+    # ---- skills ------------------------------------------------------------------------
+
+    def _disabled_skills(self) -> set[str]:
+        v = self.settings.value("skills/disabled", [])
+        return set([v] if isinstance(v, str) else (v or []))
+
+    def _load_skills(self) -> None:
+        root = self.workspace.root if self.workspace else None
+        self.skills = SkillSet(discover(self.skills_dir, root), self._disabled_skills())
+        if self.agent is not None:
+            self.agent.skills = self.skills
+
+    def _fill_skills_menu(self) -> None:
+        self.skills_menu.clear()
+        for skill in self.skills.enabled:
+            act = self.skills_menu.addAction(f"/{skill.name}", lambda n=skill.name: self._insert_skill(n))
+            act.setToolTip(skill.description)
+        if not self.skills.enabled:
+            self.skills_menu.addAction("(no skills yet)").setEnabled(False)
+        self.skills_menu.setToolTipsVisible(True)
+        self.skills_menu.addSeparator()
+        self.skills_menu.addAction(icon("settings"), "Manage skills…", self._manage_skills)
+
+    def _insert_skill(self, name: str) -> None:
+        text = self.input.toPlainText()
+        text = re.sub(r"^/[a-z0-9-]+\s*", "", text)
+        self.input.set_text(f"/{name} {text}")
+        self.input.setFocus()
+
+    def _manage_skills(self) -> None:
+        self._options_tab = "Skills"
+        self.open_options()
+
     # ---- MCP servers -------------------------------------------------------------------
 
     def _start_mcp(self) -> None:
@@ -1037,8 +1085,10 @@ class MainWindow(QMainWindow):
         self.settings.setValue("recent_folders", recent[:8])
         idx = self.fs_model.setRootPath(str(ws.root))
         self.tree.setRootIndex(idx)
+        self.workspace = ws
+        self._load_skills()
         self.agent = Agent(self.base_url, ws, self._approve, model=self.model_box.currentText(), http=self.http,
-                           mcp=self.mcp)
+                           mcp=self.mcp, skills=self.skills)
         self._configure_agent()
         self._start_mcp()  # servers may use ${workspace}, and run in the open folder
         self.setWindowTitle(f"{ws.root.name} — Harness")
@@ -1191,12 +1241,14 @@ class MainWindow(QMainWindow):
         atts = list(self.attachments)
         if not (text or atts) or self.busy or not self.agent:
             return
-        content = build_content(text, atts)
+        expanded, skill = self.skills.expand_slash(text) if text.startswith("/") else (text, None)
+        content = build_content(expanded, atts)
         self._remember(text)
         self.input.clear()
         self.attachments.clear()
         self._render_attachments()
-        self.entries.append(Entry("user", text, started=time.time(), attachments=[a.meta() for a in atts]))
+        self.entries.append(Entry("user", text, started=time.time(), attachments=[a.meta() for a in atts],
+                                  note=f"skill: {skill}" if skill else ""))
         self._route = ("", "")
         self._dirty = True
         self._save_chat()
@@ -1578,7 +1630,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Options", f"Can't read the settings: {e}")
             return
         dlg = OptionsDialog(settings, self, client=self.settings, mcp_path=self.mcp_path,
-                            workspace=str(self.workspace.root) if self.workspace else "")
+                            workspace=str(self.workspace.root) if self.workspace else "",
+                            skills_dir=self.skills_dir)
+        if getattr(self, "_options_tab", None):
+            dlg.show_tab(self._options_tab)
+            self._options_tab = None
         dlg.exec()
         if not dlg.saved:
             return
@@ -1587,6 +1643,8 @@ class MainWindow(QMainWindow):
         self._update_context()
         if dlg.mcp_changed:
             self._start_mcp()
+        if dlg.skills_changed:
+            self._load_skills()
         if not dlg.harness_changed:
             self.status.showMessage("Saved.", 5000)
             return

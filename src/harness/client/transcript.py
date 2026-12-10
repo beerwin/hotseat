@@ -131,6 +131,10 @@ def _grey(text: str) -> str:
 
 
 def _tool_label(name: str, args: dict) -> str:
+    if name == "use_skill":
+        return f"skill › {args.get('name', '')}"
+    if name == "read_skill_file":
+        return f"skill › {args.get('name', '')} › {args.get('path', '')}"
     if name.startswith("mcp__") and name.count("__") >= 2:  # mcp__<server>__<tool>
         _, server, tool = name.split("__", 2)
         return f"{server} › {tool}"
@@ -223,7 +227,8 @@ def render(entries: list[Entry], now: float | None = None) -> str:
             t = theme.current()
             out.append(f'<table width="100%" cellspacing="0" cellpadding="10" bgcolor="{t.user_bg}" '
                        f'style="margin-top:{14 if i else 0}px; margin-bottom:6px"><tr><td>'
-                       f'<b>You</b>{md_html(e.text) if e.text else ""}'
+                       f'<b>You</b>{_grey(" · " + html.escape(e.note)) if e.note else ""}'
+                       f'{md_html(e.text) if e.text else ""}'
                        f'{_attachments_html(e.attachments) if e.attachments else ""}</td></tr></table>')
         elif e.kind == "info":
             grey = theme.current().muted
