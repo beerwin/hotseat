@@ -8,7 +8,7 @@ import shlex
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -20,6 +20,7 @@ from ..config import HarnessConfig
 from ..downloader import ensure_downloaded, expected_files, is_downloaded, local_dir
 from ..registry import CAPABILITIES, ModelSpec
 from .settings import HARNESS_KEYS, Settings, field_kind
+from .widgets import Hint, TwoLineDelegate
 
 # key: (section, label, help). Every HarnessConfig field must be listed.
 FIELDS: dict[str, tuple[str, str, str]] = {
@@ -52,13 +53,28 @@ SECTIONS = ("Server", "Files", "Models", "Routing", "Debugging")
 DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir"}
 
 
-def _hint(text: str) -> QLabel:
-    lab = QLabel(text)
-    lab.setTextFormat(Qt.PlainText)  # help mentions things like <port>
-    lab.setWordWrap(True)
-    lab.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-    lab.setEnabled(False)  # the platform's dimmed text colour, in both themes
-    return lab
+def _hint(text: str) -> Hint:
+    return Hint(text)
+
+
+def _with_hint(field, text: str) -> QWidget:
+    """A form field with its help text right below it, in one cell (no extra row spacing).
+    Small controls keep their size; the hint gets the full width."""
+    cell = QWidget()
+    cell.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+    lay = QVBoxLayout(cell)
+    lay.setContentsMargins(0, 0, 0, 4)
+    lay.setSpacing(2)
+    row = QHBoxLayout()
+    if isinstance(field, QHBoxLayout):
+        row.addLayout(field)
+    else:
+        row.addWidget(field, 1 if isinstance(field, QLineEdit) else 0)
+        if not isinstance(field, QLineEdit):
+            row.addStretch(1)
+    lay.addLayout(row)
+    lay.addWidget(Hint(text))
+    return cell
 
 
 class _PathEdit(QWidget):
@@ -143,9 +159,11 @@ class OptionsDialog(QDialog):
         base = self.settings.harness_path.parent
         inner = QWidget()
         outer = QVBoxLayout(inner)
+        forms = []
         for section in SECTIONS:
             box = QGroupBox(section)
             form = QFormLayout(box)
+            forms.append(form)
             form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
             for key, (sec, label, help_text) in FIELDS.items():
                 if sec != section:
@@ -153,7 +171,7 @@ class OptionsDialog(QDialog):
                 w = self._field_widget(key, values[key], base)
                 w.setToolTip(help_text)
                 self.widgets[key] = w
-                cell = QWidget()
+                cell = QWidget(objectName="cell")
                 cell.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
                 cl = QVBoxLayout(cell)
                 cl.setContentsMargins(0, 0, 0, 4)
@@ -169,23 +187,15 @@ class OptionsDialog(QDialog):
                 form.addRow(label, cell)
             outer.addWidget(box)
         outer.addStretch(1)
+        # One label column for all sections, so the fields line up.
+        labels = [form.labelForField(cell) for form in forms for cell in form.parentWidget().findChildren(QWidget, "cell")]
+        width = max((lab.sizeHint().width() for lab in labels if lab), default=0)
+        for lab in labels:
+            if lab:
+                lab.setMinimumWidth(width)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(inner)
-        # Word-wrapped labels in a scroll area get one line's height (a Qt quirk): size the hints
-        # by hand whenever the width changes.
-        self._hint_scroll = scroll
-        scroll.viewport().installEventFilter(self)
         return scroll
-
-    def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Resize and obj is self._hint_scroll.viewport():
-            QTimer.singleShot(0, self._fit_hints)
-        return super().eventFilter(obj, ev)
-
-    def _fit_hints(self) -> None:
-        for lab in self._hint_scroll.widget().findChildren(QLabel):
-            if lab.wordWrap() and lab.width() > 0:
-                lab.setMinimumHeight(lab.heightForWidth(lab.width()))
 
     def _field_widget(self, key: str, value, base: Path) -> QWidget:
         kind = field_kind(key)
@@ -203,8 +213,8 @@ class OptionsDialog(QDialog):
             w.setRange(1, 65535) if key == "port" else w.setRange(0, 100_000_000)
             w.setValue(int(value))
             return w
-        if kind == "float":
-            w = QDoubleSpinBox(decimals=1)
+        if kind == "float":  # all seconds; whole numbers unless set otherwise
+            w = QDoubleSpinBox(decimals=0 if float(value).is_integer() else 1)
             w.setRange(0, 10_000_000)
             w.setValue(float(value))
             return w
@@ -228,7 +238,10 @@ class OptionsDialog(QDialog):
                 out[key] = w.currentText()
             elif isinstance(w, QCheckBox):
                 out[key] = w.isChecked()
-            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+            elif isinstance(w, QDoubleSpinBox):
+                v = w.value()
+                out[key] = int(v) if v.is_integer() else v  # keep "900" as 900 in the file
+            elif isinstance(w, QSpinBox):
                 out[key] = w.value()
             elif kind == "list":
                 out[key] = [x.strip() for x in w.text().split(",") if x.strip()]
@@ -256,24 +269,13 @@ class OptionsDialog(QDialog):
         box = QGroupBox("Desktop client")
         form = QFormLayout(box)
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        for label, w, help_text in (
-            ("Longest answer (tokens)", self.c_max_tokens,
-             "Most tokens the model may write in one step. At about 8 tokens/s, 4,096 tokens is about 9 minutes."),
-            ("Compact at", self.c_compact,
-             "When a chat fills this much of the model's context, its older part is summarised before the next "
-             "request. Off: only when you press Compact (or the context overflows)."),
-            ("", self.c_reopen, ""),
-        ):
-            cell = QWidget()
-            cl = QVBoxLayout(cell)
-            cl.setContentsMargins(0, 0, 0, 4)
-            row = QHBoxLayout()
-            row.addWidget(w)
-            row.addStretch(1)
-            cl.addLayout(row)
-            if help_text:
-                cl.addWidget(_hint(help_text))
-            form.addRow(label, cell)
+        form.addRow("Longest answer (tokens)", _with_hint(
+            self.c_max_tokens, "Most tokens the model may write in one step. At about 8 tokens/s, 4,096 tokens "
+                               "is about 9 minutes."))
+        form.addRow("Compact at", _with_hint(
+            self.c_compact, "When a chat fills this much of the model's context, its older part is summarised "
+                            "before the next request. Off: only when you press Compact (or the context overflows)."))
+        form.addRow("", self.c_reopen)
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.addWidget(box)
@@ -284,6 +286,8 @@ class OptionsDialog(QDialog):
 
     def _models_tab(self) -> QWidget:
         self.model_list = QListWidget()
+        self.model_list.setItemDelegate(TwoLineDelegate(self.model_list))
+        self.model_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.model_list.currentRowChanged.connect(self._select_model)
         add = QPushButton("Add", clicked=self._add_model)
         dup = QPushButton("Duplicate", clicked=self._duplicate_model)
@@ -323,8 +327,7 @@ class OptionsDialog(QDialog):
             caps_row.addWidget(sb)
         caps_row.addStretch(1)
         self.m_args = QLineEdit(placeholderText="-ngl 99 -ub 128")
-        self.dl_state = QLabel()
-        self.dl_state.setWordWrap(True)
+        self.dl_state = Hint(dim=False)
         self.dl_btn = QPushButton("Download", clicked=self._download)
         self.dl_bar = QProgressBar()
         self.dl_bar.hide()
@@ -336,23 +339,22 @@ class OptionsDialog(QDialog):
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         form.addRow("Id", self.m_id)
-        form.addRow("Role", self.m_role)
-        form.addRow("", _hint("main: loaded on demand for tasks. router: the one small model that stays loaded, classifies tasks and answers background calls."))
+        form.addRow("Role", _with_hint(self.m_role, "main: loaded on demand for tasks. router: the one small model "
+                                       "that stays loaded, classifies tasks and answers background calls."))
         form.addRow("Description", self.m_desc)
         form.addRow("Source", src_row)
         self.hf_rows = [("Repository", self.m_repo), ("Model file", self.m_file), ("Vision file", self.m_mmproj)]
         self.local_rows = [("Model file", self.m_path), ("Vision file", self.m_mmproj_path)]
         for label, w in self.hf_rows + self.local_rows:
             form.addRow(label, w)
-        form.addRow("Context", self.m_ctx)
-        form.addRow("", _hint("Tokens the model may hold (prompt + answer). More context needs more memory."))
+        form.addRow("Context", _with_hint(self.m_ctx, "Tokens the model may hold (prompt + answer). "
+                                          "More context needs more memory."))
         form.addRow("VRAM needed", self.m_vram)
         form.addRow("Download size", self.m_size)
-        form.addRow("Scores", caps_row)
-        form.addRow("", _hint("0-10 per kind of task; 0 = can't. The best-scoring model for a task wins. "
-                              "tools: can call tools. vision: can read images (needs a vision file)."))
-        form.addRow("llama-server args", self.m_args)
-        form.addRow("", _hint("Extra flags, e.g. -ngl 99 (layers on the GPU), --n-cpu-moe 99 (MoE experts in RAM), -t 24 (threads)."))
+        form.addRow("Scores", _with_hint(caps_row, "0-10 per kind of task; 0 = can't. The best-scoring model for a "
+                                         "task wins. tools: can call tools. vision: can read images (needs a vision file)."))
+        form.addRow("llama-server args", _with_hint(self.m_args, "Extra flags, e.g. -ngl 99 (layers on the GPU), "
+                                                    "--n-cpu-moe 99 (MoE experts in RAM), -t 24 (threads)."))
         form.addRow("Files", dl_row)
         self._form = form
 
@@ -377,18 +379,29 @@ class OptionsDialog(QDialog):
         return split
 
     def _label(self, m: dict) -> str:
+        return f"{m.get('id') or '(new model)'}  —  {self._detail(m)}"
+
+    def _detail(self, m: dict) -> str:
         state = "downloaded" if self._is_downloaded(m) else "not downloaded"
         if m.get("id") in self._downloads:
             state = "downloading…"
-        role = " · router" if m.get("role") == "router" and m.get("id") != "router" else ""
-        return f"{m.get('id') or '(new model)'}{role}  —  {state}"
+        best = sorted(((v, k) for k, v in (m.get("capabilities") or {}).items() if v), reverse=True)[:3]
+        parts = ["router" if m.get("role") == "router" else "", state, ", ".join(f"{k} {v}" for v, k in best)]
+        return " · ".join(p for p in parts if p)
+
+    def _set_item(self, item: QListWidgetItem, m: dict) -> None:
+        item.setText(self._label(m))  # plain text for tests and accessibility
+        item.setData(TwoLineDelegate.TITLE, m.get("id") or "(new model)")
+        item.setData(TwoLineDelegate.DETAIL, self._detail(m))
 
     def _refresh_list(self) -> None:
         row = self.model_list.currentRow()
         self.model_list.blockSignals(True)
         self.model_list.clear()
         for m in self.models:
-            self.model_list.addItem(QListWidgetItem(self._label(m)))
+            item = QListWidgetItem()
+            self._set_item(item, m)
+            self.model_list.addItem(item)
         self.model_list.blockSignals(False)
         if self.models:
             self.model_list.setCurrentRow(min(max(row, 0), len(self.models) - 1))
@@ -412,6 +425,9 @@ class OptionsDialog(QDialog):
         for c, sb in self.m_caps.items():
             sb.setValue(int(caps.get(c, 0)))
         self.m_args.setText(shlex.join(str(a) for a in m.get("args") or []))
+        for edit in (self.m_id, self.m_desc, self.m_repo, self.m_file, self.m_mmproj, self.m_args,
+                     self.m_path.edit, self.m_mmproj_path.edit):
+            edit.setCursorPosition(0)  # show the start of long values
         local = bool(m.get("path")) and not m.get("repo")
         (self.src_local if local else self.src_hf).setChecked(True)
         self._loading_form = False
@@ -452,7 +468,7 @@ class OptionsDialog(QDialog):
             self.m_args.setStyleSheet("color: #d9480f")  # unbalanced quotes; keep the last good args
         item = self.model_list.currentItem()
         if item:
-            item.setText(self._label(m))
+            self._set_item(item, m)
         self._update_download_state()
 
     def _add_model(self) -> None:
@@ -529,18 +545,20 @@ class OptionsDialog(QDialog):
             self.dl_state.setText(str(e))
             self.dl_btn.setEnabled(False)
             return
+        self.dl_state.setToolTip(str(files.model))  # the full path; the label shows the file name
         if downloading:
-            self.dl_state.setText(f"Downloading to {local_dir(spec, self._models_dir())}…")
+            self.dl_state.setText(f"Downloading {files.model.name}…")
+            self.dl_state.setToolTip(str(local_dir(spec, self._models_dir())))
             self.dl_btn.setEnabled(False)
         elif is_downloaded(spec, self._models_dir()):
-            self.dl_state.setText(f"Downloaded: {files.model}")
+            self.dl_state.setText(f"Downloaded: {files.model.name}")
             self.dl_btn.setEnabled(False)
         elif spec.repo:
             size = f" (about {spec.size_mb / 1024:.1f} GB)" if spec.size_mb else ""
             self.dl_state.setText(f"Not downloaded{size}.")
             self.dl_btn.setEnabled(True)
         else:
-            self.dl_state.setText(f"Missing: {files.model}")
+            self.dl_state.setText(f"Missing: {files.model.name}")
             self.dl_btn.setEnabled(False)
 
     def _download(self) -> None:
@@ -550,7 +568,7 @@ class OptionsDialog(QDialog):
         models_dir = self._models_dir()
         self._downloads[spec.id] = {"dir": local_dir(spec, models_dir), "total_mb": spec.size_mb or 0}
         self._update_download_state()
-        self.model_list.currentItem().setText(self._label(self.current))
+        self._set_item(self.model_list.currentItem(), self.current)
 
         def run():
             try:

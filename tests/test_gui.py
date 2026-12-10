@@ -384,3 +384,5 @@ def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
     assert reg.get("qwen3-coder-30b-a3b").args == ["-ngl", "99", "--n-cpu-moe", "99"]
     assert reg.get("tiny").path == Path("D:/m/tiny.gguf")
     assert "# Model registry." in (tmp_path / "models.yaml").read_text(encoding="utf-8")
+    text = (tmp_path / "harness.yaml").read_text(encoding="utf-8")
+    assert "idle_ttl_s: 900\n" in text and "startup_timeout_s: 600\n" in text  # not rewritten as 900.0
