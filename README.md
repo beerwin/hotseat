@@ -45,7 +45,7 @@ winget install astral-sh.uv
 cd E:\SoftwareProjects\llm\local-model-harness
 uv sync
 uv run harness models              :: what's registered and downloaded
-uv run harness pull router qwen3.5-9b
+uv run harness pull --all          :: ~47 GB; or pick: harness pull router qwen3.5-35b-a3b
 uv run harness serve
 ```
 
@@ -57,6 +57,17 @@ minutes for the large ones. Files go to `models_dir` (default `E:\models\gguf`).
 
 **Claude Code:** run `scripts\claude-local.cmd`. It starts the harness if it isn't running, then launches
 `claude` with `ANTHROPIC_BASE_URL` pointing at the harness and `--model auto`.
+
+A local model can take minutes to read Claude Code's long prompt, and llama-server sends nothing until
+it is done. Claude Code gives up on a silent stream (5 minutes by default) and retries from scratch, so
+the harness answers streamed requests at once and sends a keepalive every `stream_keepalive_s`
+(Anthropic `ping` events, SSE comments for OpenAI) until the model speaks. The launcher also raises
+`API_TIMEOUT_MS` and `CLAUDE_STREAM_IDLE_TIMEOUT_MS`. Because the 200 status goes out before the backend
+answers, a backend failure on a streamed request arrives as an SSE `error` event.
+
+The launcher also tells Claude Code the context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS=65536`, the MoE
+models' context) and caps output at 8k tokens. Claude Code's own system prompt is ~18k tokens; with a
+smaller window it compacts after almost every turn, and every compaction re-reads the whole prompt.
 
 **OpenAI-compatible tools:** base URL `http://127.0.0.1:8642/v1`, any API key, model `auto`.
 
@@ -84,9 +95,11 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 - `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
   vision), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
 
-The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, a 9B general
-model fully on the GPU, and two 30B-class MoE models whose expert weights stay in RAM (`--n-cpu-moe`).
-Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware.
+The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, two 30B-class
+MoE models whose expert weights stay in RAM (`--n-cpu-moe`) while attention and the KV cache sit on the
+GPU, and a 9B that fits entirely on the GPU as a fallback for machines without the RAM.
+Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware; `scripts/bench.py` measures a model through
+the running harness, and `llama-bench` (shipped with llama.cpp) compares raw settings quickly.
 
 ## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
 
@@ -94,9 +107,18 @@ Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware.
   dies with it (Event Viewer → System, event 4101 from "Display"). Long prompts with the default batch size
   did that on the M4000, so GPU models use a smaller physical batch (`-ub 128`). If a backend crashes,
   the harness returns a 502 with the end of its log, and the next request starts it again.
-- **Speed.** The 9B runs at roughly 13 tokens/s generation and 20–40 tokens/s prompt processing (Vulkan on
-  Maxwell has no fp16 or matrix cores). Short chats are fine. Claude Code's first request is a ~14k-token
-  prompt, which takes several minutes to process.
+- **Speed** (`scripts/bench.py`, prompt speed at ~3k / ~15k tokens):
+
+  | model | load | generation | prompt 3k | prompt 15k | VRAM |
+  |---|---|---|---|---|---|
+  | qwen3.5-35b-a3b | 17 s | 10 tok/s | 78 tok/s | 57 tok/s | ~5.5 GB |
+  | qwen3-coder-30b-a3b | 12 s | 10 tok/s | 72 tok/s | 40 tok/s | ~4.7 GB |
+  | qwen3.5-9b | 11 s | 11 tok/s | 26 tok/s | 21 tok/s | ~7 GB |
+
+  Vulkan on Maxwell has no fp16 or matrix cores, so the 24 CPU cores beat the GPU on the MoE experts.
+  `--no-op-offload` keeps them on the CPU for prompts too: without it llama.cpp copies the expert
+  weights over PCIe for every batch, and prompts ran at 18 tok/s instead of 72. Claude Code's first
+  request is a ~15k-token prompt, so it takes 4–6 minutes on the MoE models; later turns reuse the cache.
 - **Thinking.** Qwen3.5 models think before answering by default. The router has `--reasoning off`. For a
   main model, add `--reasoning off` to its `args`, or send `"chat_template_kwargs": {"enable_thinking": false}`
   per request.

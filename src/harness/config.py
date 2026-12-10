@@ -29,6 +29,9 @@ class HarnessConfig(BaseModel):
     backend_host: str = "127.0.0.1"
 
     startup_timeout_s: float = 600
+    # While a streamed request waits (model load, long prompt), send a keepalive this often so
+    # clients don't time out: llama-server sends nothing until the prompt is processed.
+    stream_keepalive_s: float = 10
     idle_ttl_s: float = 900
     vram_budget_mb: int = 7500
     auto_download: bool = False

@@ -8,14 +8,14 @@ import itertools
 import json
 import logging
 import time
+from typing import AsyncIterator, Awaitable, Callable
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.background import BackgroundTask
 
 from ..config import HarnessConfig
-from ..manager import ModelManager
+from ..manager import Lease, ModelManager
 from ..registry import CAPABILITIES, Registry
 from ..router import (
     BadRoute,
@@ -38,9 +38,113 @@ def error_response(fmt: str, status: int, message: str, etype: str = "api_error"
     return JSONResponse(body, status_code=status)
 
 
+class UpstreamError(Exception):
+    def __init__(self, status: int, message: str, etype: str = "api_error"):
+        super().__init__(message)
+        self.status, self.message, self.etype = status, message, etype
+
+
+# SSE keepalives: Anthropic clients skip `ping` events; OpenAI clients ignore comment lines.
+_PING = {
+    "anthropic": b'event: ping\ndata: {"type": "ping"}\n\n',
+    "openai": b": keepalive\n\n",
+}
+
+
+def _sse_error(fmt: str, message: str, etype: str = "api_error") -> bytes:
+    if fmt == "anthropic":
+        data = {"type": "error", "error": {"type": etype, "message": message}}
+        return f"event: error\ndata: {json.dumps(data)}\n\n".encode()
+    return f"data: {json.dumps({'error': {'message': message, 'type': etype}})}\n\n".encode()
+
+
+async def keepalive_stream(
+    fmt: str,
+    open_upstream: Callable[[], Awaitable[tuple[Lease, httpx.Response]]],
+    mgr: ModelManager,
+    interval: float,
+) -> AsyncIterator[bytes]:
+    """Relay a backend SSE stream, sending a keepalive whenever it has been silent for `interval`
+    seconds, including before it starts (model load, prompt processing). Keepalives only go
+    between events, never inside one. Errors after the 200 is sent become SSE error events."""
+    ping = _PING[fmt]
+    start = asyncio.ensure_future(open_upstream())
+    lease: Lease | None = None
+    resp: httpx.Response | None = None
+    nxt: asyncio.Future | None = None
+    try:
+        while not (await asyncio.wait({start}, timeout=interval))[0]:
+            yield ping
+        try:
+            lease, resp = start.result()
+        except UpstreamError as e:
+            yield _sse_error(fmt, e.message, e.etype)
+            return
+        if resp.status_code != 200:
+            text = (await resp.aread()).decode("utf-8", "replace")
+            try:
+                err = json.loads(text).get("error", {})
+                message = err.get("message", text) if isinstance(err, dict) else str(err)
+            except (ValueError, AttributeError):
+                message = text
+            yield _sse_error(fmt, f"backend returned {resp.status_code}: {message}"[:2000])
+            return
+        chunks = resp.aiter_raw().__aiter__()
+        tail = b"\n\n"
+        while True:
+            nxt = nxt or asyncio.ensure_future(chunks.__anext__())
+            if not (await asyncio.wait({nxt}, timeout=interval))[0]:
+                if tail.endswith(b"\n\n"):
+                    yield ping
+                continue
+            try:
+                chunk = nxt.result()
+            except StopAsyncIteration:
+                break
+            nxt = None
+            if chunk:
+                tail = (tail + chunk)[-2:]
+                yield chunk
+    finally:
+        if nxt is not None and not nxt.done():
+            nxt.cancel()
+        if start.done():
+            if lease is None and not start.cancelled() and start.exception() is None:
+                lease, resp = start.result()
+            # Shielded: if the client disconnected, this task is being cancelled, but the backend
+            # response must still be closed and the lease released.
+            await asyncio.shield(asyncio.ensure_future(_close(mgr, lease, resp)))
+        else:
+            # Client left while the model was loading: let the load finish, then free the lease.
+            start.add_done_callback(_release_when_done(mgr))
+
+
+async def _close(mgr: ModelManager, lease: Lease | None, resp: httpx.Response | None) -> None:
+    if resp is not None:
+        await resp.aclose()
+    if lease is not None:
+        await mgr.release(lease)
+
+
+def _release_when_done(mgr: ModelManager):
+    def callback(task: asyncio.Future) -> None:
+        if not task.cancelled() and task.exception() is None:
+            asyncio.ensure_future(_close(mgr, *task.result()))
+    return callback
+
+
+def _quiet_connection_resets(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+    """Windows' proactor loop logs a traceback whenever a client resets its socket (curl health
+    checks do). Nothing is wrong when that happens, so don't log it."""
+    if isinstance(context.get("exception"), ConnectionResetError):
+        return
+    loop.default_exception_handler(context)
+
+
 def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager | None = None) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
+        asyncio.get_running_loop().set_exception_handler(_quiet_connection_resets)
         http = httpx.AsyncClient(timeout=httpx.Timeout(connect=10, read=None, write=60, pool=None))
         mgr = manager or ModelManager(cfg, registry)
         classifier = Classifier(mgr, http, cfg.classifier_timeout_s) if cfg.classifier else None
@@ -93,51 +197,47 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
             "X-Harness-Route": f"{decision.source}:{decision.capability or '-'}",
         }
 
-        try:
-            lease = await mgr.acquire(decision.model_id)
-        except Exception as e:
-            log.exception("could not load %s", decision.model_id)
-            return error_response(fmt, 503, f"could not load {decision.model_id}: {e}", "overloaded_error")
-        wait_s = time.monotonic() - t0
-        if wait_s > 1:
-            log.info("%s ready after %.1fs", decision.model_id, wait_s)
-
         normalize = normalize_anthropic if fmt == "anthropic" else normalize_openai
         upstream = dict(normalize(body), model=decision.model_id)
-        try:
-            resp = await http.send(http.build_request("POST", lease.base_url + path, json=upstream), stream=True)
-        except httpx.HTTPError as e:
-            await mgr.release(lease)
-            await asyncio.sleep(0.5)  # let a crashing process finish exiting
-            detail = mgr.crash_report(decision.model_id) or f"{type(e).__name__}: {e}"
-            log.error("%s backend error: %s", decision.model_id, detail)
-            return error_response(fmt, 502, f"{decision.model_id} backend error: {detail}")
 
-        async def cleanup() -> None:
-            await resp.aclose()
-            await mgr.release(lease)
+        async def open_upstream() -> tuple[Lease, httpx.Response]:
+            """Load the model and send the request. Raises UpstreamError with a status and message."""
+            try:
+                lease = await mgr.acquire(decision.model_id)
+            except Exception as e:
+                log.exception("could not load %s", decision.model_id)
+                raise UpstreamError(503, f"could not load {decision.model_id}: {e}", "overloaded_error") from e
+            wait_s = time.monotonic() - t0
+            if wait_s > 1:
+                log.info("%s ready after %.1fs", decision.model_id, wait_s)
+            try:
+                req = http.build_request("POST", lease.base_url + path, json=upstream)
+                return lease, await http.send(req, stream=True)
+            except httpx.HTTPError as e:
+                await mgr.release(lease)
+                await asyncio.sleep(0.5)  # let a crashing process finish exiting
+                detail = mgr.crash_report(decision.model_id) or f"{type(e).__name__}: {e}"
+                log.error("%s backend error: %s", decision.model_id, detail)
+                raise UpstreamError(502, f"{decision.model_id} backend error: {detail}") from e
 
-        media_type = resp.headers.get("content-type")
         if not body.get("stream"):
+            try:
+                lease, resp = await open_upstream()
+            except UpstreamError as e:
+                return error_response(fmt, e.status, e.message, e.etype)
             try:
                 content = await resp.aread()
             finally:
-                await cleanup()
-            return Response(content, status_code=resp.status_code, media_type=media_type, headers=headers)
+                await resp.aclose()
+                await mgr.release(lease)
+            return Response(content, status_code=resp.status_code,
+                            media_type=resp.headers.get("content-type"), headers=headers)
 
-        async def relay():
-            try:
-                async for chunk in resp.aiter_raw():
-                    yield chunk
-            finally:
-                await cleanup()
-
+        # Streaming: answer at once and keep the client alive until the backend speaks.
         return StreamingResponse(
-            relay(),
-            status_code=resp.status_code,
-            media_type=media_type or "text/event-stream",
+            keepalive_stream(fmt, open_upstream, mgr, cfg.stream_keepalive_s),
+            media_type="text/event-stream",
             headers=headers,
-            background=BackgroundTask(cleanup),  # in case the stream never starts
         )
 
     @app.post("/v1/chat/completions")
@@ -158,8 +258,11 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
 
     @app.get("/v1/models")
     async def models():
-        ids = ["auto", *(f"auto:{c}" for c in CAPABILITIES), *registry.models]
-        return {"object": "list", "data": [{"id": i, "object": "model", "owned_by": "harness"} for i in ids]}
+        data = [{"id": i, "object": "model", "owned_by": "harness"}
+                for i in ["auto", *(f"auto:{c}" for c in CAPABILITIES)]]
+        data += [{"id": m.id, "object": "model", "owned_by": "harness", "role": m.role,
+                  "ctx": m.ctx, "capabilities": m.capabilities} for m in registry.models.values()]
+        return {"object": "list", "data": data}
 
     @app.get("/health")
     async def health():

@@ -2,7 +2,8 @@
 
 Extra flags: --fake-fail (exit at once), --fake-startup-delay S (report "loading" for S seconds),
 --fake-crash-on-request (die on the first chat request, like a GPU reset).
-Request field "fake_delay" makes a completion take that many seconds.
+Request field "fake_delay" makes a completion take that many seconds (before any response bytes, as
+llama-server does while it processes a prompt); "fake_status" makes it fail with that HTTP status.
 The classifier request (system prompt "You route tasks...") answers with the capability named by "[cap:x]" in the prompt.
 """
 
@@ -87,6 +88,9 @@ async def chat(request: Request):
 async def messages(request: Request):
     body = await request.json()
     await asyncio.sleep(float(body.get("fake_delay", 0)))
+    if body.get("fake_status"):
+        return JSONResponse({"error": {"code": body["fake_status"], "message": "the request exceeds the available context size"}},
+                            status_code=int(body["fake_status"]))
     content = f"{args.alias}: {last_user_text(body.get('messages', []))}"
     msg = {"id": "msg_fake", "type": "message", "role": "assistant", "model": args.alias,
            "content": [{"type": "text", "text": content}], "stop_reason": "end_turn",

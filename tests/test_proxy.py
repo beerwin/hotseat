@@ -74,8 +74,9 @@ def test_errors_use_client_format(tmp_path, registry):
 
 def test_models_and_count_tokens(tmp_path, registry):
     with client(tmp_path, registry) as c:
-        ids = [m["id"] for m in c.get("/v1/models").json()["data"]]
-        assert {"auto", "auto:code", "general", "router"} <= set(ids)
+        data = {m["id"]: m for m in c.get("/v1/models").json()["data"]}
+        assert {"auto", "auto:code", "general", "router"} <= set(data)
+        assert data["coder"]["capabilities"]["code"] == 9 and data["router"]["role"] == "router"
         n = c.post("/v1/messages/count_tokens", json={"messages": [{"role": "user", "content": "x" * 300}]})
         assert n.json()["input_tokens"] == 100
 
@@ -92,3 +93,82 @@ def test_backend_crash_is_reported(tmp_path):
         assert r.status_code == 502
         msg = r.json()["error"]["message"]
         assert "exited with code" in msg and "device lost" in msg
+
+
+def test_connection_resets_are_not_logged():
+    from harness.api.app import _quiet_connection_resets
+
+    class Loop:
+        seen = []
+
+        def default_exception_handler(self, context):
+            self.seen.append(context)
+
+    loop = Loop()
+    _quiet_connection_resets(loop, {"exception": ConnectionResetError(10054, "reset")})
+    assert loop.seen == []
+    _quiet_connection_resets(loop, {"exception": ValueError("real")})
+    assert len(loop.seen) == 1
+
+
+def test_slow_stream_gets_keepalives(tmp_path, registry):
+    """llama-server sends nothing while it reads a long prompt; clients must still see bytes."""
+    with client(tmp_path, registry, stream_keepalive_s=0.2) as c:
+        body = {"model": "general", "max_tokens": 50, "stream": True, "fake_delay": 1.2,
+                "messages": [{"role": "user", "content": "hi"}]}
+        with c.stream("POST", "/v1/messages", json=body) as r:
+            assert r.status_code == 200 and r.headers["x-harness-model"] == "general"
+            text = "".join(r.iter_text())
+        events = [line[7:] for line in text.splitlines() if line.startswith("event: ")]
+        assert events[0] == "ping" and events.count("ping") >= 3
+        assert events[events.index("message_start") - 1] == "ping" and events[-1] == "message_stop"
+        assert c.get("/harness/status").json()["inflight"] == 0
+
+        with c.stream("POST", "/v1/chat/completions", json={
+                "model": "general", "stream": True, "fake_delay": 0.7,
+                "messages": [{"role": "user", "content": "hi"}]}) as r:
+            text = "".join(r.iter_text())
+        assert text.startswith(": keepalive\n\n") and text.rstrip().endswith("data: [DONE]")
+
+
+def test_stream_errors_become_events(tmp_path, registry):
+    with client(tmp_path, registry, stream_keepalive_s=0.2) as c:
+        with c.stream("POST", "/v1/messages", json={
+                "model": "general", "max_tokens": 50, "stream": True, "fake_status": 400,
+                "messages": [{"role": "user", "content": "hi"}]}) as r:
+            text = "".join(r.iter_text())
+        assert "event: error" in text and "backend returned 400" in text and "context size" in text
+        assert c.get("/harness/status").json()["inflight"] == 0
+
+
+def test_stream_crash_becomes_error_event(tmp_path):
+    from harness.registry import ModelSpec
+
+    from conftest import make_registry
+
+    reg = make_registry(tmp_path, [ModelSpec(id="crashy", path=tmp_path / "dummy.gguf",
+                                             capabilities={"chat": 1}, args=["--fake-crash-on-request"])])
+    with client(tmp_path, reg) as c:
+        with c.stream("POST", "/v1/chat/completions", json={
+                "model": "crashy", "stream": True, "messages": [{"role": "user", "content": "x"}]}) as r:
+            text = "".join(r.iter_text())
+        assert '"error"' in text and "device lost" in text
+
+
+def test_client_leaving_mid_wait_frees_the_model(tmp_path, registry):
+    import time
+
+    with client(tmp_path, registry, stream_keepalive_s=0.2) as c:
+        with c.stream("POST", "/v1/messages", json={
+                "model": "general", "max_tokens": 50, "stream": True, "fake_delay": 1.5,
+                "messages": [{"role": "user", "content": "hi"}]}) as r:
+            first = next(r.iter_bytes())
+            assert first.startswith(b"event: ping")
+        deadline = time.monotonic() + 5
+        while c.get("/harness/status").json()["inflight"] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert c.get("/harness/status").json()["inflight"] == 0
+        # and the model still serves the next request
+        r = c.post("/v1/messages", json={"model": "general", "max_tokens": 5,
+                                         "messages": [{"role": "user", "content": "again"}]})
+        assert r.status_code == 200

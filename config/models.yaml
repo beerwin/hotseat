@@ -7,6 +7,10 @@
 # vram_mb: rough VRAM the model needs on the GPU, checked against vram_budget_mb.
 # args: extra llama-server arguments. -ngl = layers on the GPU (0 = CPU only);
 #   --n-cpu-moe N keeps the expert weights of the first N layers in system RAM.
+#   --no-op-offload computes those CPU-resident weights on the CPU for prompts too, instead of
+#   copying them to the GPU for every batch (2-4x faster prompts here: PCIe is the bottleneck).
+#   -t / -tb: threads for generation / prompt processing (generation is memory-bound and
+#   prefers one thread per core; prompts like every logical core).
 # Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have.
 
 models:
@@ -19,28 +23,31 @@ models:
     ctx: 16384
     vram_mb: 0
     capabilities: {chat: 3, tools: 2}
-    args: [-ngl, 0, --threads, 8, --reasoning, "off"]  # no thinking: short, fast answers
+    args: [-ngl, 0, --no-op-offload, -t, 24, --reasoning, "off"]  # no thinking: short, fast answers
 
   - id: qwen3.5-9b
-    description: General model, entirely on the GPU. Fast; sees images through its mmproj.
+    description: General model, entirely on the GPU; sees images through its mmproj. Fallback for machines without the RAM for the MoE models.
     repo: unsloth/Qwen3.5-9B-GGUF
     file: Qwen3.5-9B-Q4_K_M.gguf
     mmproj: mmproj-F16.gguf
     size_mb: 6293
     ctx: 32768
     vram_mb: 7200
-    capabilities: {chat: 8, reasoning: 6, code: 5, vision: 6, tools: 6}
+    # Measured on the M4000: same generation speed as the MoE models, but 2-3x slower prompts.
+    capabilities: {chat: 7, reasoning: 6, code: 5, vision: 6, tools: 6}
     args: [-ngl, 99, -ub, 128]
 
   - id: qwen3-coder-30b-a3b
-    description: MoE coding model. Attention on the GPU, experts in system RAM.
+    description: MoE coding model. Attention and KV cache on the GPU, experts in system RAM.
     repo: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
     file: Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
     size_mb: 17697
     ctx: 65536
-    vram_mb: 4500
+    vram_mb: 5000
     capabilities: {code: 9, tools: 8, chat: 5, reasoning: 5}
-    args: [-ngl, 99, --n-cpu-moe, 99]
+    # 48 full-attention layers: an f16 KV cache for 64k tokens would take 6 GB, so it is q8_0.
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 1024, -t, 24, -tb, 46,
+           -fa, "on", -ctk, q8_0, -ctv, q8_0]
 
   - id: qwen3.5-35b-a3b
     description: Largest general model (MoE, experts in RAM). Best reasoning; sees images.
@@ -50,5 +57,5 @@ models:
     size_mb: 21854
     ctx: 65536
     vram_mb: 5500
-    capabilities: {reasoning: 9, chat: 7, code: 7, vision: 8, tools: 8}
-    args: [-ngl, 99, --n-cpu-moe, 99]
+    capabilities: {reasoning: 9, chat: 8, code: 7, vision: 8, tools: 8}
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 1024, -t, 24, -tb, 46]

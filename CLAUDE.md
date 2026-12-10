@@ -10,12 +10,14 @@ swapping `llama-server` processes as needed. See README.md for behaviour and con
 - `src/harness/backend/`: one `LlamaServer` process per model; `procutil` ties children to the harness.
 - `src/harness/manager.py`: `ModelManager`; pinned router slot plus one main slot, leases, swap and idle unload.
 - `src/harness/router/`: `features` (parse requests), `rules`, `classifier` (router model), `policy`, `session`; `Router.decide` combines them.
-- `src/harness/api/app.py`: endpoints and streaming pass-through.
+- `src/harness/api/app.py`: endpoints; streaming pass-through with keepalives (`keepalive_stream`).
+- `scripts/bench.py`: speed/tool/vision check of models through a running harness.
 - `src/harness/cli.py`: `harness serve | models | pull | route | status`.
 
 ## Running
 - The harness runs on **Windows**: the winget `llama-server.exe` (Vulkan) is the working GPU path for the Quadro M4000. WSL CUDA can't be used (CUDA 13 dropped Maxwell).
 - From WSL, run through Windows uv in the project folder:
   `cd /mnt/e/SoftwareProjects/llm/local-model-harness && timeout 300 cmd.exe /c "uv run pytest -q"`
-- Tests use `tests/fake_llama_server.py` (same flags as llama-server, plus `--fake-fail` / `--fake-startup-delay`), so no GPU is needed.
+- Tests use `tests/fake_llama_server.py` (same flags as llama-server, plus `--fake-fail` / `--fake-startup-delay` / `--fake-crash-on-request`; request fields `fake_delay` / `fake_status`), so no GPU is needed.
 - Always bound test runs with `timeout`.
+- Tune model args with `llama-bench.exe` (in the winget llama.cpp folder) before editing models.yaml; it is much faster than going through the harness.

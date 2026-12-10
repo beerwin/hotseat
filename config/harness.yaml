@@ -18,6 +18,7 @@ idle_ttl_s: 900
 # true: a request that needs a missing model downloads it first (can take many minutes).
 auto_download: false
 startup_timeout_s: 600
+stream_keepalive_s: 10       # ping streaming clients while the model loads / reads the prompt
 preload_router: true
 
 # Routing
