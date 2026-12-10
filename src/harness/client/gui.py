@@ -1,16 +1,16 @@
 """Native desktop client (Qt / PySide6) for the harness.
 
-    uv run harness gui [WORKSPACE] [--url http://127.0.0.1:8642]
+    uv run harness gui [WORKSPACE] [--url http://127.0.0.1:8642] [--no-start]
 
-Left: the workspace's files. Middle: the chat, with a review panel for each change the model wants
-to make. Right: files you open, editable and saveable.
+Left: the workspace's files and its saved chats. Middle: the chat (every output line shows its
+status, elapsed time and speed), with a review panel for each change the model wants to make.
+Right: files you open, editable and saveable.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -21,14 +21,12 @@ from pathlib import Path
 import httpx
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QColor, QFontDatabase, QKeySequence, QShortcut, QTextDocument,
-    QSyntaxHighlighter, QTextCharFormat,
+    QAction, QColor, QFontDatabase, QKeySequence, QShortcut, QSyntaxHighlighter, QTextCharFormat,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QTabWidget,
-    QTextBrowser,
-    QToolBar, QTreeView, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QSizePolicy, QSplitter, QTabWidget, QToolBar, QTreeView, QVBoxLayout, QWidget,
 )
 
 try:
@@ -37,11 +35,16 @@ except ImportError:  # moved to QtGui in some builds
     from PySide6.QtGui import QFileSystemModel
 
 from .agent import (
-    WRITE_TOOLS, Agent, ContentReplaced, Event, Finished, ReasoningDelta, RequestStarted, Routed, Stats,
-    TextDelta,
-    ToolFinished, ToolStarted,
+    WRITE_TOOLS, Agent, CompactProgress, Compacted, Compacting, ContentReplaced, Event, Finished,
+    ReasoningDelta, RequestStarted, Routed, Stats, TextDelta, ToolCallDelta, ToolFinished, ToolStarted,
 )
+from .history import ChatStore, new_chat_id, title_for
+from .transcript import FAILED, WORKING, Entry, Transcript, render
 from .workspace import Change, Workspace, WorkspaceError
+
+# Client settings (QSettings keys) and their defaults.
+CLIENT_DEFAULTS = {"client/max_tokens": 4096, "client/compact_percent": 75, "client/reopen_last_chat": True}
+
 
 def default_url() -> str:
     """$HARNESS_URL, else the host and port in harness.yaml."""
@@ -57,82 +60,17 @@ def default_url() -> str:
 
 
 DEFAULT_URL = default_url()
-_MD_FEATURES = QTextDocument.MarkdownFeature(
-    QTextDocument.MarkdownFeature.MarkdownDialectGitHub.value | QTextDocument.MarkdownFeature.MarkdownNoHTML.value)
 
 
-# ---- transcript -------------------------------------------------------------
-
-@dataclass
-class Entry:
-    kind: str                 # user | assistant | tool | error | info
-    text: str = ""
-    reasoning: str = ""
-    header: str = ""
-    tool: dict = field(default_factory=dict)
-
-
-def _tool_label(name: str, args: dict) -> str:
-    target = args.get("path") or args.get("pattern") or ""
-    if name == "search_files" and args.get("path"):
-        target = f"{args['pattern']} in {args['path']}"
-    return f"{name} {target}".strip()
-
-
-_MD_SPECIAL = "\\`*_[]<>#|~"
-
-
-def md_escape(text: str) -> str:
-    return "".join("\\" + c if c in _MD_SPECIAL else c for c in text)
-
-
-def md_plain(text: str) -> str:
-    """Escape text so Markdown shows it as written (no headings, lists or emphasis)."""
-    lines = []
-    for line in text.splitlines():
-        line = md_escape(line.strip())
-        if re.match(r"[-+]\s", line):
-            line = "\\" + line
-        else:  # "1. x" -> "1\. x"
-            line = re.sub(r"^(\d+)([.)])(\s)", r"\1\\\2\3", line)
-        lines.append(line)
-    return "\n".join(lines)
-
-
-def render_markdown(entries: list[Entry], live: bool = False) -> str:
-    """`live`: the last entry is still streaming, so its reasoning is shown in full."""
-    parts: list[str] = []
-    for n, e in enumerate(entries):
-        if e.kind == "user":
-            parts.append("---\n\n**You**\n\n" + e.text)
-        elif e.kind == "assistant":
-            block = []
-            if e.header:
-                block.append(e.header)
-            if e.reasoning.strip():
-                thought = e.reasoning.strip()
-                if live and n == len(entries) - 1:
-                    if len(thought) > 700:
-                        thought = "…" + thought[-700:]
-                    block.append("\n".join("> " + line for line in md_plain(thought).splitlines() if line))
-                else:  # finished: one line, so the answer stands out
-                    words = len(thought.split())
-                    first = " ".join(thought.split()[:24])
-                    block.append(f"> *Thought ({words} words): {md_plain(first)}…*")
-            if e.text:
-                block.append(e.text)
-            if block:
-                parts.append("\n\n".join(block))
-        elif e.kind == "tool":
-            t = e.tool
-            state = t.get("summary") or "running…"
-            mark = "✓" if t.get("ok") else ("✗" if "ok" in t else "…")
-            parts.append(f"{mark} `{_tool_label(t['name'], t.get('args', {}))}` — {md_escape(state)}")
-        elif e.kind == "error":
-            parts.append(f"**Error:** {md_escape(e.text)}")
-        else:
-            parts.append(f"*{e.text}*")
-    return "\n\n".join(parts)
+def client_setting(settings: QSettings, key: str):
+    default = CLIENT_DEFAULTS[key]
+    v = settings.value(key, default)
+    if isinstance(default, bool):
+        return v if isinstance(v, bool) else str(v).lower() in ("true", "1", "yes")
+    try:
+        return type(default)(v)
+    except (TypeError, ValueError):
+        return default
 
 
 class DiffHighlighter(QSyntaxHighlighter):
@@ -194,7 +132,8 @@ class Editor(QPlainTextEdit):
 class MainWindow(QMainWindow):
     def __init__(self, base_url: str | None = None, workspace: str | None = None, *,
                  http: httpx.Client | None = None, settings: QSettings | None = None,
-                 poll_ms: int = 3000, auto_start: bool = True, config_path: str | Path | None = None):
+                 poll_ms: int = 3000, auto_start: bool = True, config_path: str | Path | None = None,
+                 chat_store: ChatStore | None = None):
         super().__init__()
         self._url_given = base_url is not None
         self.base_url = (base_url or default_url()).rstrip("/")
@@ -202,6 +141,9 @@ class MainWindow(QMainWindow):
         self.auto_start = auto_start
         self.http = http or httpx.Client(timeout=httpx.Timeout(10, read=None))
         self.settings = settings or QSettings("local-model-harness", "client")
+        self.store = chat_store or ChatStore()
+        self.chat_id: str | None = None
+        self.model_ctx: dict[str, int] = {}
         self.bridge = Bridge()
         self.bridge.event.connect(self._on_event)
         self.bridge.approval.connect(self._on_approval)
@@ -217,12 +159,11 @@ class MainWindow(QMainWindow):
         self.harness_proc: subprocess.Popen | None = None
         self._auto_approve = False
         self._dirty = False
-        self._wait_started: float | None = None
-        self._routed_model = ""
-        self._step_header_shown = False
+        self._step: Entry | None = None        # the model output line receiving tokens
+        self._compact_entry: Entry | None = None
+        self._route = ("", "")                 # (model, route) of the current turn
         self._models_loaded = False
         self._polling = False
-        self._last_stats = ""
         self._auto_started = False
         self._restarting = False
 
@@ -234,6 +175,8 @@ class MainWindow(QMainWindow):
         self._render_timer.start()
         self._clock = QTimer(self, interval=1000, timeout=self._tick)
         self._clock.start()
+        self._anim = QTimer(self, interval=60, timeout=self._animate)
+        self._anim.start()
         self._poll_timer = QTimer(self, interval=poll_ms, timeout=self._poll)
         self._poll_timer.start()
         QTimer.singleShot(0, self._poll)
@@ -241,6 +184,10 @@ class MainWindow(QMainWindow):
         folder = workspace or self.settings.value("workspace", "")
         if folder and Path(folder).is_dir():
             self.set_workspace(folder)
+            last = self.settings.value("last_chat", "")
+            if last and client_setting(self.settings, "client/reopen_last_chat"):
+                if any(c.id == last for c in self.store.list(str(self.workspace.root))):
+                    self.open_chat(last)
         else:
             self._info("Open a folder to start. The model can read and change files only inside it.")
         self._update_buttons()
@@ -277,7 +224,7 @@ class MainWindow(QMainWindow):
         self.start_btn.hide()
         tb.addWidget(self.start_btn)
 
-        # files
+        # files and chats
         self.fs_model = QFileSystemModel(self)
         self.fs_model.setReadOnly(True)
         self.tree = QTreeView(headerHidden=True)
@@ -287,9 +234,16 @@ class MainWindow(QMainWindow):
         self.tree.doubleClicked.connect(self._open_index)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.chat_list = QListWidget()
+        self.chat_list.itemClicked.connect(lambda item: self.open_chat(item.data(Qt.UserRole)))
+        self.chat_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.chat_list.customContextMenuRequested.connect(self._chat_menu)
+        self.left_tabs = QTabWidget(documentMode=True)
+        self.left_tabs.addTab(self.tree, "Files")
+        self.left_tabs.addTab(self.chat_list, "Chats")
 
         # chat
-        self.transcript = QTextBrowser(openExternalLinks=True)
+        self.transcript = Transcript()
         self.transcript.setFrameShape(QFrame.NoFrame)
         self.transcript.document().setDocumentMargin(14)
 
@@ -323,9 +277,13 @@ class MainWindow(QMainWindow):
         self.input.submitted.connect(self.send)
         self.send_btn = QPushButton("Send", clicked=self.send)
         self.stop_btn = QPushButton("Stop", clicked=self.stop)
+        self.compact_btn = QPushButton("Compact", clicked=self.compact_now)
+        self.compact_btn.setToolTip("Summarise the older part of this chat so it takes less of the model's "
+                                    "context. Happens automatically at the threshold set in Options.")
         buttons = QVBoxLayout()
         buttons.addWidget(self.send_btn)
         buttons.addWidget(self.stop_btn)
+        buttons.addWidget(self.compact_btn)
         buttons.addStretch(1)
         input_row = QHBoxLayout()
         input_row.addWidget(self.input, 1)
@@ -357,7 +315,7 @@ class MainWindow(QMainWindow):
         self.tabs.hide()
 
         split = QSplitter(Qt.Horizontal)
-        split.addWidget(self.tree)
+        split.addWidget(self.left_tabs)
         split.addWidget(chat)
         split.addWidget(right)
         split.setSizes([260, 640, 500])
@@ -366,6 +324,8 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence.Save, self, activated=self.save_current)
         self.status = self.statusBar()
+        self.context_label = QLabel()
+        self.status.addPermanentWidget(self.context_label)
         self.status.showMessage("Ready")
 
     # ---- workspace -------------------------------------------------------------
@@ -389,17 +349,113 @@ class MainWindow(QMainWindow):
         idx = self.fs_model.setRootPath(str(ws.root))
         self.tree.setRootIndex(idx)
         self.agent = Agent(self.base_url, ws, self._approve, model=self.model_box.currentText(), http=self.http)
+        self._configure_agent()
         self.setWindowTitle(f"{ws.root.name} — Harness")
+        self.chat_id = None
         self.entries = []
         self._info(f"Workspace: `{ws.root}`")
+        self._refresh_chats()
+        self._update_context()
         self._update_buttons()
+
+    def _configure_agent(self) -> None:
+        if not self.agent:
+            return
+        self.agent.max_tokens = client_setting(self.settings, "client/max_tokens")
+        self.agent.compact_threshold = client_setting(self.settings, "client/compact_percent") / 100
+        self.agent.model_ctx = self.model_ctx
 
     def new_chat(self) -> None:
         if self.busy or not self.agent:
             return
         self.agent.reset()
+        self.chat_id = None
         self.entries = []
         self._info(f"New chat. Workspace: `{self.workspace.root}`")
+        self._refresh_chats()
+        self._update_context()
+
+    # ---- saved chats ------------------------------------------------------------
+
+    def _save_chat(self) -> None:
+        if not self.agent or not self.workspace or not any(e.kind == "user" for e in self.entries):
+            return
+        if not self.chat_id:
+            self.chat_id = new_chat_id()
+            first = next(e.text for e in self.entries if e.kind == "user")
+            self._title = title_for(first)
+        try:
+            self.store.save({
+                "id": self.chat_id, "title": getattr(self, "_title", "") or "(untitled)",
+                "workspace": str(self.workspace.root), "model": self.model_box.currentText(),
+                "last_model": self.agent.last_model, "messages": self.agent.messages,
+                "entries": [e.to_dict() for e in self.entries],
+            })
+        except OSError as e:
+            self.status.showMessage(f"Couldn't save the chat: {e}", 8000)
+            return
+        self.settings.setValue("last_chat", self.chat_id)
+        self._refresh_chats()
+
+    def _refresh_chats(self) -> None:
+        self.chat_list.clear()
+        if not self.workspace:
+            return
+        for c in self.store.list(str(self.workspace.root)):
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(c.updated))
+            item = QListWidgetItem(f"{c.title}\n{when}")
+            item.setData(Qt.UserRole, c.id)
+            item.setToolTip(c.title)
+            if c.id == self.chat_id:
+                f = item.font()
+                f.setBold(True)
+                item.setFont(f)
+            self.chat_list.addItem(item)
+
+    def open_chat(self, chat_id: str) -> None:
+        if self.busy or not chat_id or chat_id == self.chat_id and self.entries:
+            return
+        try:
+            data = self.store.load(chat_id)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Open chat", f"Can't read that chat: {e}")
+            return
+        ws = data.get("workspace", "")
+        if not self.workspace or Path(ws).resolve() != self.workspace.root:
+            if not Path(ws).is_dir():
+                QMessageBox.warning(self, "Open chat", f"Its folder no longer exists: {ws}")
+                return
+            self.set_workspace(ws)
+        self.agent.reset()
+        self.agent.messages = data.get("messages", [])
+        self.agent.last_model = data.get("last_model")
+        if data.get("model"):
+            self.model_box.setCurrentText(data["model"])
+        self.entries = [Entry.from_dict(e) for e in data.get("entries", [])]
+        self.chat_id, self._title = chat_id, data.get("title", "")
+        self.settings.setValue("last_chat", chat_id)
+        self._dirty = True
+        self._refresh_chats()
+        self._update_context()
+
+    def _chat_menu(self, pos) -> None:
+        item = self.chat_list.itemAt(pos)
+        if not item:
+            return
+        chat_id = item.data(Qt.UserRole)
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: self.open_chat(chat_id))
+        menu.addAction("Delete", lambda: self.delete_chat(chat_id))
+        menu.exec(self.chat_list.viewport().mapToGlobal(pos))
+
+    def delete_chat(self, chat_id: str) -> None:
+        if QMessageBox.question(self, "Delete chat", "Delete this chat? This can't be undone.") != QMessageBox.Yes:
+            return
+        self.store.delete(chat_id)
+        if chat_id == self.chat_id:
+            self.chat_id = None
+            self.new_chat()
+        self._refresh_chats()
 
     # ---- sending ---------------------------------------------------------------
 
@@ -412,12 +468,22 @@ class MainWindow(QMainWindow):
         if not text or self.busy or not self.agent:
             return
         self.input.clear()
-        self.entries.append(Entry("user", text))
-        self._step_header_shown = False
-        self._last_stats = ""
+        self.entries.append(Entry("user", text, started=time.time()))
+        self._route = ("", "")
         self._dirty = True
-        agent = self.agent
-        self.worker = threading.Thread(target=agent.send, args=(text, self.bridge.event.emit), daemon=True)
+        self._save_chat()
+        self._run(self.agent.send, text)
+
+    def compact_now(self) -> None:
+        if self.busy or not self.agent:
+            return
+        if len(self.agent.messages) < 4:
+            self.status.showMessage("Nothing to compact yet.", 5000)
+            return
+        self._run(self.agent.compact)
+
+    def _run(self, fn, *args) -> None:
+        self.worker = threading.Thread(target=fn, args=(*args, self.bridge.event.emit), daemon=True)
         self.worker.start()
         self._update_buttons()
 
@@ -439,75 +505,114 @@ class MainWindow(QMainWindow):
     # ---- events (UI thread) -----------------------------------------------------
 
     def _on_event(self, ev: Event) -> None:
+        now = time.time()
         if isinstance(ev, RequestStarted):
-            self._wait_started = time.monotonic()
-            self.entries.append(Entry("assistant"))
+            self._end_step()
+            model, route = self._route
+            self._step = Entry.working("assistant", model=model or self.model_box.currentText(), route=route)
+            self.entries.append(self._step)
         elif isinstance(ev, Routed):
-            self._routed_model = ev.model
-            if not self._step_header_shown:
-                self._last_assistant().header = f"**{md_escape(ev.model)}**" + (f" · `{ev.route}`" if ev.route else "")
-                self._step_header_shown = True
-        elif isinstance(ev, TextDelta):
-            self._wait_started = None
-            self._last_assistant().text += ev.text
-            self.status.showMessage(f"{self._routed_model} is writing…")
+            # A chat continues on its model (sent by name): the route would just say "explicit".
+            route = "" if ev.route.startswith("explicit") and self.model_box.currentText() == "auto" else ev.route
+            if self._step:
+                self._step.model, self._step.route = ev.model, route if not self._route[0] else ""
+            self._route = (ev.model, route)
+        elif isinstance(ev, (TextDelta, ReasoningDelta, ToolCallDelta)):
+            step = self._step or self._new_step()
+            step.count_token()
+            if isinstance(ev, TextDelta):
+                step.text += ev.text
+            elif isinstance(ev, ReasoningDelta):
+                step.reasoning += ev.text
+            else:
+                step.writing = f"{ev.name} → {ev.target}" if ev.target else ev.name
         elif isinstance(ev, ContentReplaced):
-            self._last_assistant().text = ev.text
-        elif isinstance(ev, ReasoningDelta):
-            self._wait_started = None
-            self._last_assistant().reasoning += ev.text
-            self.status.showMessage(f"{self._routed_model} is thinking…")
+            if self._step:
+                self._step.text = ev.text
+        elif isinstance(ev, Stats):
+            if self._step and ev.tokens_per_s:
+                self._step.tps = ev.tokens_per_s
+            self._update_context()
         elif isinstance(ev, ToolStarted):
-            self._wait_started = None
-            self.entries.append(Entry("tool", tool={"id": ev.call_id, "name": ev.name, "args": ev.args}))
-            self.status.showMessage(f"Running {ev.name}…")
+            self._end_step()
+            self.entries.append(Entry.working("tool", tool={"id": ev.call_id, "name": ev.name, "args": ev.args}))
         elif isinstance(ev, ToolFinished):
             entry = next((e for e in reversed(self.entries)
                           if e.kind == "tool" and e.tool.get("id") == ev.call_id), None)
             if entry is not None:
-                entry.tool.update(ok=ev.ok, summary=ev.summary)
+                entry.tool["summary"] = ev.summary
+                entry.note = ""
+                entry.finish(ev.ok)
                 if ev.name in WRITE_TOOLS and ev.ok:
                     self._reload_open_file(entry.tool.get("args", {}).get("path", ""))
-        elif isinstance(ev, Stats):
-            parts = [self._routed_model]
-            if ev.tokens_per_s:
-                parts.append(f"{ev.tokens_per_s:.1f} tokens/s")
-            if ev.prompt_tokens:
-                parts.append(f"{ev.prompt_tokens:,} new prompt tokens")
-            self._last_stats = " · ".join(p for p in parts if p)
-        elif isinstance(ev, Finished):
-            self._wait_started = None
-            self.entries = [e for e in self.entries
-                            if not (e.kind == "assistant" and not (e.text or e.reasoning or e.header))]
+        elif isinstance(ev, Compacting):
+            self._end_step()
+            what = {"auto": "Compacting the conversation (it reached the threshold)",
+                    "overflow": "Compacting the conversation (it no longer fit the model's context)"}
+            self._compact_entry = Entry.working("compact", text=what.get(ev.reason, "Compacting the conversation"))
+            self.entries.append(self._compact_entry)
+        elif isinstance(ev, CompactProgress):
+            if self._compact_entry:
+                self._compact_entry.count_token()
+                self._compact_entry.tokens = ev.tokens
+        elif isinstance(ev, Compacted):
+            e = self._compact_entry or Entry.working("compact")
+            details = []
+            if ev.summarized:
+                details.append(f"{ev.summarized} messages summarised")
+            if ev.pruned:
+                details.append(f"{ev.pruned} old tool outputs removed")
             if ev.error:
-                self.entries.append(Entry("error", ev.error))
+                e.text = f"Compaction failed: {ev.error}"
+            elif details:
+                e.text = f"Compacted: ~{ev.before:,} → ~{ev.after:,} tokens ({', '.join(details)})"
+            else:
+                e.text = "Nothing to compact yet"
+            e.finish(not ev.error)
+            self._compact_entry = None
+            self._update_context()
+            self._save_chat()
+        elif isinstance(ev, Finished):
+            self._end_step(ok=not (ev.error or ev.cancelled))
+            for e in self.entries:  # anything still running ended with the turn
+                if e.status == WORKING:
+                    e.finish(not (ev.error or ev.cancelled))
+            if ev.error:
+                self.entries.append(Entry("error", ev.error, status=FAILED))
                 self.status.showMessage("Failed")
             elif ev.cancelled:
-                self._info("Stopped.")
+                self.entries.append(Entry("error", "Stopped.", status=FAILED))
                 self.status.showMessage("Stopped")
             else:
-                self.status.showMessage(self._last_stats or "Done")
+                self.status.showMessage("Done")
             self._hide_review()
+            self._update_context()
+            self._save_chat()
             QTimer.singleShot(0, self._update_buttons)
         self._dirty = True
 
-    def _last_assistant(self) -> Entry:
-        for e in reversed(self.entries):
-            if e.kind == "assistant":
-                return e
-        e = Entry("assistant")
-        self.entries.append(e)
-        return e
+    def _new_step(self) -> Entry:
+        model, route = self._route
+        self._step = Entry.working("assistant", model=model or self.model_box.currentText())
+        self.entries.append(self._step)
+        return self._step
+
+    def _end_step(self, ok: bool = True) -> None:
+        if self._step is not None:
+            self._step.finish(ok)
+            self._step = None
 
     def _info(self, text: str) -> None:
         self.entries.append(Entry("info", text))
         self._dirty = True
 
     def _tick(self) -> None:
-        if self._wait_started is not None:
-            s = int(time.monotonic() - self._wait_started)
-            who = self._routed_model or "the harness"
-            self.status.showMessage(f"Waiting for {who} · {s} s  (a model load or a long prompt can take minutes)")
+        if any(e.status == WORKING for e in self.entries[-12:]):
+            self._dirty = True  # elapsed times and speeds move
+
+    def _animate(self) -> None:
+        if any(e.status == WORKING for e in self.entries[-12:]):
+            self.transcript.advance()
 
     def _render_if_dirty(self) -> None:
         if not self._dirty:
@@ -516,17 +621,30 @@ class MainWindow(QMainWindow):
         bar = self.transcript.verticalScrollBar()
         at_bottom = bar.value() >= bar.maximum() - 30
         keep = bar.value()
-        # No raw HTML: model output like "</function>" would otherwise be parsed as tags.
-        self.transcript.document().setMarkdown(render_markdown(self.entries, live=self.busy), _MD_FEATURES)
+        self.transcript.setHtml(render(self.entries))
         bar.setValue(bar.maximum() if at_bottom else keep)
+
+    def _update_context(self) -> None:
+        if not self.agent or not self.agent.messages:
+            self.context_label.setText("")
+            return
+        used, limit = self.agent.context_used, self.agent.context_limit
+        pct = client_setting(self.settings, "client/compact_percent")
+        if limit:
+            self.context_label.setText(f"Context: {used:,} / {limit:,} tokens ({100 * used / limit:.0f}%)")
+            self.context_label.setToolTip(f"Compacts automatically at {pct}%" if pct else "Automatic compaction is off")
+        else:
+            self.context_label.setText(f"Context: ~{used:,} tokens")
 
     def _update_buttons(self) -> None:
         busy = self.busy
         has_ws = self.agent is not None
         self.send_btn.setEnabled(has_ws and not busy)
         self.stop_btn.setEnabled(busy)
+        self.compact_btn.setEnabled(has_ws and not busy)
         self.act_new.setEnabled(has_ws and not busy)
         self.act_open.setEnabled(not busy)
+        self.chat_list.setEnabled(not busy)
         self.input.setEnabled(has_ws)
 
     # ---- review panel ----------------------------------------------------------
@@ -539,6 +657,10 @@ class MainWindow(QMainWindow):
         self.reason_edit.clear()
         self.review.show()
         self.apply_btn.setFocus()
+        tool = next((e for e in reversed(self.entries) if e.kind == "tool" and e.status == WORKING), None)
+        if tool:
+            tool.note = "waiting for your review"
+            self._dirty = True
         self.status.showMessage("Review the change: Apply or Reject")
 
     def _resolve(self, approved: bool, reason: str | None = None) -> None:
@@ -567,7 +689,7 @@ class MainWindow(QMainWindow):
                 st = self.http.get(self.base_url + "/harness/status", timeout=2).json()
                 if not self._models_loaded:
                     data = self.http.get(self.base_url + "/v1/models", timeout=2).json()["data"]
-                    self.bridge.models.emit([m["id"] for m in data if m.get("role") != "router"])
+                    self.bridge.models.emit([m for m in data if m.get("role") != "router"])
             except Exception:
                 st = None
             finally:
@@ -611,8 +733,12 @@ class MainWindow(QMainWindow):
         owner = " (started elsewhere)" if proc is None else ""
         self.harness_label.setText(f"Harness: {text}{owner}")
 
-    def _on_models(self, ids: list[str]) -> None:
+    def _on_models(self, models: list[dict]) -> None:
         self._models_loaded = True
+        ids = [m["id"] for m in models]
+        self.model_ctx.clear()
+        self.model_ctx.update({m["id"]: m["ctx"] for m in models if m.get("ctx")})
+        self._update_context()
         current = self.model_box.currentText()
         self.model_box.blockSignals(True)
         self.model_box.clear()
@@ -666,9 +792,14 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, "Options", f"Can't read the settings: {e}")
             return
-        dlg = OptionsDialog(settings, self)
+        dlg = OptionsDialog(settings, self, client=self.settings)
         dlg.exec()
         if not dlg.saved:
+            return
+        self._configure_agent()
+        self._update_context()
+        if not dlg.harness_changed:
+            self.status.showMessage("Saved.", 5000)
             return
         if not self._url_given:
             from ..config import load_config
@@ -854,8 +985,20 @@ class MainWindow(QMainWindow):
             self.agent.cancel()
             self._hide_review()
             self.worker.join(timeout=3)
-        if self.harness_proc and self.harness_proc.poll() is None:
-            self.harness_proc.terminate()
+            for e in self.entries:
+                e.finish(False)
+        self._save_chat()
+        proc = self.harness_proc
+        if proc and proc.poll() is None:
+            # Let the harness stop itself so it saves the models' KV caches; the window is gone
+            # meanwhile. (It runs in this process's job, so it would otherwise die with us.)
+            self.hide()
+            QApplication.processEvents()
+            try:
+                self.http.post(self.base_url + "/harness/shutdown", timeout=3)
+                proc.wait(timeout=60)
+            except Exception:
+                proc.terminate()
         super().closeEvent(ev)
 
 

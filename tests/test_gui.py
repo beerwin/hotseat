@@ -16,6 +16,7 @@ QtCore = pytest.importorskip("PySide6.QtCore")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from harness.client.gui import MainWindow  # noqa: E402
+from harness.client.history import ChatStore  # noqa: E402
 
 from test_client_core import sse, text_chunk, tool_chunks  # noqa: E402
 
@@ -54,7 +55,7 @@ def window(tmp_path, fake, qapp):
     (ws / "hello.py").write_text("print('hi')\n", encoding="utf-8")
     settings = QtCore.QSettings(str(tmp_path / "settings.ini"), QtCore.QSettings.IniFormat)
     win = MainWindow("http://harness", str(ws), http=httpx.Client(transport=httpx.MockTransport(fake)),
-                     settings=settings, poll_ms=100)
+                     settings=settings, poll_ms=100, chat_store=ChatStore(tmp_path / "chats"))
     win.show()
     return win, ws
 
@@ -180,15 +181,88 @@ def test_markup_in_replies_is_shown_as_text(tmp_path, qapp):
     win.close()
 
 
-def test_reasoning_is_plain_and_collapses():
-    from harness.client.gui import Entry, render_markdown
+def test_lines_show_status_time_and_speed(qapp):
+    from harness.client.transcript import DONE, FAILED, WORKING, Entry, render
 
-    thinking = "# calc\n1. first\n- point\nthe *real* plan"
-    entries = [Entry("assistant", text="Answer.", reasoning=thinking)]
-    live = render_markdown(entries, live=True)
-    assert "> \\# calc" in live and "> 1\\. first" in live and "> \\- point" in live
-    done = render_markdown(entries, live=False)
-    assert done.startswith("> *Thought (9 words): \\# calc 1. first - point the \\*real\\* plan") and done.endswith("Answer.")
+    now = 1000.0
+    entries = [
+        Entry("user", "hi", started=900),
+        Entry("assistant", "Hel", model="coder", route="rule:code", status=WORKING, started=now - 100,
+              first_token=now - 10, tokens=74),
+        Entry("assistant", "done", model="coder", status=DONE, started=now - 50, ended=now - 20, tps=7.25),
+        Entry("tool", tool={"name": "read_file", "args": {"path": "a.py"}, "summary": "3 lines"}, status=FAILED,
+              started=now - 5, ended=now - 3),
+        Entry("assistant", "", model="coder", status=WORKING, started=now - 42),
+        Entry("assistant", "", model="coder", status=WORKING, started=now - 700, first_token=now - 600, tokens=4648,
+              writing="write_file → ANALYSIS.md"),
+        Entry("assistant", "x", model="35b", status=DONE, reasoning="# plan\n1. one <b>two</b>", started=1, ended=2),
+    ]
+    html = render(entries, now)
+    assert html.count('src="status:busy"') == 3 and "✓" in html and "✗" in html
+    assert "1:40 · 7.4 tok/s" in html            # live: elapsed and measured speed
+    assert "30 s · 7.2 tok/s" in html            # finished: llama-server's own speed
+    assert "waiting for the model" in html       # no token yet
+    assert "writing <code>write_file → ANALYSIS.md</code>" in html and "4,648 tokens" in html
+    assert "Thought (5 words): # plan 1. one &lt;b&gt;two&lt;/b&gt;" in html  # plain, collapsed
+
+
+def test_busy_dot_animates(qapp):
+    from PySide6.QtGui import QTextDocument
+
+    from harness.client.transcript import BUSY_URL, Transcript
+
+    t = Transcript()
+    t.setHtml(f'<img src="{BUSY_URL.toString()}">')
+    frames = set()
+    for _ in range(4):
+        t.advance()
+        frames.add(t.document().resource(QTextDocument.ImageResource, BUSY_URL).cacheKey())
+    assert len(frames) == 4
+
+
+def test_chats_are_saved_and_reopened(tmp_path, qapp):
+    fake = FakeHarness(sse(text_chunk("First answer.")), sse(text_chunk("Second answer.")))
+    win, ws = window(tmp_path, fake, qapp)
+    ask(win, "first question")
+    wait_for(qapp, lambda: not win.busy)
+    wait_for(qapp, lambda: win.chat_list.count() == 1)
+    first_chat = win.chat_id
+    win.new_chat()
+    ask(win, "another topic")
+    wait_for(qapp, lambda: not win.busy)
+    wait_for(qapp, lambda: win.chat_list.count() == 2)
+    assert win.chat_list.item(0).text().startswith("another topic")  # newest first
+    win.close()
+
+    # A new window (a restart) reopens the last chat; the other one is a click away.
+    win2, _ = window(tmp_path, FakeHarness(sse(text_chunk("Third."))), qapp)
+    settle(qapp)
+    assert "another topic" in win2.transcript.toPlainText() and "Second answer." in win2.transcript.toPlainText()
+    assert win2.agent.messages[-1] == {"role": "assistant", "content": "Second answer."}
+    win2.open_chat(first_chat)
+    settle(qapp)
+    assert "First answer." in win2.transcript.toPlainText()
+    assert [m["content"] for m in win2.agent.messages] == ["first question", "First answer."]
+    ask(win2, "follow-up")
+    wait_for(qapp, lambda: not win2.busy)
+    store = ChatStore(tmp_path / "chats")
+    wait_for(qapp, lambda: [m["content"] for m in store.load(first_chat)["messages"]][-2:] == ["follow-up", "Third."])
+    win2.close()
+
+
+def test_compact_button(tmp_path, qapp):
+    from test_client_core import long_history
+
+    fake = FakeHarness(sse(text_chunk("- the summary")))
+    win, _ = window(tmp_path, fake, qapp)
+    win.agent.messages = long_history()
+    win.compact_btn.click()
+    wait_for(qapp, lambda: not win.busy)
+    wait_for(qapp, lambda: "Compacted:" in win.transcript.toPlainText())
+    assert "3 messages summarised, 1 old tool outputs removed" in win.transcript.toPlainText()
+    assert win.agent.messages[0]["content"].startswith("[Summary of the earlier part")
+    assert fake.chat_requests[0]["messages"][0]["content"].startswith("You compact a conversation")
+    win.close()
 
 
 # ---- starting / connecting / options ----------------------------------------------
@@ -201,7 +275,7 @@ def test_starts_the_harness_when_none_is_running(tmp_path, qapp, monkeypatch):
     monkeypatch.setattr(MainWindow, "start_harness", lambda self: started.append(self.base_url))
     settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat)
     win = MainWindow("http://127.0.0.1:1", None, http=httpx.Client(transport=httpx.MockTransport(down)),
-                     settings=settings, poll_ms=50)
+                     settings=settings, poll_ms=50, chat_store=ChatStore(tmp_path / "chats"))
     wait_for(qapp, lambda: started)
     settle(qapp, 0.3)
     assert started == ["http://127.0.0.1:1"]  # once, not on every poll
@@ -210,7 +284,7 @@ def test_starts_the_harness_when_none_is_running(tmp_path, qapp, monkeypatch):
     # A remote harness is never started from here; a running one is just used.
     started.clear()
     win = MainWindow("http://gpu-box:8642", None, http=httpx.Client(transport=httpx.MockTransport(down)),
-                     settings=settings, poll_ms=50)
+                     settings=settings, poll_ms=50, chat_store=ChatStore(tmp_path / "chats"))
     settle(qapp, 0.4)
     assert not started and "not running" in win.harness_label.text()
     win.close()
@@ -232,7 +306,7 @@ def test_restart_stops_a_foreign_harness_then_starts_one(tmp_path, qapp, monkeyp
     monkeypatch.setattr(MainWindow, "start_harness", lambda self: started.append(self.base_url))
     settings = QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat)
     win = MainWindow("http://127.0.0.1:8642", None, http=httpx.Client(transport=httpx.MockTransport(harness)),
-                     settings=settings, poll_ms=10_000)
+                     settings=settings, poll_ms=10_000, chat_store=ChatStore(tmp_path / "chats"))
     wait_for(qapp, lambda: "started elsewhere" in win.harness_label.text())
     win.restart_harness()
     wait_for(qapp, lambda: started)
@@ -254,7 +328,8 @@ def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
         sh.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    client = QtCore.QSettings(str(tmp_path / "client.ini"), QtCore.QSettings.IniFormat)
+    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), client=client)
     dlg.show()
     if os.environ.get("HARNESS_GUI_SHOTS"):
         settle(qapp, 0.2)
@@ -287,8 +362,20 @@ def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
     dlg._save()
     assert warnings and "router" in warnings[-1] and not dlg.saved
     dlg.m_role.setCurrentText("main")
+    dlg.c_compact.setValue(60)
+    dlg.c_max_tokens.setValue(2048)
     dlg._save()
-    assert dlg.saved
+    assert dlg.saved and dlg.harness_changed
+    assert int(client.value("client/compact_percent")) == 60 and int(client.value("client/max_tokens")) == 2048
+
+    # Only client settings changed: the harness files are left alone (no restart needed).
+    dlg2 = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), client=client)
+    before = (tmp_path / "harness.yaml").stat().st_mtime_ns
+    dlg2.c_compact.setValue(0)
+    dlg2._save()
+    assert dlg2.saved and not dlg2.harness_changed
+    assert (tmp_path / "harness.yaml").stat().st_mtime_ns == before
+    assert int(client.value("client/compact_percent")) == 0
 
     cfg = load_config(tmp_path / "harness.yaml")
     assert cfg.port == 9100 and cfg.auto_download and cfg.background_model_patterns == ["haiku", "mini"]

@@ -176,10 +176,40 @@ class ToolFinished:
 
 
 @dataclass
+class ToolCallDelta:
+    """A tool call is being written (it can take minutes for a whole file). `target`: the path
+    or pattern, once the arguments have got that far."""
+    index: int
+    name: str
+    chars: int
+    target: str = ""
+
+
+@dataclass
 class Stats:
-    prompt_tokens: int | None = None
+    prompt_tokens: int | None = None       # tokens the model had to read for this request
     completion_tokens: int | None = None
     tokens_per_s: float | None = None
+    context_tokens: int | None = None      # everything in the model's context after this request
+
+
+@dataclass
+class Compacting:
+    reason: str                            # "auto", "manual" or "overflow"
+
+
+@dataclass
+class CompactProgress:
+    tokens: int                            # summary tokens written so far
+
+
+@dataclass
+class Compacted:
+    before: int                            # context tokens before (measured or estimated)
+    after: int                             # estimated tokens after
+    pruned: int                            # tool outputs replaced by a note
+    summarized: int                        # messages replaced by the summary
+    error: str | None = None
 
 
 @dataclass
@@ -188,8 +218,24 @@ class Finished:
     error: str | None = None
 
 
-Event = (RequestStarted | Routed | TextDelta | ReasoningDelta | ContentReplaced | ToolStarted | ToolFinished
-         | Stats | Finished)
+Event = (RequestStarted | Routed | TextDelta | ReasoningDelta | ContentReplaced | ToolCallDelta | ToolStarted
+         | ToolFinished | Stats | Compacting | CompactProgress | Compacted | Finished)
+
+SUMMARY_PROMPT = (
+    "You compact a conversation between a user and an assistant that works on the files in a folder. "
+    "Write a concise summary that lets the assistant continue the work without the original messages: "
+    "the user's goals and requests; what was found in the files (paths and the key facts); changes made "
+    "(which files, what changed); decisions taken; open questions and next steps. Use short bullet points "
+    "under those headings. Keep file paths, names and numbers exact. Don't invent anything."
+)
+KEEP_TAIL = 6          # messages kept verbatim when compacting
+_TARGET = re.compile(r'"(?:path|pattern)"\s*:\s*"((?:[^"\\]|\\.)*)')
+
+
+def estimate_tokens(messages: list[dict]) -> int:
+    """Rough token count of messages (about 3.3 characters per token for code and prose)."""
+    return int(len(json.dumps(messages, ensure_ascii=False)) / 3.3)
+
 
 # approve(change) -> (approved, reason). Called on the worker thread; may block.
 Approver = Callable[[Change], tuple[bool, str]]
@@ -220,7 +266,9 @@ class Agent:
         model: str = "auto",
         http: httpx.Client | None = None,
         max_steps: int = 30,
-        max_tokens: int = 8192,
+        max_tokens: int = 4096,
+        compact_threshold: float = 0.75,
+        model_ctx: dict[str, int] | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.workspace = workspace
@@ -229,12 +277,44 @@ class Agent:
         self.http = http or httpx.Client(timeout=httpx.Timeout(10, read=None))
         self.max_steps = max_steps
         self.max_tokens = max_tokens
+        self.compact_threshold = compact_threshold   # fraction of the model's context; 0 = never automatically
+        self.model_ctx = model_ctx or {}             # model id -> context size (from /v1/models)
+        self.last_model: str | None = None           # the model the harness last routed to
+        self._ctx_at: tuple[int, int] | None = None  # (len(messages), context tokens) measured last
         self.messages: list[dict] = []
         self._cancel = threading.Event()
         self._resp: httpx.Response | None = None
 
     def reset(self) -> None:
         self.messages = []
+        self._ctx_at = None
+        self.last_model = None
+
+    @property
+    def request_model(self) -> str:
+        """What to ask for. With "auto", a chat stays on the model the harness first chose for it:
+        the harness's own stickiness is lost when compaction rewrites the first message or the
+        harness restarts."""
+        return self.last_model if self.model == "auto" and self.last_model else self.model
+
+    # ---- context size --------------------------------------------------------
+
+    @property
+    def context_limit(self) -> int | None:
+        return self.model_ctx.get(self.last_model or self.model)
+
+    @property
+    def context_used(self) -> int:
+        """Tokens the conversation takes: measured at the last request, plus an estimate of what was
+        added since (or an estimate of everything, plus the system prompt and tools)."""
+        if self._ctx_at and self._ctx_at[0] <= len(self.messages):
+            n, tokens = self._ctx_at
+            return tokens + estimate_tokens(self.messages[n:])
+        return estimate_tokens(self.messages) + 1200
+
+    def _needs_compaction(self) -> bool:
+        limit = self.context_limit
+        return bool(self.compact_threshold and limit and self.context_used > self.compact_threshold * limit)
 
     def cancel(self) -> None:
         """Stop the running `send` as soon as possible (callable from any thread)."""
@@ -253,7 +333,15 @@ class Agent:
         self.messages.append({"role": "user", "content": text})
         try:
             for step in range(1, self.max_steps + 1):
-                turn = self._complete(step, on_event)
+                if self._needs_compaction():
+                    self._compact(on_event, "auto")
+                try:
+                    turn = self._complete(step, on_event)
+                except AgentError as e:
+                    if "context" not in str(e).lower() or len(self.messages) <= 2:
+                        raise
+                    self._compact(on_event, "overflow")  # once; a second overflow ends the turn
+                    turn = self._complete(step, on_event)
                 calls = [turn.tool_calls[i] for i in sorted(turn.tool_calls)]
                 msg: dict = {"role": "assistant", "content": turn.content or None}
                 if calls:
@@ -277,6 +365,103 @@ class Agent:
             else:
                 on_event(Finished(error=str(e) or type(e).__name__))
 
+    def compact(self, on_event: Callable[[Event], None]) -> None:
+        """Compact now (the Compact button). Ends with Finished like `send`."""
+        self._cancel.clear()
+        try:
+            self._compact(on_event, "manual")
+            on_event(Finished())
+        except Cancelled:
+            on_event(Finished(cancelled=True))
+        except Exception as e:
+            on_event(Finished(cancelled=self._cancel.is_set(), error=None if self._cancel.is_set() else str(e)))
+
+    def _split_point(self) -> int:
+        """Index where the verbatim tail starts: the last KEEP_TAIL messages, moved back so the
+        tail doesn't start with a tool result whose call would be cut off."""
+        i = max(0, len(self.messages) - KEEP_TAIL)
+        while i > 0 and self.messages[i].get("role") == "tool":
+            i -= 1
+        return i
+
+    def _prune(self, upto: int) -> int:
+        """Replace long tool outputs before `upto` by a one-line note. Returns how many."""
+        calls = {c["id"]: c["function"] for m in self.messages for c in m.get("tool_calls") or []}
+        n = 0
+        for m in self.messages[:upto]:
+            content = m.get("content") or ""
+            if m.get("role") != "tool" or len(content) < 400 or content.startswith("[Removed to save space"):
+                continue
+            fn = calls.get(m.get("tool_call_id"), {})
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            what = f"{fn.get('name', 'tool')} {args.get('path') or args.get('pattern') or ''}".strip()
+            m["content"] = (f"[Removed to save space: the output of {what} "
+                            f"({len(content.splitlines())} lines). Call the tool again if you need it.]")
+            n += 1
+        return n
+
+    def _transcript(self, messages: list[dict], per_item: int = 3000) -> str:
+        out = []
+        for m in messages:
+            role, content = m.get("role"), m.get("content") or ""
+            if len(content) > per_item:
+                content = content[:per_item] + f"\n… ({len(content) - per_item} more characters)"
+            if role == "user":
+                out.append(f"USER: {content}")
+            elif role == "assistant":
+                if content:
+                    out.append(f"ASSISTANT: {content}")
+                for c in m.get("tool_calls") or []:
+                    out.append(f"ASSISTANT CALLED {c['function']['name']}({c['function']['arguments'][:500]})")
+            elif role == "tool":
+                out.append(f"TOOL RESULT: {content}")
+        return "\n\n".join(out)
+
+    def _compact(self, on_event: Callable[[Event], None], reason: str) -> None:
+        before = self.context_used
+        on_event(Compacting(reason))
+        split = self._split_point()
+        pruned = self._prune(split)
+        summarized = 0
+        error = None
+        if split >= 2:
+            head, tail = self.messages[:split], self.messages[split:]
+            try:
+                summary = self._summarize(head, on_event)
+            except (AgentError, httpx.HTTPError) as e:
+                error = str(e)
+            else:
+                users = [m["content"] for m in self.messages if m.get("role") == "user"]
+                current = users[-1] if users else ""
+                text = ("[Summary of the earlier part of this conversation, compacted to save context]\n\n"
+                        + summary.strip())
+                if current and not any(m.get("role") == "user" and m.get("content") == current for m in tail):
+                    text += f"\n\nThe user's current request: {current}"
+                new = [{"role": "user", "content": text}]
+                if tail and tail[0].get("role") == "user":
+                    new.append({"role": "assistant", "content": "Understood. I have the summary of the earlier conversation."})
+                summarized = len(head)
+                self.messages = new + tail
+        self._ctx_at = None
+        on_event(Compacted(before, self.context_used, pruned, summarized, error))
+
+    def _summarize(self, head: list[dict], on_event: Callable[[Event], None]) -> str:
+        body = {
+            "model": self.request_model,
+            "messages": [{"role": "system", "content": SUMMARY_PROMPT},
+                         {"role": "user", "content": "The conversation so far:\n\n" + self._transcript(head)}],
+            "stream": True,
+            "max_tokens": 1500,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        turn = self._complete(0, on_event, body=body, quiet=True)
+        if not turn.content.strip():
+            raise AgentError("the model returned an empty summary")
+        return turn.content
+
     def _check_cancel(self) -> None:
         if self._cancel.is_set():
             raise Cancelled()
@@ -293,15 +478,19 @@ class Agent:
 
     # ---- one model call --------------------------------------------------
 
-    def _complete(self, step: int, on_event: Callable[[Event], None]) -> _Turn:
-        body = {
-            "model": self.model,
+    def _complete(self, step: int, on_event: Callable[[Event], None], *, body: dict | None = None,
+                  quiet: bool = False) -> _Turn:
+        """One streamed model call. `quiet`: a compaction summary; report CompactProgress only."""
+        n_messages = len(self.messages)
+        body = body or {
+            "model": self.request_model,
             "messages": [{"role": "system", "content": system_prompt(self.workspace)}, *self.messages],
             "tools": TOOLS,
             "stream": True,
             "max_tokens": self.max_tokens,
         }
-        on_event(RequestStarted(step))
+        if not quiet:
+            on_event(RequestStarted(step))
         turn = _Turn()
         req = self.http.build_request("POST", self.base_url + "/v1/chat/completions", json=body)
         resp = self.http.send(req, stream=True)
@@ -311,9 +500,12 @@ class Agent:
             if resp.status_code != 200:
                 resp.read()
                 raise AgentError(_error_message(resp))
-            on_event(Routed(resp.headers.get("x-harness-model", self.model),
-                            resp.headers.get("x-harness-route", "")))
+            routed = resp.headers.get("x-harness-model", body["model"])
+            if not quiet:
+                self.last_model = routed
+                on_event(Routed(routed, resp.headers.get("x-harness-route", "")))
             started = time.monotonic()
+            tokens = 0
             for line in resp.iter_lines():
                 self._check_cancel()
                 if not line.startswith("data:"):
@@ -325,9 +517,18 @@ class Agent:
                 if "error" in chunk:
                     err = chunk["error"]
                     raise AgentError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
+                if quiet:
+                    self._absorb(chunk, turn, lambda ev: None)
+                    if any((c.get("delta") or {}).get("content") for c in chunk.get("choices") or []):
+                        tokens += 1
+                        on_event(CompactProgress(tokens))
+                    continue
                 self._absorb(chunk, turn, on_event)
                 if chunk.get("timings") or chunk.get("usage"):
-                    on_event(_stats(chunk, time.monotonic() - started))
+                    stats = _stats(chunk, time.monotonic() - started)
+                    if stats.context_tokens:
+                        self._ctx_at = (n_messages, stats.context_tokens)
+                    on_event(stats)
         finally:
             self._resp = None
             resp.close()
@@ -363,6 +564,9 @@ class Agent:
                     slot["function"]["name"] += fn["name"]
                 if fn.get("arguments"):
                     slot["function"]["arguments"] += fn["arguments"]
+                m = _TARGET.search(slot["function"]["arguments"])
+                on_event(ToolCallDelta(tc.get("index", 0), slot["function"]["name"],
+                                       len(slot["function"]["arguments"]), m.group(1) if m else ""))
         for i, slot in turn.tool_calls.items():
             if not slot["id"]:
                 slot["id"] = f"call_{i}"
@@ -433,8 +637,14 @@ def _error_message(resp: httpx.Response) -> str:
 def _stats(chunk: dict, elapsed: float) -> Stats:
     t = chunk.get("timings") or {}
     u = chunk.get("usage") or {}
+    context = None
+    if t.get("prompt_n") is not None:
+        context = (t.get("cache_n") or 0) + t["prompt_n"] + (t.get("predicted_n") or 0)
+    elif u.get("total_tokens"):
+        context = u["total_tokens"]
     return Stats(
         prompt_tokens=t.get("prompt_n") or u.get("prompt_tokens"),
         completion_tokens=t.get("predicted_n") or u.get("completion_tokens"),
         tokens_per_s=t.get("predicted_per_second"),
+        context_tokens=context,
     )

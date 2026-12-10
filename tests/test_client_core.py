@@ -239,3 +239,112 @@ def test_agent_runs_tool_calls_written_as_text(ws):
     assert agent.messages[1]["content"] == "Checking."
     assert "def add" in script.requests[1]["messages"][-1]["content"]
     assert events[-1] == Finished()
+
+
+# ---- progress, context size and compaction --------------------------------------
+
+def test_tool_call_progress_and_context_measurement(ws):
+    from harness.client.agent import Stats, ToolCallDelta
+
+    final = {"choices": [{"index": 0, "delta": {}}],
+             "timings": {"cache_n": 900, "prompt_n": 100, "predicted_n": 20, "predicted_per_second": 7.5}}
+    script = Script(
+        sse(*tool_chunks("c1", "write_file", {"path": "notes/a.md", "content": "x" * 50})),
+        sse(text_chunk("Done."), final),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("write a note", events.append)
+    deltas = [e for e in events if isinstance(e, ToolCallDelta)]
+    assert deltas[0].name == "write_file" and deltas[-1].target == "notes/a.md"
+    assert deltas[-1].chars == len(json.dumps({"path": "notes/a.md", "content": "x" * 50}))
+    assert Stats(100, 20, 7.5, 1020) in events
+    assert agent.last_model == "coder"
+    assert 1020 < agent.context_used < 1040  # measured, plus an estimate of the final reply
+
+
+def long_history():
+    big = "line of file content\n" * 300
+    return [
+        {"role": "user", "content": "Analyse the project."},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "src/one.py"}'}}]},
+        {"role": "tool", "tool_call_id": "a", "content": big},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "b", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "src/two.py"}'}}]},
+        {"role": "tool", "tool_call_id": "b", "content": big},
+        {"role": "assistant", "content": "one.py loads data; two.py renders it."},
+        {"role": "user", "content": "Now look at the tests."},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "tests/t.py"}'}}]},
+        {"role": "tool", "tool_call_id": "c", "content": big},
+        {"role": "assistant", "content": "The tests cover loading only."},
+    ]
+
+
+def test_manual_compaction(ws):
+    from harness.client.agent import SUMMARY_PROMPT, Compacted, CompactProgress, Compacting
+
+    script = Script(sse(text_chunk("- Goal: analyse.\n"), text_chunk("- one.py loads, two.py renders.")))
+    agent = make_agent(ws, script)
+    agent.messages = long_history()
+    events = []
+    agent.compact(events.append)
+    req = script.requests[0]
+    assert req["messages"][0]["content"] == SUMMARY_PROMPT and "tools" not in req
+    assert "USER: Analyse the project." in req["messages"][1]["content"]
+    assert Compacting("manual") in events and CompactProgress(2) in events
+    done = next(e for e in events if isinstance(e, Compacted))
+    # The tail starts at the read of two.py (a tool result never loses its call).
+    assert done.summarized == 3 and done.pruned == 1 and done.after < done.before and not done.error
+    m = agent.messages
+    assert m[0]["role"] == "user" and m[0]["content"].startswith("[Summary of the earlier part")
+    assert "one.py loads, two.py renders." in m[0]["content"]
+    assert "The user's current request" not in m[0]["content"]  # it is in the kept tail
+    assert m[1]["role"] == "assistant" and m[1]["tool_calls"][0]["id"] == "b"
+    assert m[-1]["content"] == "The tests cover loading only." and len(m) == 8
+    assert events[-1] == Finished()
+
+
+def test_auto_compaction_before_a_request(ws):
+    script = Script(sse(text_chunk("- summary")), sse(text_chunk("Answer.")))
+    agent = make_agent(ws, script)
+    agent.model_ctx = {"auto": 2000}
+    agent.compact_threshold = 0.5
+    agent.messages = long_history()
+    events = []
+    agent.send("and the docs?", events.append)
+    assert script.requests[0]["messages"][0]["content"].startswith("You compact a conversation")
+    assert script.requests[1]["messages"][1]["content"].startswith("[Summary of the earlier part")
+    assert events[-1] == Finished() and agent.messages[-1]["content"] == "Answer."
+
+
+def test_context_overflow_compacts_and_retries(ws):
+    bodies = [httpx.Response(400, json={"error": {"message": "the request exceeds the available context size"}}),
+              httpx.Response(200, content=sse(text_chunk("- summary")), headers={"content-type": "text/event-stream"}),
+              httpx.Response(200, content=sse(text_chunk("Answer.")), headers={"content-type": "text/event-stream"})]
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return bodies.pop(0)
+
+    agent = Agent("http://h", ws, lambda ch: (True, ""), http=httpx.Client(transport=httpx.MockTransport(handler)))
+    agent.messages = long_history()
+    events = []
+    agent.send("continue", events.append)
+    assert len(seen) == 3 and events[-1] == Finished()
+    assert seen[2]["messages"][1]["content"].startswith("[Summary of the earlier part")
+
+
+def test_a_chat_stays_on_its_model(ws):
+    script = Script(sse(text_chunk("One.")), sse(text_chunk("Two.")))
+    agent = make_agent(ws, script)
+    agent.send("first", lambda e: None)
+    agent.send("second", lambda e: None)
+    assert [r["model"] for r in script.requests] == ["auto", "coder"]
+    agent.reset()
+    assert agent.request_model == "auto"
+    agent.model = "qwen3.5-9b"  # chosen by hand: always that one
+    agent.last_model = "coder"
+    assert agent.request_model == "qwen3.5-9b"

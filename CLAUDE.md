@@ -8,12 +8,13 @@ swapping `llama-server` processes as needed. See README.md for behaviour and con
 - `src/harness/registry.py`: `ModelSpec` / `Registry` (models.yaml); capabilities and scores.
 - `src/harness/downloader.py`: GGUF paths and Hugging Face downloads.
 - `src/harness/backend/`: one `LlamaServer` process per model; `procutil` ties children to the harness.
-- `src/harness/manager.py`: `ModelManager`; pinned router slot plus one main slot, leases, swap and idle unload.
+- `src/harness/manager.py`: `ModelManager`; pinned router slot plus one main slot, leases, swap and idle unload; vision files loaded on demand.
+- `src/harness/backend/kvcache.py`: saves/restores slots' KV caches around unloads (llama-server slot API).
 - `src/harness/router/`: `features` (parse requests), `rules`, `classifier` (router model), `policy`, `session`; `Router.decide` combines them.
 - `src/harness/api/app.py`: endpoints; streaming pass-through with keepalives (`keepalive_stream`).
 - `scripts/bench.py`: speed/tool/vision check of models through a running harness.
 - `src/harness/cli.py`: `harness serve | models | pull | route | status | gui`.
-- `src/harness/client/`: desktop client. `workspace.py` (file tools confined to a folder; prepare a `Change`, then `apply`), `agent.py` (GUI-free chat/tool loop, events), `gui.py` (PySide6 window; agent runs on a thread, `Bridge` signals carry events and approvals back); auto-starts/connects the harness), `settings.py` (comment-preserving harness.yaml/models.yaml edits via ruamel; keep config comments out of flow lists), `options.py` (Options dialog).
+- `src/harness/client/`: desktop client. `workspace.py` (file tools confined to a folder; prepare a `Change`, then `apply`), `agent.py` (GUI-free chat/tool loop, events), `gui.py` (PySide6 window; agent runs on a thread, `Bridge` signals carry events and approvals back); auto-starts/connects the harness), `settings.py` (comment-preserving harness.yaml/models.yaml edits via ruamel; keep config comments out of flow lists), `options.py` (Options dialog, incl. the Client tab), `transcript.py` (entries with status/timing, HTML rendering, animated busy dot), `history.py` (saved chats). `agent.py` also does compaction (prune, then summarise; auto at a threshold, on overflow, or manual).
 
 ## Running
 - The harness runs on **Windows**: the winget `llama-server.exe` (Vulkan) is the working GPU path for the Quadro M4000. WSL CUDA can't be used (CUDA 13 dropped Maxwell).
@@ -23,3 +24,4 @@ swapping `llama-server` processes as needed. See README.md for behaviour and con
 - Always bound test runs with `timeout`.
 - Tune model args with `llama-bench.exe` (in the winget llama.cpp folder) before editing models.yaml; it is much faster than going through the harness.
 - GUI tests run Qt offscreen (`QT_QPA_PLATFORM=offscreen`, `QT_QPA_FONTDIR` = Windows fonts). Set `HARNESS_GUI_SHOTS=<dir>` to keep screenshots, then view the PNGs.
+- GUI tests must pass `chat_store=ChatStore(tmp_path / ...)`, or they write chats into the real %APPDATA%.

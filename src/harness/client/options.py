@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import shlex
 import threading
@@ -94,9 +95,12 @@ class _Download(QObject):
 
 
 class OptionsDialog(QDialog):
-    def __init__(self, settings: Settings, parent=None):
+    def __init__(self, settings: Settings, parent=None, client=None):
+        """client: the desktop client's QSettings, for the Client tab (None: no such tab)."""
         super().__init__(parent)
         self.settings = settings
+        self.client = client
+        self.harness_changed = False
         self.setWindowTitle("Options")
         self.resize(980, 700)
         self.saved = False
@@ -111,6 +115,9 @@ class OptionsDialog(QDialog):
         tabs = self.tabs = QTabWidget()
         tabs.addTab(self._harness_tab(), "Harness")
         tabs.addTab(self._models_tab(), "Models")
+        if client is not None:
+            tabs.addTab(self._client_tab(), "Client")
+        self._initial = (self.harness_values(), copy.deepcopy(self.models))
 
         where = _hint(f"Settings: {settings.harness_path}    Models: {settings.models_path}")
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -219,6 +226,45 @@ class OptionsDialog(QDialog):
             else:
                 out[key] = w.text()
         return out
+
+    # ---- client tab ----------------------------------------------------------------
+
+    def _client_tab(self) -> QWidget:
+        from .gui import client_setting
+
+        self.c_max_tokens = QSpinBox(minimum=256, maximum=65536, singleStep=512)
+        self.c_max_tokens.setValue(client_setting(self.client, "client/max_tokens"))
+        self.c_compact = QSpinBox(minimum=0, maximum=95, singleStep=5, suffix=" %")
+        self.c_compact.setSpecialValueText("off")
+        self.c_compact.setValue(client_setting(self.client, "client/compact_percent"))
+        self.c_reopen = QCheckBox("Reopen the last chat when the client starts")
+        self.c_reopen.setChecked(client_setting(self.client, "client/reopen_last_chat"))
+        box = QGroupBox("Desktop client")
+        form = QFormLayout(box)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        for label, w, help_text in (
+            ("Longest answer (tokens)", self.c_max_tokens,
+             "Most tokens the model may write in one step. At about 8 tokens/s, 4,096 tokens is about 9 minutes."),
+            ("Compact at", self.c_compact,
+             "When a chat fills this much of the model's context, its older part is summarised before the next "
+             "request. Off: only when you press Compact (or the context overflows)."),
+            ("", self.c_reopen, ""),
+        ):
+            cell = QWidget()
+            cl = QVBoxLayout(cell)
+            cl.setContentsMargins(0, 0, 0, 4)
+            row = QHBoxLayout()
+            row.addWidget(w)
+            row.addStretch(1)
+            cl.addLayout(row)
+            if help_text:
+                cl.addWidget(_hint(help_text))
+            form.addRow(label, cell)
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.addWidget(box)
+        lay.addStretch(1)
+        return page
 
     # ---- models tab ----------------------------------------------------------------
 
@@ -529,10 +575,17 @@ class OptionsDialog(QDialog):
         if errors:
             QMessageBox.warning(self, "Can't save", "Fix these first:\n\n" + "\n".join(errors))
             return
-        try:
-            self.settings.save(harness, self.models)
-        except Exception as e:  # disk errors
-            QMessageBox.warning(self, "Can't save", str(e))
-            return
+        self.harness_changed = (harness, self.models) != self._initial
+        if self.harness_changed:
+            try:
+                self.settings.save(harness, self.models)
+            except Exception as e:  # disk errors
+                QMessageBox.warning(self, "Can't save", str(e))
+                return
+        if self.client is not None:
+            self.client.setValue("client/max_tokens", self.c_max_tokens.value())
+            self.client.setValue("client/compact_percent", self.c_compact.value())
+            self.client.setValue("client/reopen_last_chat", self.c_reopen.isChecked())
+            self.client.sync()
         self.saved = True
         self.accept()

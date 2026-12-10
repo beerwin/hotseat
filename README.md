@@ -85,14 +85,28 @@ smaller window it compacts after almost every turn, and every compaction re-read
 models about the files in one folder:
 
 - **Left:** the folder's files. Double-click to open one; right-click to insert its path into your message.
-- **Middle:** the chat. Each reply is headed by the model that answered and why it was chosen (for
-  example `coder · rule:code`), with a line for every file the model looked at or changed. While a model
-  loads or reads a long prompt, the status bar counts the seconds.
+- **Middle:** the chat. Every output line has a status marker (a pulsing blue dot while it works, a
+  green ✓ when done, a red ✗ when it failed or was stopped), its elapsed time and its speed, e.g.
+  `✓ qwen3-coder-30b-a3b · rule:code · 1:42 · 7.3 tok/s`. A line also says when it is waiting for the
+  model (loading, or reading a long prompt) and, while a tool call is being written, what it writes:
+  `writing write_file → ANALYSIS.md · 4,648 tokens`. The status bar shows how much of the model's
+  context the chat uses.
+- **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
+  The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
+  client reopens the last chat when it starts.
+- **Compaction:** when a chat fills the threshold share of the model's context (75% by default), the
+  client first replaces old file contents the model has moved past with a one-line note, then has the
+  model summarise everything but the last few messages; the summary replaces them in what is sent (the
+  transcript keeps everything). **Compact** does it on demand. A request the model rejects for being too
+  long is compacted and retried once. Compaction costs a summary (about a minute) and a re-read of the
+  shorter prompt, so it is best left to the threshold.
 - **Review:** when the model wants to create or change a file, the change appears as a diff with
   **Apply** and **Reject** (add a reason and the model sees it). Tick *Apply changes without asking* to
   skip the review. A change is refused if the file was modified on disk after the model read it.
 - **Right:** opened files, editable; Ctrl+S saves. A file the model changes reloads in its tab.
-- **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders, open **Options**.
+- **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders, open **Options**
+  (harness settings, models, and on the *Client* tab: the longest answer in tokens, the compaction
+  threshold, and reopening the last chat).
 - **Harness:** at launch the client connects to the harness at the address in `harness.yaml`. If none is
   running there, it starts one in the background, and that one stops when the window closes
   (`--no-start` turns this off). The toolbar shows what's loaded, or *started elsewhere* for a harness
