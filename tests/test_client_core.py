@@ -241,6 +241,49 @@ def test_agent_runs_tool_calls_written_as_text(ws):
     assert events[-1] == Finished()
 
 
+def test_trailing_tool_calls_in_thinking():
+    from harness.client.agent import trailing_tool_calls
+
+    call = "<tool_call>\n<function=read_file>\n<parameter=path>\na.html\n</parameter>\n" \
+           "<parameter=limit>\n100\n</parameter>\n</function>\n</tool_call>"
+    assert trailing_tool_calls("Let me read the CSS.\n\n" + call + "\n") == \
+        [("read_file", {"path": "a.html", "limit": 100})]
+    two = call + "\n" + call.replace("a.html", "b.html")
+    assert [a["path"] for _, a in trailing_tool_calls("Both:\n" + two)] == ["a.html", "b.html"]
+    # a call drafted mid-thought, followed by more thinking, is not run
+    assert trailing_tool_calls("Maybe " + call + " no, I have enough. Answering now.") == []
+    assert trailing_tool_calls("Done.\n" + call.replace("read_file", "rm_rf")) == []
+    json_call = '<tool_call>\n{"name": "list_files", "arguments": {}}\n</tool_call>'
+    assert trailing_tool_calls("Look first.\n" + json_call) == [("list_files", {})]
+
+
+def reasoning_chunk(t):
+    return {"choices": [{"index": 0, "delta": {"reasoning_content": t}}]}
+
+
+def test_agent_runs_a_tool_call_left_in_the_thinking(ws):
+    script = Script(
+        sse(reasoning_chunk("I should look at the file.\n\n<tool_call>\n<function=read_file>\n"),
+            reasoning_chunk("<parameter=path>\nsrc/app.py\n</parameter>\n</function>\n</tool_call>")),
+        sse(text_chunk("It adds two numbers.")),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("what is in app.py", events.append)
+    assert ToolFinished("call_think_1_0", "read_file", True, "2 lines") in events
+    assert "def add" in script.requests[1]["messages"][-1]["content"]
+    assert events[-1] == Finished()
+
+
+def test_a_call_drafted_mid_thought_is_not_run(ws):
+    script = Script(sse(reasoning_chunk("Could use <function=read_file><parameter=path>a</parameter></function>"
+                                        " but no need."), text_chunk("It adds numbers.")))
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("what is in app.py", events.append)
+    assert len(script.requests) == 1 and events[-1] == Finished()
+
+
 # ---- progress, context size and compaction --------------------------------------
 
 def test_tool_call_progress_and_context_measurement(ws):

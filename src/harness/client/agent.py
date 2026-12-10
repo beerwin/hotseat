@@ -164,6 +164,26 @@ def parse_text_tool_calls(text: str, params: dict | None = None) -> tuple[str, l
     return before, calls
 
 
+_CALL_WRAPPER = re.compile(r"(?:\s|</?tool_call>)*")
+
+
+def trailing_tool_calls(text: str, params: dict | None = None) -> list[tuple[str, dict]]:
+    """Tool calls at the very end of `text` (a reply's thinking), with nothing but whitespace and
+    <tool_call> wrappers after or between them. Calls drafted earlier in the thinking don't count."""
+    params = params or _TOOL_PARAMS
+    matches = list(_XML_CALL.finditer(text)) or list(_JSON_CALL.finditer(text))
+    end, tail = len(text), []
+    for m in reversed(matches):
+        if not _CALL_WRAPPER.fullmatch(text, m.end(), end):
+            break
+        tail.append(m)
+        end = m.start()
+    if not tail:
+        return []
+    _, calls = parse_text_tool_calls(text[tail[-1].start():], params)
+    return calls
+
+
 def system_prompt(ws: Workspace) -> str:
     return (
         "You are a helpful assistant working with the user's files in the folder "
@@ -650,6 +670,12 @@ class Agent:
                                       "function": {"name": name, "arguments": json.dumps(args)}}
             if calls:
                 on_event(ContentReplaced(turn.content))
+        if not turn.tool_calls and not turn.content.strip() and "<" in turn.reasoning:
+            # Qwen3.5 sometimes writes its tool call at the end of its thinking and then stops;
+            # llama-server only parses calls in the visible reply, so the run would end silently.
+            for i, (name, args) in enumerate(trailing_tool_calls(turn.reasoning, self._tool_params())):
+                turn.tool_calls[i] = {"id": f"call_think_{step}_{i}", "type": "function",
+                                      "function": {"name": name, "arguments": json.dumps(args)}}
         return turn
 
     @staticmethod
