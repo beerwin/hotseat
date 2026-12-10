@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.name == "nt":  # the offscreen platform has no font database of its own
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 QtCore = pytest.importorskip("PySide6.QtCore")
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QToolBar  # noqa: E402
 
 from harness.client.gui import MainWindow  # noqa: E402
 from harness.client.history import ChatStore  # noqa: E402
@@ -402,10 +402,14 @@ def test_menus_and_synced_controls(tmp_path, qapp):
     assert names == ["auto", "auto:code", "coder"]
     win.model_group.actions()[2].trigger()            # Conversation › Model › coder
     assert win.model_box.currentText() == "coder" and win.agent.model == "coder"
-    win.act_auto_apply.trigger()                      # menu and toolbar checkbox stay together
+    win.act_auto_apply.trigger()                      # the toolbar toggle and the menu item are one action
     assert win.auto_box.isChecked() and win._auto_approve
     win.auto_box.setChecked(False)
-    assert not win.act_auto_apply.isChecked()
+    assert not win.act_auto_apply.isChecked() and not win._auto_approve
+    tb = win.findChild(QToolBar)
+    assert all(not a.text() or a.isSeparator() or tb.widgetForAction(a) is None
+               or tb.toolButtonStyle() == QtCore.Qt.ToolButtonIconOnly for a in tb.actions())
+    assert win.act_open.toolTip() == "Open a folder to work in (Ctrl+O)"
     light = next(a for a in win.appearance_group.actions() if a.data() == "light")
     light.trigger()                                   # View › Appearance › Light: saved and applied
     from harness.client import theme

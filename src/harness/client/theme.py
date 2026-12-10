@@ -128,7 +128,9 @@ QTabBar::close-button {{ subcontrol-position: right; }}
 QToolBar {{ background: {t.window}; border: none; border-bottom: 1px solid {t.border}; padding: 4px 6px; spacing: 4px; }}
 QToolBar QToolButton {{ border: none; border-radius: 6px; padding: 5px 10px; }}
 QToolBar QToolButton:hover {{ background: {t.alt}; }}
+QToolBar QToolButton {{ padding: 6px; }}
 QToolBar QToolButton:pressed {{ background: {t.border}; }}
+QToolBar QToolButton:checked {{ background: {t.accent_soft}; }}
 QToolBar QToolButton:disabled {{ color: {t.muted}; }}
 QToolBar::separator {{ background: {t.border}; width: 1px; margin: 6px 6px; }}
 QStatusBar {{ background: {t.window}; border-top: 1px solid {t.border}; color: {t.muted}; }}

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QDesktopServices, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
     QTextCursor, QTextFormat,
@@ -199,33 +199,43 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self._build_menus()
         tb = QToolBar("Main", self, movable=False)
-        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tb.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        tb.setIconSize(QSize(20, 20))
         self.addToolBar(tb)
         tb.addAction(self.act_open)
         tb.addAction(self.act_new)
         tb.addSeparator()
-        tb.addWidget(QLabel(" Model "))
         self.model_box = QComboBox(minimumContentsLength=22)
         self.model_box.addItem("auto")
         self.model_box.currentTextChanged.connect(self._model_changed)
-        self.model_box.setToolTip("auto lets the harness choose a model for each conversation")
+        self.model_box.setToolTip("Model for your messages. auto lets the harness choose one for each chat.")
         tb.addWidget(self.model_box)
-        tb.addSeparator()
-        self.auto_box = QCheckBox("Apply changes without asking")
-        self.auto_box.toggled.connect(self._set_auto_approve)
-        tb.addWidget(self.auto_box)
+        self.auto_box = self.act_auto_apply  # the toggle in the toolbar and the Conversation menu
+        tb.addAction(self.act_auto_apply)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
-        self.harness_label = QLabel("Harness: checking…")
-        tb.addWidget(self.harness_label)
-        self.start_btn = QPushButton("Start harness", clicked=self.start_harness)
-        self.start_btn.setToolTip("Runs the harness in the background; it stops when this window closes.")
+        self.harness_icon = QLabel()
+        self.harness_icon.setContentsMargins(6, 0, 6, 0)
+        tb.addWidget(self.harness_icon)
+        self.start_btn = QAction("Start harness", self, triggered=self.start_harness)
         self._iconize(self.start_btn, "play")
-        self.start_btn.hide()
-        tb.addWidget(self.start_btn)
+        self.start_btn.setVisible(False)
+        tb.addAction(self.start_btn)
         tb.addSeparator()
         tb.addAction(self.act_options)
+        tips = {
+            self.act_open: "Open a folder to work in",
+            self.act_new: "Start a new chat",
+            self.act_auto_apply: "Apply the model's changes without asking (off: review each change first)",
+            self.start_btn: "Start the harness (it stops when this window closes)",
+            self.act_options: "Options: harness settings, models and this client",
+        }
+        for act, tip in tips.items():
+            key = act.shortcut().toString(QKeySequence.NativeText)
+            act.setToolTip(f"{tip} ({key})" if key else tip)
+        self.harness_label = QLabel("Harness: checking…")  # shown in the status bar
+        self._harness_status("Harness: checking…")
 
         # files and chats
         self.fs_model = QFileSystemModel(self)
@@ -340,10 +350,26 @@ class MainWindow(QMainWindow):
 
         self.status = self.statusBar()
         self.context_label = QLabel()
+        self.status.addPermanentWidget(self.harness_label)
         self.status.addPermanentWidget(self.context_label)
         self.status.showMessage("Ready")
 
     # ---- actions and menus ----------------------------------------------------------
+
+    def _harness_status(self, text: str) -> None:
+        """The harness line in the status bar, and the coloured harness icon in the toolbar."""
+        self.harness_label.setText(text)
+        low = text.lower()
+        if "loaded" in low or "running" in low and "not running" not in low:
+            color = "#2f9e44" if not theme.current().dark else "#3fb950"
+        elif any(w in low for w in ("starting", "loading", "restarting", "checking")):
+            color = "#f59f00"
+        elif "stopped" in low:
+            color = "#e03131"
+        else:
+            color = theme.current().muted
+        self.harness_icon.setPixmap(icon("cpu", color).pixmap(20, 20))
+        self.harness_icon.setToolTip(text)
 
     def _iconize(self, obj, name: str, on_accent: bool = False) -> None:
         self._iconized.append((obj, name, on_accent))
@@ -352,9 +378,13 @@ class MainWindow(QMainWindow):
     def _refresh_icons(self) -> None:
         for obj, name, on_accent in self._iconized:
             obj.setIcon(icon(name, theme.current().accent_text if on_accent else None))
+        if hasattr(self, "harness_label"):
+            self._harness_status(self.harness_label.text())
 
     def _action(self, text: str, slot, shortcut=None, icon_name: str | None = None, checkable=False) -> QAction:
-        act = QAction(text, self, triggered=slot, checkable=checkable)
+        act = QAction(text, self, checkable=checkable)
+        if slot is not None:
+            act.triggered.connect(slot)
         if shortcut is not None:
             act.setShortcut(QKeySequence(shortcut))
         if icon_name:
@@ -394,7 +424,8 @@ class MainWindow(QMainWindow):
         self.act_send = A("Send", self.send, "Ctrl+Return", "send")
         self.act_stop = A("Stop", self.stop, "Esc", "stop")
         self.act_compact = A("Compact", self.compact_now, "Ctrl+Shift+K", "compact")
-        self.act_auto_apply = A("Apply changes without asking", self._set_auto_approve, None, None, True)
+        self.act_auto_apply = A("Apply changes without asking", None, None, "check-check", True)
+        self.act_auto_apply.toggled.connect(self._set_auto_approve)
         self.act_rename = A("Rename…", lambda: self.rename_chat(self.chat_id), "F2", "pencil")
         self.act_export = A("Export as Markdown…", lambda: self.export_chat(self.chat_id), "Ctrl+E", "export")
         self.act_copy_answer = A("Copy last answer", self.copy_last_answer, "Ctrl+Shift+C", "copy")
@@ -690,10 +721,6 @@ class MainWindow(QMainWindow):
 
     def _set_auto_approve(self, on: bool) -> None:
         self._auto_approve = on
-        if self.auto_box.isChecked() != on:
-            self.auto_box.setChecked(on)
-        if self.act_auto_apply.isChecked() != on:
-            self.act_auto_apply.setChecked(on)
 
     def _configure_agent(self) -> None:
         if not self.agent:
@@ -1087,22 +1114,22 @@ class MainWindow(QMainWindow):
         starting = proc is not None and proc.poll() is None
         if st is None:
             if self._restarting:
-                self.harness_label.setText("Harness: restarting…")
-                self.start_btn.hide()
+                self._harness_status("Harness: restarting…")
+                self.start_btn.setVisible(False)
                 return
             if not starting and self.auto_start and not self._auto_started and self._local_url:
                 self._auto_started = True  # once; after that the button is the way to retry
                 self.start_harness()
                 return
             if starting:
-                self.harness_label.setText("Harness: starting…")
+                self._harness_status("Harness: starting…")
             elif proc is not None:
-                self.harness_label.setText(f"Harness: stopped (exit code {proc.returncode}; see {self._serve_log})")
+                self._harness_status(f"Harness: stopped (exit code {proc.returncode}; see {self._serve_log})")
             else:
-                self.harness_label.setText("Harness: not running")
+                self._harness_status("Harness: not running")
             self.start_btn.setVisible(not starting and self._local_url)
             return
-        self.start_btn.hide()
+        self.start_btn.setVisible(False)
         main = st.get("main") or {}
         if st.get("swapping_to"):
             text = f"loading {st['swapping_to']}"
@@ -1111,7 +1138,7 @@ class MainWindow(QMainWindow):
         else:
             text = "running, no model loaded"
         owner = " (started elsewhere)" if proc is None else ""
-        self.harness_label.setText(f"Harness: {text}{owner}")
+        self._harness_status(f"Harness: {text}{owner}")
 
     def _on_models(self, models: list[dict]) -> None:
         self._models_loaded = True
@@ -1159,8 +1186,8 @@ class MainWindow(QMainWindow):
         log.close()
         bind_to_harness(self.harness_proc)  # it stops when this window closes
         self._models_loaded = False
-        self.start_btn.hide()
-        self.harness_label.setText("Harness: starting…")
+        self.start_btn.setVisible(False)
+        self._harness_status("Harness: starting…")
         self.status.showMessage(f"Starting the harness (log: {log_path})", 8000)
 
     # ---- options and restart ---------------------------------------------------------
@@ -1207,7 +1234,7 @@ class MainWindow(QMainWindow):
         if self.busy or self._restarting:
             return
         self._restarting = True
-        self.harness_label.setText("Harness: restarting…")
+        self._harness_status("Harness: restarting…")
         self.status.showMessage("Restarting the harness…")
         proc, old_url = self.harness_proc, self.base_url
 

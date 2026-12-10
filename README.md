@@ -117,7 +117,9 @@ models about the files in one folder:
   file pane, appearance, code colours), Conversation (new, send, stop, compact, model, rename, export as
   Markdown, copy the last answer, delete), Harness (start, restart, stop, log and settings folders) and
   Help. Right-click a chat in the Chats list, or the chat itself, for the conversation actions.
-- **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders, open **Options**
+- **Toolbar** (icons, with tooltips): open a folder, new chat, the model (`auto` or a specific one), apply
+  changes without asking, the harness state (green: running, amber: starting or loading, grey: not
+  running; the full state is in the status bar), start the harness, **Options**
   (harness settings, models, and on the *Client* tab: the longest answer in tokens, the compaction
   threshold, and reopening the last chat).
 - **Harness:** at launch the client connects to the harness at the address in `harness.yaml`. If none is
