@@ -32,7 +32,10 @@ server log prints every decision.
 - **Router slot:** the small router model runs CPU-only (`-ngl 0`) and stays loaded.
 - **Main slot:** one GPU model at a time. A request for a different model waits until requests on the
   current one finish, and new requests for the current model queue behind it, so it can't starve.
-  Then the old process is stopped and the new one started. The main model is unloaded after `idle_ttl_s`.
+  Then the old process is stopped and the new one started. Otherwise the main model stays loaded: with
+  `idle_ttl_s: 0` (the default) it is never unloaded for being idle, since reloading it means re-reading
+  a long conversation. The one other reload is a chat's first image on a model loaded without its vision
+  file (`load_vision_on_demand`).
 
 **KV cache across unloads.** Before a model is swapped out, unloaded for being idle, or stopped with the
 harness, its KV cache (what it has already read) is saved to `kv_cache_dir`, and restored when the model

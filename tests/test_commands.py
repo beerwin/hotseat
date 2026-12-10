@@ -250,3 +250,16 @@ def test_auto_apply_still_asks_for_flagged_changes(tmp_path, qapp):
     assert blocked.startswith("The client's safety check refused this change to clean.ps1") and "system or home" in blocked
     settle(qapp, 0.1)
     win.close()
+
+
+def test_a_failed_command_asks_the_model_to_debug_it_first():
+    from harness.client.commands import CommandResult
+
+    failed = CommandResult(1, "Start-Process: A positional parameter cannot be found", 0.9, shell="powershell")
+    text = failed.for_model()
+    assert text.startswith("Exit code 1 (0.9 s).\nStart-Process:")
+    assert "Debug it before trying a different approach" in text and "PowerShell" in text and "Start-Process" in text
+    assert "Start-Process there" not in CommandResult(2, "x", 0.1, shell="bash").for_model()
+    assert "bash" in CommandResult(2, "x", 0.1, shell="bash").for_model()
+    assert "Debug" not in CommandResult(0, "ok", 0.1, shell="bash").for_model()
+    assert "Debug" not in CommandResult(None, "", 5, timed_out=True).for_model()

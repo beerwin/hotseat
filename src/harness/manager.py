@@ -242,6 +242,8 @@ class ModelManager:
 
     async def reap_idle(self) -> bool:
         async with self._cond:
+            if not self.cfg.idle_ttl_s:  # 0: never; a model goes only when a request needs another
+                return False
             if self._main is None or self._swapping or self._inflight or self._waiting:
                 return False
             if time.monotonic() - self._last_used < self.cfg.idle_ttl_s:

@@ -69,11 +69,19 @@ async def test_swap_waits_for_inflight_and_new_requests_queue(cfg, registry):
 
 
 async def test_idle_unload(tmp_path, registry):
-    mgr = ModelManager(make_config(tmp_path, idle_ttl_s=0), registry)
+    never = ModelManager(make_config(tmp_path, idle_ttl_s=0), registry)  # 0: never unloads for idleness
+    try:
+        async with never.use("general"):
+            pass
+        assert not await never.reap_idle() and never.main_id == "general"
+    finally:
+        await never.shutdown()
+    mgr = ModelManager(make_config(tmp_path, idle_ttl_s=0.001), registry)
     try:
         lease = await mgr.acquire("general")
         assert not await mgr.reap_idle()  # busy
         await mgr.release(lease)
+        await asyncio.sleep(0.05)          # past the TTL (Windows' clock ticks every ~16 ms)
         assert await mgr.reap_idle()
         assert mgr.main_id is None
         async with mgr.use("general"):

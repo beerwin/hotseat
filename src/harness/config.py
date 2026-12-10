@@ -69,7 +69,7 @@ class HarnessConfig(BaseModel):
     # While a streamed request waits (model load, long prompt), send a keepalive this often so
     # clients don't time out: llama-server sends nothing until the prompt is processed.
     stream_keepalive_s: float = 10
-    idle_ttl_s: float = 900
+    idle_ttl_s: float = 0          # 0: never unload for idleness, only to load the model a request needs
     vram_budget_mb: int = 7500
     auto_download: bool = False
     preload_router: bool = True

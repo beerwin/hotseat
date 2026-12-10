@@ -40,7 +40,7 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "models_dir": ("Files", "Models folder", "Where downloaded model files are stored."),
     "log_dir": ("Files", "Log folder", "llama-server output goes to <log folder>/<model>.log."),
     "vram_budget_mb": ("Models", "VRAM budget (MB)", "GPU memory a main model may use. Models that need more are never picked."),
-    "idle_ttl_s": ("Models", "Unload after idle (s)", "The main model is unloaded after this many idle seconds; the router stays loaded."),
+    "idle_ttl_s": ("Models", "Unload after idle (s)", "0 (the default): never. The main model is then replaced only when a request needs a different one. Otherwise it is unloaded after this many idle seconds; the router stays loaded."),
     "auto_download": ("Models", "Download missing models on demand", "Off: route only to downloaded models. On: a request that needs a missing model downloads it first (can take many minutes)."),
     "preload_router": ("Models", "Load the router model at start", "Keeps the small router model ready for classification and background calls."),
     "save_kv_cache": ("Models", "Keep the KV cache across unloads", "When a model is swapped out or unloaded, save what it has read to disk, and restore it when the model loads again, so a long conversation doesn't re-read its whole prompt. Needs disk space about the size of the context."),

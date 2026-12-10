@@ -83,6 +83,7 @@ class CommandResult:
     seconds: float
     timed_out: bool = False
     cancelled: bool = False
+    shell: str = ""            # the SHELLS key it ran in, for the debugging hint
 
     def for_model(self) -> str:
         if self.cancelled:
@@ -91,7 +92,16 @@ class CommandResult:
             head = f"The command timed out after {self.seconds:.0f} s and was stopped."
         else:
             head = f"Exit code {self.exit_code} ({self.seconds:.1f} s)."
-        return f"{head}\n{self.output}" if self.output else f"{head}\n(no output)"
+        body = f"{head}\n{self.output}" if self.output else f"{head}\n(no output)"
+        if self.exit_code and not (self.cancelled or self.timed_out):
+            name = {**SHELLS_WINDOWS, **SHELLS_POSIX}.get(self.shell, "this shell")
+            tip = (" (`start` is Start-Process there and passes no program flags; run a program with "
+                   "`& \"C:\\path\\app.exe\" --flag`)") if self.shell == "powershell" else ""
+            body += ("\n\nThe command failed. Debug it before trying a different approach: what does the "
+                     f"error say? Is the syntax right for {name}{tip}? Are the paths and quoting right, and "
+                     "does the program exist? Fix the command and run it again; switch approach only if "
+                     "the cause can't be fixed.")
+        return body
 
     def summary(self) -> str:
         if self.cancelled:
@@ -209,4 +219,4 @@ def run(command: str, cwd: str, settings: CommandSettings, timeout_s: float | No
     t.join(2)
     output = _clip("".join(chunks).rstrip("\n"), settings.max_output_kb * 1024)
     return CommandResult(None if (timed_out or cancelled) else proc.returncode, output,
-                         time.monotonic() - t0, timed_out, cancelled)
+                         time.monotonic() - t0, timed_out, cancelled, settings.shell)
