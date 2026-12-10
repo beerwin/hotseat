@@ -242,6 +242,7 @@ def test_chats_are_saved_and_reopened(tmp_path, qapp):
     assert win2.agent.messages[-1] == {"role": "assistant", "content": "Second answer."}
     win2.open_chat(first_chat)
     settle(qapp)
+    assert win2.act_rename.isEnabled() and win2.act_export.isEnabled() and win2.act_copy_answer.isEnabled()
     assert "First answer." in win2.transcript.toPlainText()
     assert [m["content"] for m in win2.agent.messages] == ["first question", "First answer."]
     ask(win2, "follow-up")
@@ -387,3 +388,61 @@ def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
     assert "# Model registry." in (tmp_path / "models.yaml").read_text(encoding="utf-8")
     text = (tmp_path / "harness.yaml").read_text(encoding="utf-8")
     assert "idle_ttl_s: 900\n" in text and "startup_timeout_s: 600\n" in text  # not rewritten as 900.0
+
+
+# ---- menus ---------------------------------------------------------------------
+
+def test_menus_and_synced_controls(tmp_path, qapp):
+    fake = FakeHarness(sse(text_chunk("Answer with **bold**.")))
+    win, ws = window(tmp_path, fake, qapp)
+    titles = [a.text().replace("&", "") for a in win.menuBar().actions()]
+    assert titles == ["File", "Edit", "View", "Conversation", "Harness", "Help"]
+    wait_for(qapp, lambda: win.model_box.count() > 1)
+    names = [a.text() for a in win.model_group.actions()]
+    assert names == ["auto", "auto:code", "coder"]
+    win.model_group.actions()[2].trigger()            # Conversation › Model › coder
+    assert win.model_box.currentText() == "coder" and win.agent.model == "coder"
+    win.act_auto_apply.trigger()                      # menu and toolbar checkbox stay together
+    assert win.auto_box.isChecked() and win._auto_approve
+    win.auto_box.setChecked(False)
+    assert not win.act_auto_apply.isChecked()
+    light = next(a for a in win.appearance_group.actions() if a.data() == "light")
+    light.trigger()                                   # View › Appearance › Light: saved and applied
+    from harness.client import theme
+    assert win.settings.value("client/appearance") == "light" and not theme.current().dark
+    assert win._recent_folders()[0] == str(ws.resolve())
+    assert not win.act_stop.isEnabled() and win.act_send.isEnabled() and not win.act_rename.isEnabled()
+    win.close()
+
+
+def test_rename_export_and_copy_answer(tmp_path, qapp, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QInputDialog
+
+    fake = FakeHarness(sse(text_chunk("Answer with **bold**.")))
+    win, ws = window(tmp_path, fake, qapp)
+    ask(win, "a question")
+    wait_for(qapp, lambda: not win.busy)
+    wait_for(qapp, lambda: win.chat_id and win.act_rename.isEnabled())
+    before = ChatStore(tmp_path / "chats").list()[0].updated
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("My chat", True))
+    win.act_rename.trigger()
+    info = ChatStore(tmp_path / "chats").list()[0]
+    assert info.title == "My chat" and info.updated == before  # renaming doesn't reorder
+    assert win.chat_list.item(0).text().startswith("My chat")
+
+    out = tmp_path / "export.md"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), "Markdown (*.md)"))
+    win.act_export.trigger()
+    text = out.read_text(encoding="utf-8")
+    assert text.startswith("# My chat\n") and "## You\n\na question" in text and "Answer with **bold**." in text
+
+    copied = []
+
+    class Clip:  # the offscreen platform has no working clipboard
+        def setText(self, text):
+            copied.append(text)
+
+    monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: Clip()))
+    win.act_copy_answer.trigger()
+    assert copied == ["Answer with **bold**."]
+    win.close()

@@ -51,6 +51,15 @@ class ChatStore:
     def load(self, chat_id: str) -> dict:
         return json.loads(self._path(chat_id).read_text(encoding="utf-8"))
 
+    def rename(self, chat_id: str, title: str) -> None:
+        """Change a chat's title without moving it up the list (its time stays)."""
+        path = self._path(chat_id)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["title"] = title
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+
     def delete(self, chat_id: str) -> None:
         self._path(chat_id).unlink(missing_ok=True)
 

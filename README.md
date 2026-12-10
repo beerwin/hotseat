@@ -113,6 +113,10 @@ models about the files in one folder:
   setting, or one chosen in Options › Client. Code is coloured with GitHub's light or dark palette by
   default, or another theme (One Dark, Dracula, Nord, Solarized, …); editors have line numbers and a
   highlighted current line.
+- **Menus:** File (open folder or file, recent folders, save, close, options, exit), Edit, View (sidebar,
+  file pane, appearance, code colours), Conversation (new, send, stop, compact, model, rename, export as
+  Markdown, copy the last answer, delete), Harness (start, restart, stop, log and settings folders) and
+  Help. Right-click a chat in the Chats list, or the chat itself, for the conversation actions.
 - **Toolbar:** pick `auto` or a specific model, start a new chat, switch folders, open **Options**
   (harness settings, models, and on the *Client* tab: the longest answer in tokens, the compaction
   threshold, and reopening the last chat).

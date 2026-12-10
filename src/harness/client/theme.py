@@ -175,6 +175,12 @@ QScrollBar::handle:hover {{ background: {t.muted}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
+QMenuBar {{ background: {t.window}; padding: 2px 4px; }}
+QMenuBar::item {{ padding: 4px 10px; border-radius: 6px; background: transparent; }}
+QMenuBar::item:selected {{ background: {t.alt}; }}
+QMenu::separator {{ height: 1px; background: {t.border}; margin: 4px 8px; }}
+QMenu::icon {{ padding-left: 8px; }}
+QMenu::item:disabled {{ color: {t.muted}; }}
 QMenu {{ background: {t.base}; border: 1px solid {t.border}; border-radius: 8px; padding: 4px; }}
 QMenu::item {{ padding: 5px 18px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}

@@ -19,12 +19,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QAction, QColor, QKeySequence, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextFormat,
+    QAction, QActionGroup, QColor, QDesktopServices, QKeySequence, QSyntaxHighlighter, QTextCharFormat,
+    QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSizePolicy, QSplitter, QTabWidget, QTextEdit, QToolBar, QTreeView, QVBoxLayout, QWidget,
 )
@@ -39,9 +40,10 @@ from .agent import (
     ReasoningDelta, RequestStarted, Routed, Stats, TextDelta, ToolCallDelta, ToolFinished, ToolStarted,
 )
 from .history import ChatStore, new_chat_id, title_for
-from .transcript import FAILED, WORKING, Entry, Transcript, render
+from .transcript import FAILED, WORKING, Entry, Transcript, chat_markdown, render
 from . import theme, viewers
 from .viewers import FileView, kind_for
+from .icons import icon
 from .widgets import TwoLineDelegate, mono_font
 from .workspace import Change, Workspace, WorkspaceError
 
@@ -193,14 +195,14 @@ class MainWindow(QMainWindow):
     # ---- layout --------------------------------------------------------------
 
     def _build_ui(self) -> None:
+        self._iconized: list[tuple[object, str, bool]] = []  # (action or button, icon, on accent)
+        self._build_actions()
+        self._build_menus()
         tb = QToolBar("Main", self, movable=False)
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(tb)
-        self.act_open = QAction("Open folder…", self, triggered=self.choose_workspace)
-        self.act_new = QAction("New chat", self, triggered=self.new_chat)
-        self.act_options = QAction("Options…", self, triggered=self.open_options)
         tb.addAction(self.act_open)
         tb.addAction(self.act_new)
-        tb.addAction(self.act_options)
         tb.addSeparator()
         tb.addWidget(QLabel(" Model "))
         self.model_box = QComboBox(minimumContentsLength=22)
@@ -210,7 +212,7 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.model_box)
         tb.addSeparator()
         self.auto_box = QCheckBox("Apply changes without asking")
-        self.auto_box.toggled.connect(lambda on: setattr(self, "_auto_approve", on))
+        self.auto_box.toggled.connect(self._set_auto_approve)
         tb.addWidget(self.auto_box)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -219,8 +221,11 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.harness_label)
         self.start_btn = QPushButton("Start harness", clicked=self.start_harness)
         self.start_btn.setToolTip("Runs the harness in the background; it stops when this window closes.")
+        self._iconize(self.start_btn, "play")
         self.start_btn.hide()
         tb.addWidget(self.start_btn)
+        tb.addSeparator()
+        tb.addAction(self.act_options)
 
         # files and chats
         self.fs_model = QFileSystemModel(self)
@@ -244,6 +249,8 @@ class MainWindow(QMainWindow):
 
         # chat
         self.transcript = Transcript()
+        self.transcript.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.transcript.customContextMenuRequested.connect(self._transcript_menu)
         self.transcript.setFrameShape(QFrame.NoFrame)
         self.transcript.document().setDocumentMargin(14)
 
@@ -280,8 +287,11 @@ class MainWindow(QMainWindow):
         self.input.submitted.connect(self.send)
         self.send_btn = QPushButton("Send", clicked=self.send)
         self.send_btn.setProperty("primary", True)
+        self._iconize(self.send_btn, "send", on_accent=True)
         self.stop_btn = QPushButton("Stop", clicked=self.stop)
+        self._iconize(self.stop_btn, "stop")
         self.compact_btn = QPushButton("Compact", clicked=self.compact_now)
+        self._iconize(self.compact_btn, "compact")
         self.compact_btn.setToolTip("Summarise the older part of this chat so it takes less of the model's "
                                     "context. Happens automatically at the threshold set in Options.")
         buttons = QVBoxLayout()
@@ -313,7 +323,7 @@ class MainWindow(QMainWindow):
         empty.setEnabled(False)
         self.tabs_empty = empty
 
-        right = QWidget()
+        right = self.right_pane = QWidget()
         rlay = QVBoxLayout(right)
         rlay.setContentsMargins(0, 0, 0, 0)
         rlay.addWidget(self.tabs)
@@ -328,11 +338,303 @@ class MainWindow(QMainWindow):
         split.setStretchFactor(1, 1)
         self.setCentralWidget(split)
 
-        QShortcut(QKeySequence.Save, self, activated=self.save_current)
         self.status = self.statusBar()
         self.context_label = QLabel()
         self.status.addPermanentWidget(self.context_label)
         self.status.showMessage("Ready")
+
+    # ---- actions and menus ----------------------------------------------------------
+
+    def _iconize(self, obj, name: str, on_accent: bool = False) -> None:
+        self._iconized.append((obj, name, on_accent))
+        obj.setIcon(icon(name, theme.current().accent_text if on_accent else None))
+
+    def _refresh_icons(self) -> None:
+        for obj, name, on_accent in self._iconized:
+            obj.setIcon(icon(name, theme.current().accent_text if on_accent else None))
+
+    def _action(self, text: str, slot, shortcut=None, icon_name: str | None = None, checkable=False) -> QAction:
+        act = QAction(text, self, triggered=slot, checkable=checkable)
+        if shortcut is not None:
+            act.setShortcut(QKeySequence(shortcut))
+        if icon_name:
+            self._iconize(act, icon_name)
+        self.addAction(act)  # shortcuts work while the menu bar is hidden too
+        return act
+
+    def _build_actions(self) -> None:
+        A = self._action
+        # File
+        self.act_open = A("Open folder…", self.choose_workspace, QKeySequence.Open, "folder-open")
+        self.act_open_file = A("Open file…", self.choose_file, "Ctrl+Shift+O", "file")
+        self.act_save = A("Save", self.save_current, QKeySequence.Save, "save")
+        self.act_close_tab = A("Close file", self.close_current_tab, "Ctrl+W", "x")
+        self.act_options = A("Options…", self.open_options, "Ctrl+,", "settings")
+        self.act_exit = A("Exit", self.close, "Ctrl+Q", "exit")
+        # Edit (acts on whichever text field has the focus)
+        self.act_undo = A("Undo", lambda: self._edit("undo"), None, "undo")
+        self.act_redo = A("Redo", lambda: self._edit("redo"), None, "redo")
+        self.act_cut = A("Cut", lambda: self._edit("cut"), None, "scissors")
+        self.act_copy = A("Copy", lambda: self._edit("copy"), None, "copy")
+        self.act_paste = A("Paste", lambda: self._edit("paste"), None, "clipboard")
+        self.act_select_all = A("Select all", lambda: self._edit("selectAll"))
+        for act, key in ((self.act_undo, QKeySequence.Undo), (self.act_redo, QKeySequence.Redo),
+                         (self.act_cut, QKeySequence.Cut), (self.act_copy, QKeySequence.Copy),
+                         (self.act_paste, QKeySequence.Paste), (self.act_select_all, QKeySequence.SelectAll)):
+            act.setShortcut(key)
+            act.setShortcutContext(Qt.WidgetShortcut)  # shown in the menu; the text fields handle the keys
+        # View
+        # toggles show a tick, so no icon (it would take the tick's place)
+        self.act_sidebar = A("Sidebar", lambda on: self.left_tabs.setVisible(on), "Ctrl+B", None, True)
+        self.act_filepane = A("File pane", lambda on: self.right_pane.setVisible(on), "Ctrl+Alt+B", None, True)
+        self.act_show_files = A("Files", lambda: self._show_side(0), "Ctrl+Shift+E")
+        self.act_show_chats = A("Chats", lambda: self._show_side(1), "Ctrl+Shift+H")
+        # Conversation
+        self.act_new = A("New chat", self.new_chat, QKeySequence.New, "message-plus")
+        self.act_send = A("Send", self.send, "Ctrl+Return", "send")
+        self.act_stop = A("Stop", self.stop, "Esc", "stop")
+        self.act_compact = A("Compact", self.compact_now, "Ctrl+Shift+K", "compact")
+        self.act_auto_apply = A("Apply changes without asking", self._set_auto_approve, None, None, True)
+        self.act_rename = A("Rename…", lambda: self.rename_chat(self.chat_id), "F2", "pencil")
+        self.act_export = A("Export as Markdown…", lambda: self.export_chat(self.chat_id), "Ctrl+E", "export")
+        self.act_copy_answer = A("Copy last answer", self.copy_last_answer, "Ctrl+Shift+C", "copy")
+        self.act_delete_chat = A("Delete chat…", lambda: self.delete_chat(self.chat_id), None, "trash")
+        # Harness
+        self.act_start = A("Start harness", self.start_harness, None, "play")
+        self.act_restart = A("Restart harness", self.restart_harness, None, "restart")
+        self.act_stop_harness = A("Stop harness", self.stop_harness, None, "power")
+        self.act_open_logs = A("Open log folder", self.open_log_folder, None, "log")
+        self.act_open_config = A("Open settings folder", self.open_config_folder, None, "folder")
+        # Help
+        self.act_guide = A("User guide", self.open_guide, QKeySequence.HelpContents, "book")
+        self.act_about = A("About", self.show_about, None, "info")
+        self.act_sidebar.setChecked(True)
+        self.act_filepane.setChecked(True)
+
+    def _build_menus(self) -> None:
+        mb = self.menuBar()
+        f = mb.addMenu("&File")
+        f.addAction(self.act_open)
+        self.recent_menu = f.addMenu("Recent folders")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
+        f.addAction(self.act_open_file)
+        f.addSeparator()
+        f.addAction(self.act_save)
+        f.addAction(self.act_close_tab)
+        f.addSeparator()
+        f.addAction(self.act_options)
+        f.addSeparator()
+        f.addAction(self.act_exit)
+
+        e = mb.addMenu("&Edit")
+        for act in (self.act_undo, self.act_redo, None, self.act_cut, self.act_copy, self.act_paste, None,
+                    self.act_select_all):
+            e.addSeparator() if act is None else e.addAction(act)
+
+        v = mb.addMenu("&View")
+        v.addAction(self.act_sidebar)
+        v.addAction(self.act_filepane)
+        v.addSeparator()
+        v.addAction(self.act_show_files)
+        v.addAction(self.act_show_chats)
+        v.addSeparator()
+        self.appearance_menu = v.addMenu("Appearance")
+        self.appearance_group = QActionGroup(self)
+        for label, key in (("Follow Windows", "system"), ("Light", "light"), ("Dark", "dark")):
+            act = self.appearance_menu.addAction(label, lambda k=key: self._set_client("client/appearance", k))
+            act.setCheckable(True)
+            act.setData(key)
+            self.appearance_group.addAction(act)
+        self.code_menu = v.addMenu("Code colours")
+        self.code_group = QActionGroup(self)
+        for name in theme.CODE_THEMES:
+            act = self.code_menu.addAction("Auto (GitHub)" if name == "auto" else name,
+                                           lambda n=name: self._set_client("client/code_theme", n))
+            act.setCheckable(True)
+            act.setData(name)
+            self.code_group.addAction(act)
+        self._sync_view_menus()
+
+        c = mb.addMenu("&Conversation")
+        c.addAction(self.act_new)
+        c.addSeparator()
+        c.addAction(self.act_send)
+        c.addAction(self.act_stop)
+        c.addAction(self.act_compact)
+        c.addSeparator()
+        self.model_menu = c.addMenu("Model")
+        self.model_group = QActionGroup(self)
+        c.addAction(self.act_auto_apply)
+        c.addSeparator()
+        c.addAction(self.act_rename)
+        c.addAction(self.act_export)
+        c.addAction(self.act_copy_answer)
+        c.addSeparator()
+        c.addAction(self.act_delete_chat)
+
+        h = mb.addMenu("&Harness")
+        for act in (self.act_start, self.act_restart, self.act_stop_harness, None, self.act_open_logs,
+                    self.act_open_config, None, self.act_options):
+            h.addSeparator() if act is None else h.addAction(act)
+
+        hp = mb.addMenu("&Help")
+        hp.addAction(self.act_guide)
+        hp.addAction(self.act_about)
+
+    def _rebuild_model_menu(self) -> None:
+        if not hasattr(self, "model_menu"):
+            return
+        self.model_menu.clear()
+        for act in self.model_group.actions():
+            self.model_group.removeAction(act)
+        current = self.model_box.currentText()
+        for i in range(self.model_box.count()):
+            name = self.model_box.itemText(i)
+            act = self.model_menu.addAction(name, lambda n=name: self.model_box.setCurrentText(n))
+            act.setCheckable(True)
+            act.setChecked(name == current)
+            self.model_group.addAction(act)
+            if name == "auto" and self.model_box.count() > 1:
+                self.model_menu.addSeparator()
+
+    def _sync_view_menus(self) -> None:
+        if not hasattr(self, "appearance_group"):
+            return
+        for group, key in ((self.appearance_group, "client/appearance"), (self.code_group, "client/code_theme")):
+            value = client_setting(self.settings, key)
+            for act in group.actions():
+                act.setChecked(act.data() == value)
+
+    def _set_client(self, key: str, value) -> None:
+        self.settings.setValue(key, value)
+        self.apply_appearance()
+
+    def _show_side(self, index: int) -> None:
+        self.act_sidebar.setChecked(True)
+        self.left_tabs.show()
+        self.left_tabs.setCurrentIndex(index)
+
+    def _edit(self, op: str) -> None:
+        w = QApplication.focusWidget()
+        fn = getattr(w, op, None)
+        if callable(fn):
+            fn()
+
+    def _recent_folders(self) -> list[str]:
+        v = self.settings.value("recent_folders", [])
+        v = [v] if isinstance(v, str) else list(v or [])
+        return [f for f in v if f]
+
+    def _fill_recent(self) -> None:
+        self.recent_menu.clear()
+        folders = [f for f in self._recent_folders() if Path(f).is_dir()]
+        for f in folders:
+            self.recent_menu.addAction(icon("folder"), f, lambda f=f: self.set_workspace(f))
+        if not folders:
+            self.recent_menu.addAction("(none yet)").setEnabled(False)
+        else:
+            self.recent_menu.addSeparator()
+            self.recent_menu.addAction("Clear list", lambda: self.settings.setValue("recent_folders", []))
+
+    def _transcript_menu(self, pos) -> None:
+        menu = self.transcript.createStandardContextMenu(pos)
+        menu.addSeparator()
+        for act in (self.act_copy_answer, self.act_export, self.act_compact, None, self.act_new):
+            menu.addSeparator() if act is None else menu.addAction(act)
+        menu.exec(self.transcript.viewport().mapToGlobal(pos))
+
+    # ---- conversation actions -------------------------------------------------------
+
+    def rename_chat(self, chat_id: str | None) -> None:
+        if not chat_id:
+            return
+        try:
+            old = self.store.load(chat_id).get("title", "")
+        except (OSError, ValueError):
+            return
+        title, ok = QInputDialog.getText(self, "Rename chat", "Name:", text=old)
+        title = title.strip()
+        if ok and title and title != old:
+            self.store.rename(chat_id, title)
+            if chat_id == self.chat_id:
+                self._title = title
+            self._refresh_chats()
+
+    def export_chat(self, chat_id: str | None) -> None:
+        if chat_id and chat_id != self.chat_id:
+            try:
+                data = self.store.load(chat_id)
+            except (OSError, ValueError):
+                return
+            title, entries = data.get("title", "chat"), [Entry.from_dict(e) for e in data.get("entries", [])]
+        else:
+            title, entries = getattr(self, "_title", "") or "chat", self.entries
+        name = "".join(c if c.isalnum() or c in " -_" else "" for c in title).strip()[:60] or "chat"
+        start = str((self.workspace.root if self.workspace else Path.home()) / f"{name}.md")
+        path, _ = QFileDialog.getSaveFileName(self, "Export chat", start, "Markdown (*.md)")
+        if path:
+            Path(path).write_text(chat_markdown(entries, title), encoding="utf-8")
+            self.status.showMessage(f"Exported to {path}", 6000)
+
+    def copy_last_answer(self) -> None:
+        answer = next((e.text for e in reversed(self.entries) if e.kind == "assistant" and e.text), "")
+        if answer:
+            QApplication.clipboard().setText(answer)
+            self.status.showMessage("Copied the last answer", 4000)
+
+    def choose_file(self) -> None:
+        if not self.workspace:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Open file", str(self.workspace.root))
+        if not path:
+            return
+        try:
+            self.workspace.resolve(path)
+        except WorkspaceError:
+            QMessageBox.information(self, "Open file", "Only files inside the open folder can be opened here.")
+            return
+        self.open_file(Path(path))
+
+    def close_current_tab(self) -> None:
+        if self.tabs.count():
+            self._close_tab(self.tabs.currentIndex())
+
+    # ---- harness actions -----------------------------------------------------------
+
+    def stop_harness(self) -> None:
+        if self.busy:
+            return
+        self._auto_started = True  # don't start it again on the next poll
+        try:
+            self.http.post(self.base_url + "/harness/shutdown", timeout=5)
+            self.status.showMessage("Stopping the harness…", 5000)
+        except httpx.HTTPError as e:
+            self.status.showMessage(f"Couldn't stop the harness: {e}", 8000)
+
+    def open_log_folder(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._serve_log.parent)))
+
+    def open_config_folder(self) -> None:
+        from ..config import default_config_path
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.config_path or default_config_path()).resolve().parent)))
+
+    def open_guide(self) -> None:
+        from ..config import PROJECT_ROOT
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(PROJECT_ROOT / "README.md")))
+
+    def show_about(self) -> None:
+        import PySide6
+        try:
+            from importlib.metadata import version
+            ver = version("local-model-harness")
+        except Exception:
+            ver = "development"
+        QMessageBox.about(self, "About Harness", (
+            f"<h3>Harness {ver}</h3>"
+            "<p>A desktop client for the local model harness: chat with local models about the files in a folder.</p>"
+            f"<p>Harness: {self.base_url}<br>Qt {PySide6.QtCore.qVersion()} · PySide6 {PySide6.__version__}</p>"
+            "<p>Icons: <a href='https://lucide.dev'>Lucide</a> (ISC License). "
+            "Syntax colours: <a href='https://pygments.org'>Pygments</a>.</p>"))
 
     # ---- workspace -------------------------------------------------------------
 
@@ -352,6 +654,8 @@ class MainWindow(QMainWindow):
             return
         self.workspace = ws
         self.settings.setValue("workspace", str(ws.root))
+        recent = [str(ws.root)] + [f for f in self._recent_folders() if f != str(ws.root)]
+        self.settings.setValue("recent_folders", recent[:8])
         idx = self.fs_model.setRootPath(str(ws.root))
         self.tree.setRootIndex(idx)
         self.agent = Agent(self.base_url, ws, self._approve, model=self.model_box.currentText(), http=self.http)
@@ -370,6 +674,9 @@ class MainWindow(QMainWindow):
         """The light/dark theme and the code colours, from the client settings."""
         theme.apply(client_setting(self.settings, "client/appearance"))
         viewers.CODE_THEME = client_setting(self.settings, "client/code_theme")
+        if hasattr(self, "_iconized"):
+            self._refresh_icons()
+            self._sync_view_menus()
         if hasattr(self, "tabs"):
             for i in range(self.tabs.count()):
                 self.tabs.widget(i).apply_theme(viewers.CODE_THEME)
@@ -380,6 +687,13 @@ class MainWindow(QMainWindow):
     def _system_scheme_changed(self, *_):
         if client_setting(self.settings, "client/appearance") == "system":
             self.apply_appearance()
+
+    def _set_auto_approve(self, on: bool) -> None:
+        self._auto_approve = on
+        if self.auto_box.isChecked() != on:
+            self.auto_box.setChecked(on)
+        if self.act_auto_apply.isChecked() != on:
+            self.act_auto_apply.setChecked(on)
 
     def _configure_agent(self) -> None:
         if not self.agent:
@@ -397,6 +711,7 @@ class MainWindow(QMainWindow):
         self._info(f"New chat. Workspace: `{self.workspace.root}`")
         self._refresh_chats()
         self._update_context()
+        self._update_buttons()
 
     # ---- saved chats ------------------------------------------------------------
 
@@ -419,6 +734,7 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("last_chat", self.chat_id)
         self._refresh_chats()
+        self._update_buttons()
 
     def _refresh_chats(self) -> None:
         self.chat_list.clear()
@@ -459,16 +775,23 @@ class MainWindow(QMainWindow):
         self._dirty = True
         self._refresh_chats()
         self._update_context()
+        self._update_buttons()
 
     def _chat_menu(self, pos) -> None:
         item = self.chat_list.itemAt(pos)
         if not item:
             return
-        chat_id = item.data(Qt.UserRole)
+        self.chat_context_menu(item.data(Qt.UserRole)).exec(self.chat_list.viewport().mapToGlobal(pos))
+
+    def chat_context_menu(self, chat_id: str) -> QMenu:
         menu = QMenu(self)
-        menu.addAction("Open", lambda: self.open_chat(chat_id))
-        menu.addAction("Delete", lambda: self.delete_chat(chat_id))
-        menu.exec(self.chat_list.viewport().mapToGlobal(pos))
+        menu.addAction(icon("message-plus"), "Open", lambda: self.open_chat(chat_id)).setEnabled(not self.busy)
+        menu.addAction(icon("pencil"), "Rename…", lambda: self.rename_chat(chat_id))
+        menu.addAction(icon("export"), "Export as Markdown…", lambda: self.export_chat(chat_id))
+        menu.addSeparator()
+        menu.addAction(icon("trash"), "Delete…", lambda: self.delete_chat(chat_id)).setEnabled(
+            not (self.busy and chat_id == self.chat_id))
+        return menu
 
     def delete_chat(self, chat_id: str) -> None:
         if QMessageBox.question(self, "Delete chat", "Delete this chat? This can't be undone.") != QMessageBox.Yes:
@@ -666,6 +989,16 @@ class MainWindow(QMainWindow):
         self.compact_btn.setEnabled(has_ws and not busy)
         self.act_new.setEnabled(has_ws and not busy)
         self.act_open.setEnabled(not busy)
+        self.act_send.setEnabled(has_ws and not busy)
+        self.act_stop.setEnabled(busy)
+        self.act_compact.setEnabled(has_ws and not busy)
+        has_chat = self.chat_id is not None
+        self.act_rename.setEnabled(has_chat)
+        self.act_export.setEnabled(has_chat or any(e.kind == "user" for e in self.entries))
+        self.act_delete_chat.setEnabled(has_chat and not busy)
+        self.act_copy_answer.setEnabled(any(e.kind == "assistant" and e.text for e in self.entries))
+        self.act_open_file.setEnabled(has_ws)
+        self.recent_menu.setEnabled(not busy)
         self.chat_list.setEnabled(not busy)
         self.input.setEnabled(has_ws)
 
@@ -747,6 +1080,9 @@ class MainWindow(QMainWindow):
         return httpx.URL(self.base_url).host in ("127.0.0.1", "localhost", "::1")
 
     def _on_status(self, st: dict | None) -> None:
+        self.act_start.setEnabled(st is None and self._local_url and not self._restarting)
+        self.act_restart.setEnabled(self._local_url and not self.busy and not self._restarting)
+        self.act_stop_harness.setEnabled(st is not None and self._local_url and not self.busy)
         proc = self.harness_proc
         starting = proc is not None and proc.poll() is None
         if st is None:
@@ -789,10 +1125,12 @@ class MainWindow(QMainWindow):
         self.model_box.addItems(ids)
         self.model_box.setCurrentText(current if current in ids else "auto")
         self.model_box.blockSignals(False)
+        self._rebuild_model_menu()
 
     def _model_changed(self, model: str) -> None:
         if self.agent and model:
             self.agent.model = model
+        self._rebuild_model_menu()
 
     @property
     def _serve_log(self) -> Path:

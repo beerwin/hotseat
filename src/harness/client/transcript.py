@@ -238,3 +238,27 @@ class Transcript(QTextBrowser):
         self.frame = (self.frame + 1) % self.FRAMES
         self.document().addResource(QTextDocument.ImageResource, BUSY_URL, self._images[self.frame])
         self.viewport().update()
+
+
+def chat_markdown(entries: list[Entry], title: str) -> str:
+    """A chat as a Markdown document (File › Export)."""
+    out = [f"# {title}", ""]
+    for e in entries:
+        m = meta(e, e.ended or e.started or time.time())
+        if e.kind == "user":
+            out += ["## You", "", e.text, ""]
+        elif e.kind == "assistant":
+            head = f"**{e.model or 'model'}**" + (f" · `{e.route}`" if e.route else "") + (f" · {m}" if m else "")
+            out += [head, ""]
+            if e.text:
+                out += [e.text, ""]
+        elif e.kind == "tool":
+            mark = "✗" if e.status == FAILED else "✓"
+            label = _tool_label(e.tool.get("name", ""), e.tool.get("args", {}))
+            summary = e.tool.get("summary", "")
+            out += [f"- {mark} `{label}`" + (f" — {summary}" if summary else ""), ""]
+        elif e.kind == "compact":
+            out += [f"> {e.text}", ""]
+        elif e.kind == "error":
+            out += [f"> **Error:** {e.text}", ""]
+    return "\n".join(out).rstrip() + "\n"
