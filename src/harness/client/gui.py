@@ -19,14 +19,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QColor, QFontDatabase, QKeySequence, QShortcut, QSyntaxHighlighter, QTextCharFormat,
+    QAction, QColor, QFont, QFontDatabase, QFontMetrics, QKeySequence, QShortcut, QSyntaxHighlighter,
+    QTextCharFormat,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizePolicy, QSplitter, QTabWidget, QToolBar, QTreeView, QVBoxLayout, QWidget,
+    QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget, QToolBar,
+    QTreeView, QVBoxLayout, QWidget,
 )
 
 try:
@@ -107,6 +109,36 @@ class Bridge(QObject):
     status = Signal(object)
     models = Signal(object)
     stopped = Signal(str)   # the old harness is gone (message: "" or an error); start the new one
+
+
+class ChatItemDelegate(QStyledItemDelegate):
+    """A chat in the Chats list: its title (bold when open), shortened to fit, and the date below."""
+    TITLE, WHEN, CURRENT = Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        r = option.rect.adjusted(8, 5, -8, -5)
+        selected = bool(option.state & QStyle.State_Selected)
+        title_font = QFont(option.font)
+        title_font.setBold(bool(index.data(self.CURRENT)))
+        small = QFont(option.font)
+        small.setPointSizeF(option.font.pointSizeF() * 0.9)
+        painter.save()
+        painter.setPen(option.palette.highlightedText().color() if selected else option.palette.text().color())
+        painter.setFont(title_font)
+        fm = QFontMetrics(title_font)
+        painter.drawText(r.left(), r.top() + fm.ascent(), fm.elidedText(index.data(self.TITLE) or "", Qt.ElideRight, r.width()))
+        painter.setFont(small)
+        painter.setPen(option.palette.highlightedText().color() if selected else option.palette.placeholderText().color())
+        painter.drawText(r.left(), r.top() + fm.height() + 2 + QFontMetrics(small).ascent(), index.data(self.WHEN) or "")
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), QFontMetrics(option.font).height() * 2 + 14)
 
 
 class MessageBox(QPlainTextEdit):
@@ -235,6 +267,8 @@ class MainWindow(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.chat_list = QListWidget()
+        self.chat_list.setItemDelegate(ChatItemDelegate(self.chat_list))
+        self.chat_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.chat_list.itemClicked.connect(lambda item: self.open_chat(item.data(Qt.UserRole)))
         self.chat_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.chat_list.customContextMenuRequested.connect(self._chat_menu)
@@ -403,13 +437,12 @@ class MainWindow(QMainWindow):
             return
         for c in self.store.list(str(self.workspace.root)):
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(c.updated))
-            item = QListWidgetItem(f"{c.title}\n{when}")
+            item = QListWidgetItem(f"{c.title}\n{when}")  # plain text: used for tests and accessibility
             item.setData(Qt.UserRole, c.id)
+            item.setData(ChatItemDelegate.TITLE, c.title)
+            item.setData(ChatItemDelegate.WHEN, when)
+            item.setData(ChatItemDelegate.CURRENT, c.id == self.chat_id)
             item.setToolTip(c.title)
-            if c.id == self.chat_id:
-                f = item.font()
-                f.setBold(True)
-                item.setFont(f)
             self.chat_list.addItem(item)
 
     def open_chat(self, chat_id: str) -> None:
