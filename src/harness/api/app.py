@@ -102,8 +102,7 @@ async def keepalive_stream(
             except StopAsyncIteration:
                 break
             except httpx.HTTPError as e:  # the backend died mid-answer: say why, from its log
-                await asyncio.sleep(0.5)
-                detail = mgr.crash_report(lease.model_id) or f"{type(e).__name__}: {e}"
+                detail = await mgr.failure_detail(lease.model_id, e)
                 log.error("%s backend error: %s", lease.model_id, detail)
                 yield _sse_error(fmt, f"{lease.model_id} backend error: {detail}")
                 return
@@ -226,8 +225,7 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
                 return lease, await http.send(req, stream=True)
             except httpx.HTTPError as e:
                 await mgr.release(lease)
-                await asyncio.sleep(0.5)  # let a crashing process finish exiting
-                detail = mgr.crash_report(decision.model_id) or f"{type(e).__name__}: {e}"
+                detail = await mgr.failure_detail(decision.model_id, e)
                 log.error("%s backend error: %s", decision.model_id, detail)
                 raise UpstreamError(502, f"{decision.model_id} backend error: {detail}") from e
 

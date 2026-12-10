@@ -591,3 +591,32 @@ def test_send_button_turns_into_stop(tmp_path, qapp):
     settle(qapp, 0.2)
     assert win.send_btn.property("mode") == "send"
     win.close()
+
+
+def test_transcript_doesnt_jump_while_something_runs(tmp_path, qapp):
+    """Re-rendering every second (elapsed times) must keep the view still, at the bottom and in the middle."""
+    from harness.client.transcript import DONE, WORKING, Entry
+
+    win, _ = window(tmp_path, FakeHarness(), qapp)
+    win.resize(1100, 700)
+    now = time.time()
+    body = "Text with a list:\n\n" + "\n".join(f"- item {i}" for i in range(6)) + "\n\n```python\n" + \
+        "\n".join(f"def f{i}(x):\n    return x * {i}" for i in range(8)) + "\n```\n"
+    for i in range(25):
+        win.entries.append(Entry(kind="user", text=f"question {i}", status=DONE, started=now - 900 + i))
+        win.entries.append(Entry(kind="assistant", text=body, model="m", status=DONE, started=now - 900 + i,
+                                 ended=now - 899 + i))
+    win.entries.append(Entry(kind="tool", tool={"name": "run_command", "args": {"command": "make"}}, status=WORKING,
+                             started=now))
+    win._dirty = True
+    settle(qapp, 0.5)
+    bar = win.transcript.verticalScrollBar()
+    for start in (bar.maximum(), bar.maximum() // 2):
+        bar.setValue(start)
+        settle(qapp, 0.1)
+        seen = set()
+        for _ in range(50):                                   # 2.5 s: at least two re-renders
+            settle(qapp, 0.05)
+            seen.add(bar.value())
+        assert seen == {start}, (start, sorted(seen))
+    win.close()

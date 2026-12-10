@@ -288,10 +288,15 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
 
 - **GPU watchdog (TDR).** Windows resets the GPU if a single dispatch runs longer than 2 s, and llama-server
   dies with it (Event Viewer → System, event 4101 from "Display"). Long prompts with the default batch size
-  did that on the M4000, so GPU models use a smaller physical batch (`-ub 128`). Encoding images did it too
+  did that on the M4000, so GPU models use a smaller physical batch (`-ub 128` for the 9B, `-ub 512` for the
+  MoE models: a prompt step's attention work grows with the context before it, and a 1024-token step at
+  ~28k tokens crashed the 35B; 512 is as fast). Encoding images did it too
   (a 4-screenshot request crashed the 35B), so the vision models encode images on the CPU
   (`--no-mmproj-offload`); four screenshots then take about a minute. If a backend crashes,
-  the harness returns a 502 with the end of its log, and the next request starts it again.
+  the harness waits for it to exit (Windows error reporting holds a crashing process for a few seconds),
+  returns its exit code, a hint and the end of its log, and the next request starts it again. The lasting
+  fix is a longer watchdog (`TdrDelay` in `HKLM\System\CurrentControlSet\Control\GraphicsDrivers`, a
+  reboot, and administrator rights), which this project doesn't change for you.
 - **Speed** (`scripts/bench.py`, prompt speed at ~3k / ~15k tokens):
 
   | model | load | generation | prompt 3k | prompt 15k | VRAM |

@@ -202,3 +202,18 @@ def test_crash_mid_stream_is_reported(tmp_path):
         assert "crashy backend error: llama-server for crashy exited with code 1." in text
         assert "encoding image slice" in text                  # the end of its log
         assert c.get("/harness/status").json()["inflight"] == 0
+
+
+def test_a_slowly_exiting_crash_is_still_reported(tmp_path):
+    from harness.registry import ModelSpec
+
+    from conftest import make_registry
+
+    reg = make_registry(tmp_path, [ModelSpec(id="crashy", path=tmp_path / "dummy.gguf", capabilities={"chat": 1},
+                                             args=["--fake-crash-mid-stream", "--fake-slow-exit", "3"])])
+    with client(tmp_path, reg) as c:
+        with c.stream("POST", "/v1/chat/completions", json={
+                "model": "crashy", "stream": True, "messages": [{"role": "user", "content": "describe"}]}) as r:
+            text = "".join(r.iter_text())
+        assert "crashy backend error: llama-server for crashy exited with code 1." in text   # waited for the exit
+        assert "the GPU went away" in text                                                # the end of its log

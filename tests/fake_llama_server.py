@@ -31,6 +31,9 @@ p.add_argument("--fake-fail", action="store_true")
 p.add_argument("--fake-startup-delay", type=float, default=0)
 p.add_argument("--fake-crash-on-request", action="store_true")
 p.add_argument("--fake-crash-mid-stream", action="store_true")
+# with --fake-crash-mid-stream: drop the connection first and exit this many seconds later (as a
+# process does on Windows while error reporting writes its crash dump)
+p.add_argument("--fake-slow-exit", type=float, default=0)
 p.add_argument("--slot-save-path")
 p.add_argument("--fake-no-slot-save", action="store_true")
 p.add_argument("--mmproj")
@@ -117,6 +120,10 @@ async def chat(request: Request):
                 if args.fake_crash_mid_stream:
                     await asyncio.sleep(0.2)
                     print("encoding image slice...", flush=True)
+                    if args.fake_slow_exit:
+                        import threading
+                        threading.Timer(args.fake_slow_exit, os._exit, [1]).start()
+                        raise RuntimeError("the GPU went away")   # uvicorn drops the connection
                     os._exit(1)
             yield "data: [DONE]\n\n"
         return StreamingResponse(gen(), media_type="text/event-stream")

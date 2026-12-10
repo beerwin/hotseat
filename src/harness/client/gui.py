@@ -1466,7 +1466,12 @@ class MainWindow(QMainWindow):
         self._keep_scroll = False
         keep = bar.value()
         self.transcript.setHtml(render(self.entries))
-        bar.setValue(bar.maximum() if at_bottom else keep)
+        # Right after setHtml, Qt sizes the scroll range with a wrong viewport height and fixes it on the
+        # next event; restoring the position in between made the view jump (by hundreds of pixels, once a
+        # second while something runs). Set the range from the laid-out document first.
+        doc_height = self.transcript.document().documentLayout().documentSize().height()
+        bar.setMaximum(max(0, int(doc_height) - self.transcript.viewport().height()))
+        bar.setValue(bar.maximum() if at_bottom else min(keep, bar.maximum()))
 
     def _update_context(self) -> None:
         if not self.agent or not self.agent.messages:

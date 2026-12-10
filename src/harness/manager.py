@@ -195,6 +195,26 @@ class ModelManager:
         finally:
             await self.release(lease)
 
+    async def failure_detail(self, model_id: str, exc: Exception, wait_s: float = 10) -> str:
+        """Why the connection to model_id's llama-server broke. A crashing process can take seconds
+        to exit (on Windows, error reporting holds it while it writes a dump), so wait for it first;
+        then say how it died, or that it is still running."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_s
+        while True:
+            report = self.crash_report(model_id)
+            srv = next((s for s in (self._main, self._router) if s is not None and s.spec.id == model_id), None)
+            if report or srv is None or not srv.alive or loop.time() >= deadline:
+                break
+            await asyncio.sleep(0.25)
+        if report:
+            return report
+        what = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        if srv is None:
+            return f"lost the connection to llama-server for {model_id} ({what})."
+        return (f"lost the connection to llama-server for {model_id} ({what}); it is still running.\n"
+                f"{srv.log_tail(12)}")
+
     def crash_report(self, model_id: str) -> str | None:
         """If the process serving model_id has died, say so with the end of its log."""
         for srv in (self._main, self._router):
