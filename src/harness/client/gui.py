@@ -68,12 +68,15 @@ def _as_list(v) -> list:
 
 def command_settings(settings: QSettings) -> CommandSettings:
     d = CommandSettings()
+    allow = d.allowlist if not settings.contains("commands/allowlist") else \
+        [x for x in _as_list(settings.value("commands/allowlist", [])) if x]
     return CommandSettings(
+        guard=str(settings.value("commands/guard", True)).lower() not in ("false", "0"),
         shell=str(settings.value("commands/shell", d.shell)),
         timeout_s=int(settings.value("commands/timeout", d.timeout_s)),
         max_output_kb=int(settings.value("commands/max_output_kb", d.max_output_kb)),
         approval=str(settings.value("commands/approval", d.approval)),
-        allowlist=[x for x in _as_list(settings.value("commands/allowlist", [])) if x])
+        allowlist=allow)
 
 
 def disabled_tools(settings: QSettings) -> set[str]:
@@ -1487,13 +1490,15 @@ class MainWindow(QMainWindow):
         if isinstance(ch, CommandRequest):
             from .commands import SHELLS
             self.review_title.setText("The model wants to run a command")
-            self.diff_view.setPlainText(f"{SHELLS.get(ch.shell, ch.shell)} · {ch.cwd}\n\n{ch.command}")
+            warn = ("".join(f"⚠ The safety check found that this command {w}.\n" for w in ch.warnings) + "\n"
+                    if ch.warnings else "")
+            self.diff_view.setPlainText(f"{warn}{SHELLS.get(ch.shell, ch.shell)} · {ch.cwd}\n\n{ch.command}")
             self.diff_view.setExtraSelections([])
             self.apply_btn.setText("Run")
             self.reject_btn.setText("Deny")
             self.reason_edit.setPlaceholderText("Reason, if you deny (sent to the model)")
             prefix = ch.suggested_prefix()
-            if prefix:
+            if prefix and not ch.warnings:
                 self.allow_prefix_box.setText(f"Don't ask again for commands starting with “{prefix}”")
                 self.allow_prefix_box.setProperty("prefix", prefix)
                 self.allow_prefix_box.show()
@@ -1555,7 +1560,7 @@ class MainWindow(QMainWindow):
         self._hide_review()
 
     def _allow_command_prefix(self, prefix: str) -> None:
-        allow = _as_list(self.settings.value("commands/allowlist", []))
+        allow = command_settings(self.settings).allowlist
         if prefix and prefix not in allow:
             self.settings.setValue("commands/allowlist", allow + [prefix])
         if str(self.settings.value("commands/approval", "always")) == "always":

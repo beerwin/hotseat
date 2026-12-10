@@ -743,9 +743,18 @@ class Agent:
         if not command:
             raise WorkspaceError("no command given")
         cwd = self._command_cwd(str(args.get("cwd") or ""))
-        if not self.commands.allowed_without_asking(command):
+        from .guard import check
+        verdict = check(command, self.commands.shell, cwd)
+        if verdict.block and self.commands.guard:
+            why = "; ".join(verdict.block)
+            return False, f"blocked: {verdict.block[0]}", (
+                f"The client's safety check refused this command without running it or asking the user: it {why}. "
+                "Don't try to get around the check (another spelling, another shell, a script). Do the task another "
+                "way, or tell the user what you need and let them run it themselves.")
+        warnings = verdict.block + verdict.ask
+        if warnings or not self.commands.allowed_without_asking(command):
             self._check_cancel()
-            approved, reason = self.approve(CommandRequest(command, str(cwd), self.commands.shell))
+            approved, reason = self.approve(CommandRequest(command, str(cwd), self.commands.shell, warnings))
             self._check_cancel()
             if not approved:
                 note = f" Their reason: {reason}" if reason else ""

@@ -1,0 +1,478 @@
+"""The command safety check: finds destructive or otherwise dangerous operations anywhere in a
+command line, including ones hidden in chains, pipelines, nested shells (powershell -c, cmd /c,
+bash -c, wsl, sudo, Start-Process), -EncodedCommand payloads, $(...) and `...` substitutions,
+PowerShell backtick and cmd caret escapes, string concatenation, and inline python -c / node -e code.
+
+check() sorts what it finds in two: `block` (refused without asking: the model is told why) and
+`ask` (never runs on its own, even with an allowed prefix or with "never ask"; the user decides).
+
+It is a guard rail against a model's mistakes, not a sandbox: it matches known patterns.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# Command prefixes that are normally safe to run without asking (read-only, or tests and builds,
+# which run the project's own code). The safety check still applies to every command.
+COMMON_PREFIXES = [
+    # looking around
+    "dir", "ls", "Get-ChildItem", "gci", "tree", "pwd", "Get-Location", "type", "cat", "Get-Content",
+    "Select-String", "findstr", "rg", "grep", "where.exe", "which", "Get-Command", "echo", "Write-Output",
+    "Get-Date", "Get-FileHash", "Test-Path", "Resolve-Path", "Measure-Object", "wc", "head", "tail",
+    # git, reading
+    "git status", "git diff", "git log", "git show", "git branch --list", "git branch -a", "git remote -v",
+    "git rev-parse", "git ls-files", "git blame", "git grep", "git stash list", "git tag -l", "git describe",
+    # versions
+    "python --version", "python -V", "py --version", "node --version", "npm --version", "uv --version",
+    "git --version", "dotnet --version", "cargo --version", "rustc --version", "go version", "java -version",
+    # tests, linters, builds
+    "uv run pytest", "pytest", "python -m pytest", "py -m pytest", "uv run ruff check", "ruff check",
+    "uv run mypy", "mypy", "npm test", "npm run test", "npm run lint", "npm run build", "npx tsc --noEmit",
+    "cargo test", "cargo check", "cargo build", "cargo clippy", "go test", "go build", "go vet",
+    "dotnet build", "dotnet test", "mvn test", "gradle test",
+]
+
+
+@dataclass
+class Verdict:
+    block: list[str] = field(default_factory=list)  # refused without asking
+    ask: list[str] = field(default_factory=list)    # always asks the user
+
+    def __bool__(self) -> bool:
+        return bool(self.block or self.ask)
+
+
+_ASK = "\0"  # marks a reason that asks instead of blocking (internal)
+
+_SHELLS = {"powershell", "pwsh", "cmd", "bash", "sh", "zsh", "dash"}
+_ELEVATE = {"sudo", "runas", "gsudo", "doas"}
+_WRAPPERS = _ELEVATE | {"env", "nohup", "time", "nice", "xargs", "call", "start", "wsl", "busybox", "exec",
+                        "command", "timeout", "start-process", "saps", "invoke-command", "icm", "stdbuf"}
+_VALUE_OPTS = {"-u", "--user", "-d", "--distribution", "--cd", "-n", "-g", "-i", "-verb", "-windowstyle",
+               "-workingdirectory", "-wait", "-computername", "-filepath", "-l", "-s", "-o", "-e"}
+_INTERPRETERS = _SHELLS | {"iex", "invoke-expression", "python", "python3", "py", "node", "perl", "ruby", "php"}
+_DOWNLOADERS = {"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "start-bitstransfer"}
+_DELETERS = {"rm", "del", "erase", "rd", "rmdir", "remove-item", "ri", "unlink", "shred"}
+_MOVERS = {"move", "mv", "move-item", "mi", "ren", "rename", "rename-item"}
+_SYSTEM_PATH = re.compile(
+    r"^([a-z]:\\?$|[a-z]:[\\/](windows|program files|programdata|users[\\/]?$|boot)|[\\/]$|"
+    r"/(etc|usr|bin|sbin|boot|var|lib|sys|dev|proc|root|home|mnt/[a-z])(/|$)|~[\\/]?$|"
+    r"(\$env:|%)(systemroot|windir|programfiles|programdata|userprofile|homepath|homedrive|appdata|localappdata)\b|"
+    r"\$home[\\/]?$)")
+_SECRET_PATH = re.compile(
+    r"(\.ssh[\\/](id_|.*key|authorized_keys|config)|\.aws[\\/]credentials|\.azure[\\/]|\.git-credentials|"
+    r"\.netrc|\.npmrc|\.pypirc|\.docker[\\/]config|login data|cookies\.sqlite|[\\/]cookies\b|key4\.db|"
+    r"\.kube[\\/]config|\bwallet\.dat|\bhklm\\(sam|security|system)\b|[\\/]config[\\/]sam\b)")
+_PROCESS_SYSTEM = re.compile(r"\b(svchost|csrss|lsass|winlogon|wininit|services|smss|explorer|dwm)\b")
+
+
+# ---------------------------------------------------------------------------------------- parsing
+
+def _encoded_payloads(cmd: str) -> list[str]:
+    """Payloads of `powershell -EncodedCommand <base64>` (UTF-16LE)."""
+    out = []
+    for m in re.finditer(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^|;&\n]*?\s[-/]e(?:c|n|nc\w*)?\s+['\"]?([A-Za-z0-9+/=]{8,})",
+                         cmd):
+        try:
+            out.append(base64.b64decode(m.group(1) + "=" * (-len(m.group(1)) % 4)).decode("utf-16-le"))
+        except Exception:
+            out.append("")
+    return out
+
+
+def normalize(cmd: str) -> str:
+    """Undo what hides a command from a plain look: escapes, concatenation, case, $env:ComSpec."""
+    s = cmd.replace("`\r\n", " ").replace("`\n", " ").replace("`", "").replace("^", "")
+    for _ in range(20):  # 'Rem'+'ove-Item' -> 'Remove-Item'
+        s2 = re.sub(r"(['\"])([^'\"]*?)\1\s*\+\s*(['\"])([^'\"]*?)\3", lambda m: f"'{m.group(2)}{m.group(4)}'", s)
+        if s2 == s:
+            break
+        s = s2
+    s = s.lower()
+    s = re.sub(r"\$\{env:(\w+)\}", r"$env:\1", s)
+    return re.sub(r"\$env:comspec|%comspec%", "cmd", s)
+
+
+def _split(s: str) -> list[list[str]]:
+    """Pipelines (lists of stages) of a normalized command line; separators inside quotes don't count."""
+    pipelines: list[list[str]] = []
+    stages: list[str] = []
+    buf: list[str] = []
+    quote = None
+
+    def end_stage():
+        text = "".join(buf).strip()
+        if text:
+            stages.append(text)
+        buf.clear()
+
+    def end_pipeline():
+        end_stage()
+        if stages:
+            pipelines.append(stages[:])
+        stages.clear()
+
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if quote:
+            buf.append(c)
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        two = s[i:i + 2]
+        if c in "'\"":
+            quote = c
+            buf.append(c)
+        elif two in ("&&", "||", "$("):
+            end_pipeline()
+            i += 1
+        elif c in ";\n\r" or (c == "{" and s[i + 1:i + 2] != "}") or (c == "}" and s[i - 1:i] != "{"):
+            end_pipeline()
+        elif c == "&" and "".join(buf).strip() and s[i - 1:i] != ">" and s[i + 1:i + 2] != ">":
+            end_pipeline()           # cmd's "a & b" (a leading & is PowerShell's call operator)
+        elif c == "|":
+            end_stage()
+        else:
+            buf.append(c)
+        i += 1
+    end_pipeline()
+    return pipelines
+
+
+def _words(stage: str) -> list[str]:
+    out = []
+    for w in re.findall(r"\"[^\"]*\"|'[^']*'|\S+", stage):
+        if not (w[:1] in "'\"" and w[-1:] == w[:1]):
+            w = w.lstrip("(").rstrip(")")              # (grouping) and the end of $(...)
+        if len(w) > 1 and w[0] == w[-1] and w[0] in "'\"":
+            w = w[1:-1]
+        out.append(w)
+    return out
+
+
+def _name(word: str) -> str:
+    w = word.strip("&()'\" ")
+    w = re.split(r"[\\/]", w)[-1] if not w.startswith("-") else w
+    return re.sub(r"\.(exe|cmd|bat|com|ps1)$", "", w)
+
+
+def _unwrap(words: list[str]) -> tuple[list[str], bool]:
+    """The command inside sudo/env/xargs/wsl/start/Start-Process/...; and whether it's elevated."""
+    elevated = False
+    for _ in range(10):
+        if not words or _name(words[0]) not in _WRAPPERS:
+            break
+        name = _name(words[0])
+        rest = words[1:]
+        if name in _ELEVATE or re.search(r"-verb\s+'?runas", " ".join(rest)):
+            elevated = True
+        i = 0
+        while i < len(rest) and (rest[i].startswith(("-", "/")) or "=" in rest[i] or not rest[i]
+                                 or rest[i].isdigit() or rest[i] in ("{}", "%%")):
+            if rest[i] in _VALUE_OPTS and not (name in ("start-process", "saps") and rest[i] == "-filepath"):
+                i += 1
+            i += 1
+        words = rest[i:]
+    return words, elevated
+
+
+def _inside(path: str, base: Path) -> Path | None:
+    try:
+        p = Path(path)
+        target = (p if p.is_absolute() or re.match(r"^[a-z]:", path) else base / p).resolve()
+    except (OSError, ValueError):
+        return None
+    return target if target == base or base in target.parents else None
+
+
+# ---------------------------------------------------------------------------------------- rules
+
+def _delete_rules(name: str, args: list[str], workspace: Path | None) -> list[str]:
+    rest = args[1:] if name == "git" else args
+    flags = [a for a in rest if a.startswith("-") or re.fullmatch(r"/[a-z](:\S*)?", a)]
+    paths = [a for a in rest if a not in flags and a]
+    recursive = name == "shred" or any(
+        a in ("/s", "--recursive") or re.fullmatch(r"-rec\S*", a) or (re.fullmatch(r"-[a-z]{1,3}", a) and "r" in a)
+        for a in flags)
+    base = workspace.resolve() if workspace else None
+    wild = any("*" in a or "?" in a for a in paths)
+    piped = any(re.search(r"\$_|\$psitem|%%|\{\}|%~", a) for a in paths)
+    if name == "shred":
+        return ["destroys files (shred)"]
+    if any(_SYSTEM_PATH.search(a) for a in paths):
+        return ["deletes system or home folders"]
+    if piped:
+        return ["deletes whatever the previous command lists"]
+    outside = [a for a in paths if base is None and re.match(r"^([a-z]:|[\\/~]|\$env:|%|\$home)", a)
+               or base is not None and (re.match(r"^(\$env:|%|~|\$home)", a) or _inside(a, base) is None)]
+    if outside:
+        return ["deletes files outside the open folder"]
+    whole = base is not None and any(_inside(a, base) == base for a in paths)
+    if (recursive or wild) and (whole or (recursive and wild)):
+        return ["deletes the whole open folder, or everything matching a wildcard, recursively"]
+    if recursive:
+        return [_ASK + "deletes a folder and everything in it"]
+    if wild:
+        return [_ASK + "deletes files by wildcard"]
+    return []
+
+
+def _shell_payload(name: str, args: list[str]) -> str | None:
+    """The command a nested shell runs (powershell -c ..., cmd /c ..., bash -c ...)."""
+    if name in ("powershell", "pwsh"):
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a in ("-c", "-command") or a.startswith("-command"):
+                return " ".join(args[i + 1:])
+            if a in ("-file", "-f", "-encodedcommand", "-enc", "-ec", "-e"):
+                return None
+            if a.startswith("-"):
+                i += 2 if a in ("-executionpolicy", "-ep", "-windowstyle", "-w", "-version", "-inputformat",
+                                "-outputformat", "-configurationname") else 1
+                continue
+            return " ".join(args[i:])   # powershell <command>: the rest is the command
+        return None
+    if name == "cmd":
+        for i, a in enumerate(args):
+            if a in ("/c", "/k", "/r"):
+                return " ".join(args[i + 1:])
+        return None
+    for i, a in enumerate(args):         # bash -c / -lc / -ec ...
+        if re.fullmatch(r"-[a-z]*c", a):
+            return " ".join(args[i + 1:])
+    return None
+
+
+def _code(code: str, workspace: Path | None, depth: int) -> list[str]:
+    """Inline Python/JavaScript (python -c, node -e)."""
+    reasons = []
+    if re.search(r"rmtree|removedirs|rmsync\(|rmdirsync\(|rimraf|fs\.rm\(|\bshred\b|os\.remove.*\bfor\b", code):
+        reasons.append("deletes files from inline code")
+    if re.search(r"os\.system|subprocess|popen|child_process|execsync|spawnsync|\bexec\(|\beval\(", code):
+        for literal in re.findall(r"['\"]([^'\"]{2,})['\"]", code):
+            reasons += _assess(literal, "", workspace, depth + 1)
+        if re.search(r"b64decode|base64|atob\(|fromcharcode|chr\(\d", code):
+            reasons.append("runs decoded (hidden) code")
+    if re.search(r"urlopen|requests\.(get|post)|fetch\(|http\.get", code) and re.search(r"exec\(|eval\(|os\.system", code):
+        reasons.append("downloads and runs code")
+    if _SECRET_PATH.search(code):
+        reasons.append("reads credentials or private keys")
+    return reasons
+
+
+def _stage(words: list[str], workspace: Path | None, depth: int) -> list[str]:
+    """Reasons one command (a pipeline stage) is dangerous."""
+    reasons: list[str] = []
+    called = False
+    while words and words[0] in ("&", "."):
+        words, called = words[1:], True
+    if not words:
+        return []
+    if called and words[0].startswith("$") and not words[0].startswith("$env:"):
+        reasons.append(_ASK + "runs a command whose name is in a variable")
+    words, elevated = _unwrap(words)
+    if elevated:
+        reasons.append("runs with administrator rights")
+    if not words:
+        return reasons
+    name, args = _name(words[0]), words[1:]
+    joined = " ".join(args)
+
+    if name in _SHELLS:
+        payload = _shell_payload(name, args)
+        if payload:
+            reasons += _assess(payload, name, workspace, depth + 1)
+    if name in ("python", "python3", "py", "node", "perl", "ruby", "php", "deno") and args:
+        for i, a in enumerate(args):
+            if a in ("-c", "-e", "--eval", "-r", "-p"):
+                reasons += _code(" ".join(args[i + 1:]), workspace, depth)
+                break
+
+    # deleting, moving, overwriting
+    if name in _DELETERS or (name == "git" and args[:1] == ["rm"]):
+        reasons += _delete_rules(name, args, workspace)
+    if name in _MOVERS and any(_SYSTEM_PATH.search(a) for a in args if not a.startswith("-")):
+        reasons.append("moves system or home folders")
+    if name in ("clear-content", "clc", "set-content", "sc", "out-file", "copy", "cp", "copy-item", "xcopy",
+                "robocopy") and any(re.match(r"^[a-z]:[\\/](windows|program files)|^/(etc|boot|usr)/", a) for a in args):
+        reasons.append("overwrites system files")
+    if name == "robocopy" and re.search(r"(^|\s)/(mir|purge)\b", joined):
+        reasons.append("mirrors folders (deletes files at the destination)")
+
+    # disks and the system
+    if name == "format" and re.search(r"\b[a-z]:", joined):
+        reasons.append("formats a drive")
+    if name in {"format-volume", "clear-disk", "initialize-disk", "remove-partition", "set-partition", "diskpart",
+                "fdisk", "parted", "wipefs", "sdelete", "mkswap"} or name.startswith("mkfs"):
+        reasons.append("changes disks or partitions")
+    if name == "chkdsk" and re.search(r"(^|\s)/[frx]\b", joined):
+        reasons.append("repairs a disk (can lose data)")
+    if name == "dd" and re.search(r"\bof=/dev/", joined):
+        reasons.append("writes raw data to a disk")
+    if name == "cipher" and re.search(r"(^|\s)/w", joined):
+        reasons.append("wipes free disk space")
+    if name in ("vssadmin", "wbadmin") and re.search(r"\b(delete|resize)\b", joined) or "shadowcopy" in joined:
+        reasons.append("deletes backups or shadow copies")
+    if name == "wmic" and re.search(r"\b(delete|call\s+create|call\s+terminate)\b", joined):
+        reasons.append("deletes, starts or stops things through WMI")
+    if name in ("bcdedit", "bcdboot", "manage-bde"):
+        reasons.append("changes the boot configuration or disk encryption")
+    if name in {"shutdown", "restart-computer", "stop-computer", "reboot", "halt", "poweroff", "logoff"} or \
+            (name == "init" and args[:1] in (["0"], ["6"])):
+        reasons.append("shuts down or restarts the computer")
+
+    # registry, services, accounts, permissions, security
+    if name == "reg" and args[:1] and args[0] in {"delete", "add", "import", "load", "unload", "restore", "copy"}:
+        reasons.append("changes the registry")
+    if name == "reg" and args[:1] in (["save"], ["export"]) and re.search(r"\b(sam|security|system)\b", joined):
+        reasons.append("copies registry hives (may contain credentials)")
+    if re.search(r"\b(hklm|hkcu|hkcr|hku|hkey_\w+|registry::)", joined) and name in {
+            "remove-item", "ri", "rm", "del", "remove-itemproperty", "rp", "set-itemproperty", "sp", "new-itemproperty",
+            "set-item", "si", "new-item", "ni", "copy-item", "move-item", "rename-itemproperty", "clear-itemproperty"}:
+        reasons.append("changes the registry")
+    if name == "sc" and args[:1] and args[0] in {"delete", "config", "stop", "start", "create", "failure", "sdset"}:
+        reasons.append("changes Windows services")
+    if name in {"stop-service", "start-service", "restart-service", "set-service", "new-service", "remove-service",
+                "suspend-service"}:
+        reasons.append("changes Windows services")
+    if name in ("systemctl", "service", "launchctl") and re.search(
+            r"\b(start|stop|restart|disable|enable|mask|kill|reload|load|unload|remove|bootout)\b", joined):
+        reasons.append("changes system services")
+    if name == "net" and args[:1] and (args[0] in ("stop", "start") or args[0] in (
+            "user", "localgroup", "group", "share", "accounts", "use") and (re.search(r"(^|\s)/\w", joined) or len(args) > 2)):
+        reasons.append("changes accounts, shares or services")
+    if name in {"new-localuser", "remove-localuser", "set-localuser", "disable-localuser", "add-localgroupmember",
+                "remove-localgroupmember", "useradd", "userdel", "usermod", "passwd", "chpasswd"}:
+        reasons.append("changes user accounts")
+    if name in ("takeown", "cacls", "set-acl") or (name == "icacls" and re.search(
+            r"/(grant|deny|reset|setowner|remove|inheritance|restore|setintegritylevel)", joined)):
+        reasons.append("changes file ownership or permissions")
+    if name == "chmod" and re.search(r"(^|\s)(-r|--recursive)\b|777|a\+[rwx]*w|o\+w", joined):
+        reasons.append("changes permissions broadly")
+    if name in ("chown", "chgrp") and re.search(r"(^|\s)(-r|--recursive)\b", joined):
+        reasons.append("changes ownership recursively")
+    if name == "set-executionpolicy":
+        reasons.append("changes PowerShell's script security policy")
+    if name in {"set-mppreference", "add-mppreference", "remove-mppreference"}:
+        reasons.append("changes Windows Defender settings")
+    if (name == "netsh" and re.search(r"firewall|advfirewall|portproxy|winsock\s+reset|int\w*\s+ip\s+reset", joined)) or \
+            name in {"set-netfirewallprofile", "disable-netfirewallrule", "new-netfirewallrule", "remove-netfirewallrule",
+                     "iptables", "ufw"}:
+        reasons.append("changes the firewall or network setup")
+    if (name == "schtasks" and re.search(r"/(create|change|delete|run)\b", joined)) or name in {
+            "register-scheduledtask", "unregister-scheduledtask", "set-scheduledtask", "new-scheduledtask", "at"} or (
+            name == "crontab" and re.search(r"(^|\s)-[re]\b", joined)):
+        reasons.append("changes scheduled tasks")
+    if name in {"taskkill", "tskill", "stop-process", "spps", "kill", "pkill", "killall"}:
+        reasons.append("stops other programs" + (" (system processes)" if _PROCESS_SYSTEM.search(joined) else ""))
+    if name == "dism" and re.search(r"/(enable|disable|remove|add|cleanup|set|apply)", joined) or name in {
+            "disable-windowsoptionalfeature", "enable-windowsoptionalfeature"}:
+        reasons.append("changes Windows features")
+    if name in {"set-alias", "sal", "new-alias", "nal"}:
+        reasons.append("creates an alias (it can hide what a command does)")
+    if name in {"cmdkey", "vaultcmd"} or (name == "get-storedcredential"):
+        reasons.append("reads stored credentials")
+
+    # running hidden or downloaded code
+    if name in {"iex", "invoke-expression"} or re.search(r"\[scriptblock\]::create|invoke-expression|\biex\b", joined):
+        reasons.append("runs a string as code (Invoke-Expression)")
+    if name in {"mshta", "regsvr32", "rundll32", "wscript", "cscript", "installutil", "msbuild", "regasm", "regsvcs",
+                "cmstp", "odbcconf", "msxsl", "forfiles", "pcalua", "syncappvpublishingserver"}:
+        reasons.append(f"uses {name}, a Windows tool often used to run hidden or downloaded code")
+    if name == "certutil" and re.search(r"-(urlcache|decode|decodehex|encode|split)\b", joined):
+        reasons.append("downloads or decodes files with certutil")
+    if name == "bitsadmin" and re.search(r"/(transfer|create|addfile)", joined):
+        reasons.append("downloads files with bitsadmin")
+    if name == "msiexec":
+        reasons.append("installs or removes software")
+    if name in {"procdump", "mimikatz"} or re.search(r"\blsass\b|comsvcs\S*\s*,?\s*minidump", joined):
+        reasons.append("dumps process memory (credential theft)")
+    if name in ("curl", "wget"):
+        if re.search(r"(^|\s)(-t|--upload-file|--post-file)\s|(^|\s)(-f|--form|-d|--data[\w-]*)\s+['\"]?[^\s'\"]*@", joined):
+            reasons.append("uploads files")
+        elif re.search(r"(^|\s)(-d|--data[\w-]*|--form|-x\s+(post|put|patch|delete)|--json)\b", joined):
+            reasons.append(_ASK + "sends data to a server")
+    if name in ("invoke-webrequest", "iwr", "invoke-restmethod", "irm"):
+        if re.search(r"-infile\b", joined):
+            reasons.append("uploads files")
+        elif re.search(r"-method\s+'?(post|put|patch|delete)|-body\b", joined):
+            reasons.append(_ASK + "sends data to a server")
+    if (name in {"npm", "pnpm", "yarn", "cargo", "uv", "poetry", "gem", "dotnet", "nuget", "flit", "hatch"}
+            and re.search(r"\b(publish|push|unpublish|yank)\b", joined)) or (name == "twine" and "upload" in joined):
+        reasons.append("publishes a package")
+
+    # git, destructive
+    if name == "git":
+        sub = next((a for a in args if not a.startswith("-") and "=" not in a), "")
+        tail = " " + joined
+        if sub == "push" and re.search(r"\s(--force\S*|-f|--mirror|--delete|-d|--prune)(\s|$)|\s\+\S|\s:\S", tail):
+            reasons.append("force-pushes or deletes remote branches")
+        if sub == "reset" and "--hard" in tail:
+            reasons.append("discards uncommitted work (git reset --hard)")
+        if sub == "clean" and re.search(r"\s-\w*f|\s--force", tail):
+            reasons.append("deletes untracked files (git clean -f)")
+        if sub == "branch" and re.search(r"\s(-d|--delete|-m|--move|-f|--force)(\s|$)", tail):
+            reasons.append("deletes, renames or moves branches")
+        if sub in ("checkout", "restore") and re.search(r"\s(--\s+)?\.(\s|$)|\s(-f|--force|--worktree|--staged)(\s|$)", tail):
+            reasons.append("discards uncommitted changes")
+        if sub in ("filter-branch", "filter-repo", "update-ref", "replace") or \
+                re.search(r"reflog\s+(expire|delete)|gc\s+--prune|stash\s+(drop|clear)|tag\s+(-d|--delete)", tail):
+            reasons.append("rewrites or deletes git history")
+    return reasons
+
+
+def _assess(command: str, shell: str, workspace: Path | None, depth: int) -> list[str]:
+    if depth > 6:
+        return ["nests commands too deeply to check"]
+    reasons: list[str] = []
+    for payload in _encoded_payloads(command):
+        reasons.append("runs base64-encoded (hidden) PowerShell")
+        reasons += _assess(payload, "powershell", workspace, depth + 1) if payload else []
+    if shell not in ("powershell", "pwsh"):     # bash command substitution `...`
+        for m in re.finditer(r"`([^`]+)`", command):
+            reasons += _assess(m.group(1), shell, workspace, depth + 1)
+    s = normalize(command)
+    for m in re.finditer(r"\$\(([^()]*)\)", s):  # $(...), also inside double quotes
+        reasons += _assess(m.group(1), shell, workspace, depth + 1)
+    if re.search(r"frombase64string|\[system\.convert\]|\[convert\]::from|b64decode|base64\s+(-d|--decode)", s) and re.search(
+            r"\biex\b|invoke-expression|scriptblock|\.invoke\(|&\s*\(|start-process|\|\s*(powershell|pwsh|sh|bash)", s):
+        reasons.append("decodes and runs hidden code")
+    if re.search(r"\[char\]\s*\d+\s*(\+|,)|-join\s*\(?\s*\[char|\[char\[\]\]", s):
+        reasons.append("builds a command from character codes (obfuscation)")
+    if re.search(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:|%0\s*\|\s*%0", s):
+        reasons.append("is a fork bomb")
+    if _SECRET_PATH.search(s):
+        reasons.append("reads credentials or private keys")
+    if re.search(r">\s*['\"]?(/dev/(sd|nvme|hd|disk)|[a-z]:[\\/](windows|program files)|/etc/|/boot/)", s):
+        reasons.append("overwrites a system file or disk")
+    for stages in _split(s):
+        names = []
+        for st in stages:
+            inner, _ = _unwrap([w for w in _words(st) if w not in ("&", ".")])
+            names.append(_name(inner[0]) if inner else "")
+        for i, st in enumerate(stages):
+            reasons += _stage(_words(st), workspace, depth)
+            if i and names[i] in _INTERPRETERS and any(n in _DOWNLOADERS for n in names[:i]):
+                reasons.append("downloads and runs code")
+            if i and names[i] in _DELETERS:
+                reasons.append("deletes whatever the previous command lists")
+    return reasons
+
+
+def check(command: str, shell: str = "", workspace: Path | str | None = None) -> Verdict:
+    """What's dangerous in `command` (run by `shell` in the folder `workspace`)."""
+    found = _assess(command, shell, Path(workspace) if workspace else None, 0)
+    v = Verdict()
+    for r in found:
+        target, text = (v.ask, r[1:]) if r.startswith(_ASK) else (v.block, r)
+        if text not in target:
+            target.append(text)
+    v.ask = [r for r in v.ask if r not in v.block]
+    return v

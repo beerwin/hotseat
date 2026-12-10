@@ -126,8 +126,22 @@ models about the files in one folder:
   "Don't ask again for commands starting with …"; output streams into the tool line's details; a timeout
   or Stop kills the command and everything it started. Options › **Tools**: which built-in tools the model
   gets, the shell, when to ask (every time, unless an allowed prefix matches, never), the allowed prefixes
-  (whole words, never chained commands), the timeout and how much output is kept. The toolbar's "apply
-  without asking" doesn't cover commands.
+  (whole words, never chained commands; **Add common prefixes** fills in read-only commands, version checks
+  and the usual test and build commands, which is also the default), the timeout and how much output is
+  kept. The toolbar's "apply without asking" doesn't cover commands.
+- **Safety check** (`guard.py`, on by default): every command is checked before anything else, whatever
+  the prefix or approval setting. It looks inside chains, pipelines, `$(…)`, nested shells (`powershell -c`,
+  `cmd /c`, `bash -c`, `wsl`, `sudo`, `Start-Process`), `-EncodedCommand` payloads and inline `python -c` /
+  `node -e` code, and sees through backtick and caret escapes, `'Rem'+'ove-Item'` and `$env:ComSpec`.
+  Refused without asking (the model is told why): recursive or wildcard deletes of the whole folder,
+  deletes outside the open folder or of system and home folders, formatting and disk tools, registry,
+  services, accounts, permissions, firewall, Defender, scheduled tasks, shutdown, elevation, killing
+  processes, Invoke-Expression, download-and-run, base64 and char-code obfuscation, mshta/rundll32/
+  certutil and similar, credential and private-key reads, uploads, force pushes, `reset --hard`,
+  `clean -f`, branch deletion, history rewrites and package publishing. Always asks (never runs on its
+  own): deleting a folder or a wildcard inside the open folder, sending data with curl/Invoke-WebRequest,
+  running a command named by a variable. With the check off, what it would refuse asks instead. It
+  matches known patterns: a guard rail against a model's mistakes, not a sandbox.
 - **Chats:** every conversation is saved (in `%APPDATA%\local-model-harness\chats`) after each message.
   The *Chats* tab lists the folder's chats; click one to continue it, right-click to delete it. The
   client reopens the last chat when it starts.

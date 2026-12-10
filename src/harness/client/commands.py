@@ -17,12 +17,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .guard import COMMON_PREFIXES
+
 SHELLS_WINDOWS = {"powershell": "PowerShell", "cmd": "Command Prompt"}
 SHELLS_POSIX = {"bash": "bash", "sh": "sh"}
 SHELLS = SHELLS_WINDOWS if sys.platform == "win32" else SHELLS_POSIX
-APPROVAL_MODES = {"always": "Ask before every command",
-                  "allowlist": "Ask unless the command starts with an allowed prefix",
-                  "never": "Never ask (commands run as soon as the model asks)"}
+APPROVAL_MODES = {"allowlist": "Ask unless the command starts with an allowed prefix",
+                  "always": "Ask before every command",
+                  "never": "Never ask (except for commands the safety check flags)"}
 
 
 @dataclass
@@ -30,8 +32,9 @@ class CommandSettings:
     shell: str = "powershell" if sys.platform == "win32" else "bash"
     timeout_s: int = 300
     max_output_kb: int = 64
-    approval: str = "always"                       # always | allowlist | never
-    allowlist: list = field(default_factory=list)  # command prefixes that run without asking
+    approval: str = "allowlist"                    # always | allowlist | never
+    allowlist: list = field(default_factory=lambda: list(COMMON_PREFIXES))  # run without asking
+    guard: bool = True                             # refuse what the safety check blocks
 
     def allowed_without_asking(self, command: str) -> bool:
         if self.approval == "never":
@@ -51,6 +54,7 @@ class CommandRequest:
     command: str
     cwd: str
     shell: str
+    warnings: list = field(default_factory=list)   # what the safety check found (it must ask)
 
     def suggested_prefix(self) -> str:
         """What "don't ask again for commands starting with …" would allow: the first two words

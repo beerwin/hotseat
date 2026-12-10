@@ -368,7 +368,24 @@ class OptionsDialog(QDialog):
             self.t_approval.addItem(label, key)
         self.t_approval.setCurrentIndex(max(0, self.t_approval.findData(cmd.approval)))
         self.t_allow = QPlainTextEdit("\n".join(cmd.allowlist), placeholderText="one per line, e.g.\ngit status\nuv run pytest")
-        self.t_allow.setMaximumHeight(90)
+        self.t_allow.setMinimumHeight(130)
+        self.t_allow.setMaximumHeight(160)
+        from .guard import COMMON_PREFIXES
+
+        def add_common():
+            have = [ln.strip() for ln in self.t_allow.toPlainText().splitlines() if ln.strip()]
+            self.t_allow.setPlainText("\n".join(have + [p for p in COMMON_PREFIXES if p not in have]))
+
+        self.t_common = common_btn = QPushButton("Add common prefixes", clicked=add_common)
+        common_btn.setToolTip("Read-only commands (git status, dir, Get-Content, rg…), version checks, "
+                              "and the usual test and build commands")
+        allow_box = QWidget()
+        al = QVBoxLayout(allow_box)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.addWidget(self.t_allow)
+        al.addWidget(common_btn, 0, Qt.AlignLeft)
+        self.t_guard = QCheckBox("Refuse dangerous commands automatically")
+        self.t_guard.setChecked(cmd.guard)
         self.t_timeout = QSpinBox(minimum=5, maximum=86400, singleStep=30, suffix=" s")
         self.t_timeout.setValue(cmd.timeout_s)
         self.t_output = QSpinBox(minimum=4, maximum=4096, singleStep=16, suffix=" KB")
@@ -376,7 +393,13 @@ class OptionsDialog(QDialog):
         form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your Windows account's permissions, in the open folder."))
         form.addRow("Ask first", _with_hint(self.t_approval, "Commands can change or delete anything your account can. "
                                             "The toolbar's 'apply without asking' doesn't cover commands; only this does."))
-        form.addRow("Allowed prefixes", _with_hint(self.t_allow, "With 'ask unless…': commands that start with one of these "
+        form.addRow("Safety check", _with_hint(self.t_guard, "Looks through every command, including chains, pipelines, "
+                                               "nested shells, encoded PowerShell and escapes, for recursive or system-wide "
+                                               "deletes, disk, registry, service, account and security changes, hidden or "
+                                               "downloaded code, credential reads, uploads, force pushes and the like. Those are "
+                                               "refused and the model is told why. Unchecked, they ask you instead; they never "
+                                               "run on their own. Deleting a folder inside the open folder always asks."))
+        form.addRow("Allowed prefixes", _with_hint(allow_box, "With 'ask unless…': commands that start with one of these "
                                                    "(as whole words, and not chained with ; | && or redirects) run without asking. "
                                                    "The review panel's 'don't ask again' adds to this list."))
         form.addRow("Timeout", _with_hint(self.t_timeout, "A command running longer is stopped, with everything it started."))
@@ -1148,6 +1171,7 @@ class OptionsDialog(QDialog):
         if self.client is not None:
             self.client.setValue("tools/disabled", sorted(k for k, box in self.t_boxes.items() if not box.isChecked()))
             self.client.setValue("commands/shell", self.t_shell.currentData())
+            self.client.setValue("commands/guard", self.t_guard.isChecked())
             self.client.setValue("commands/approval", self.t_approval.currentData())
             self.client.setValue("commands/allowlist",
                                  [ln.strip() for ln in self.t_allow.toPlainText().splitlines() if ln.strip()])

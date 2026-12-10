@@ -87,7 +87,7 @@ def test_agent_runs_commands_with_approval(tmp_path):
                     sse(text_chunk("Done.")))
     answers = iter([(True, ""), (False, "not now")])
     agent = make_agent(tmp_path, script, approve=lambda req: (asked.append(req) or next(answers)),
-                       commands=CommandSettings(shell=shell))
+                       commands=CommandSettings(shell=shell, approval="always"))
     events = []
     agent.send("build it", events.append)
     assert [r.command for r in asked] == ["echo built", "echo nope"] and asked[0].cwd.endswith("sub")
@@ -123,6 +123,8 @@ def test_review_panel_and_dont_ask_again(tmp_path, qapp):
     fake = FakeHarness(sse(*tool_chunks("c1", "run_command", {"command": "echo from-the-model"})), sse(text_chunk("Ran it.")))
     win, _ = window(tmp_path, fake, qapp)
     win.settings.setValue("commands/shell", SHELLS[0])
+    win.settings.setValue("commands/approval", "always")
+    win.settings.setValue("commands/allowlist", [])
     win._configure_agent()
     win.act_auto_apply.setChecked(True)                         # doesn't cover commands
     ask(win, "run it")
@@ -159,14 +161,65 @@ def test_options_tools_tab(tmp_path, qapp):
     for name in ("harness.yaml", "models.yaml"):
         shutil.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
     client = QSettings(str(tmp_path / "c.ini"), QSettings.IniFormat)
+    fresh = command_settings(client)
+    assert fresh.approval == "allowlist" and "git status" in fresh.allowlist and fresh.guard
     dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), client=client)
     dlg.show_tab("Tools")
+    assert "uv run pytest" in dlg.t_allow.toPlainText() and dlg.t_guard.isChecked()
     assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "Tools" and all(b.isChecked() for b in dlg.t_boxes.values())
     dlg.t_boxes["run_command"].setChecked(False)
     dlg.t_approval.setCurrentIndex(dlg.t_approval.findData("allowlist"))
     dlg.t_allow.setPlainText("git status\n\nuv run pytest\n")
     dlg.t_timeout.setValue(60)
+    dlg.t_guard.setChecked(False)
     dlg._save()
     assert disabled_tools(client) == {"run_command"}
     cmd = command_settings(client)
     assert cmd.approval == "allowlist" and cmd.allowlist == ["git status", "uv run pytest"] and cmd.timeout_s == 60
+    assert not cmd.guard
+    dlg.t_allow.setPlainText("my-tool run")
+    dlg.t_common.click()
+    lines = dlg.t_allow.toPlainText().splitlines()
+    assert lines[0] == "my-tool run" and "git status" in lines and len(lines) == len(set(lines))
+
+
+def test_safety_check_blocks_and_asks(tmp_path):
+    shell = SHELLS[0]
+    asked = []
+    script = Script(sse(*tool_chunks("c1", "run_command", {"command": "git status; Remove-Item C:\\Users -Recurse"})),
+                    sse(*tool_chunks("c2", "run_command", {"command": "rd /s /q sub"})),
+                    sse(text_chunk("Done.")))
+    agent = make_agent(tmp_path, script, approve=lambda req: (asked.append(req) or (False, "")),
+                       commands=CommandSettings(shell=shell, approval="never"))
+    events = []
+    agent.send("clean up", events.append)
+    refused = script.requests[1]["messages"][-1]["content"]
+    assert refused.startswith("The client's safety check refused this command") and "deletes system or home folders" in refused
+    assert [r.command for r in asked] == ["rd /s /q sub"]                 # "never ask" still asks for this one
+    assert asked[0].warnings == ["deletes a folder and everything in it"]
+    assert (tmp_path / "ws" / "sub").exists()
+    done = [e for e in events if type(e).__name__ == "ToolFinished"]
+    assert done[0].summary == "blocked: deletes system or home folders" and not done[0].ok
+
+    # with the check off, the blocked command asks instead of being refused
+    script = Script(sse(*tool_chunks("c1", "run_command", {"command": "shutdown /s /t 0"})), sse(text_chunk("OK.")))
+    asked.clear()
+    agent = make_agent(tmp_path, script, approve=lambda req: (asked.append(req) or (False, "no")),
+                       commands=CommandSettings(shell=shell, approval="never", guard=False))
+    agent.send("go", lambda e: None)
+    assert asked and asked[0].warnings == ["shuts down or restarts the computer"]
+
+
+def test_review_panel_shows_warnings(tmp_path, qapp):
+    from test_gui import FakeHarness, ask, settle, wait_for, window
+
+    fake = FakeHarness(sse(*tool_chunks("c1", "run_command", {"command": "rm -rf sub"})), sse(text_chunk("Left it.")))
+    win, _ = window(tmp_path, fake, qapp)
+    ask(win, "clean")
+    wait_for(qapp, lambda: win.review.isVisible())
+    assert "⚠ The safety check found that this command deletes a folder and everything in it." in win.diff_view.toPlainText()
+    assert not win.allow_prefix_box.isVisible()                         # no "don't ask again" for flagged commands
+    win.reject_btn.click()
+    wait_for(qapp, lambda: not win.busy)
+    settle(qapp, 0.1)
+    win.close()
