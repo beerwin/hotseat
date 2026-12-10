@@ -44,7 +44,7 @@ from .transcript import FAILED, WORKING, Entry, Transcript, chat_markdown, rende
 from . import theme, viewers
 from .viewers import FileView, kind_for
 from .icons import icon
-from .widgets import TwoLineDelegate, mono_font
+from .widgets import ContextMeter, TwoLineDelegate, context_summary, mono_font
 from .workspace import Change, Workspace, WorkspaceError
 
 # Client settings (QSettings keys) and their defaults.
@@ -351,9 +351,10 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(split)
 
         self.status = self.statusBar()
-        self.context_label = QLabel()
+        self.context_meter = ContextMeter()
+        self.context_label = self.context_meter.label
         self.status.addPermanentWidget(self.harness_label)
-        self.status.addPermanentWidget(self.context_label)
+        self.status.addPermanentWidget(self.context_meter)
         self.status.showMessage("Ready")
 
     # ---- actions and menus ----------------------------------------------------------
@@ -723,6 +724,7 @@ class MainWindow(QMainWindow):
         viewers.CODE_THEME = client_setting(self.settings, "client/code_theme")
         if hasattr(self, "_iconized"):
             self._refresh_icons()
+            self._update_context()
             self._sync_view_menus()
         if hasattr(self, "tabs"):
             for i in range(self.tabs.count()):
@@ -947,6 +949,7 @@ class MainWindow(QMainWindow):
                     "overflow": "Compacting the conversation (it no longer fit the model's context)"}
             self._compact_entry = Entry.working("compact", text=what.get(ev.reason, "Compacting the conversation"))
             self.entries.append(self._compact_entry)
+            self._update_context()
         elif isinstance(ev, CompactProgress):
             if self._compact_entry:
                 self._compact_entry.count_token()
@@ -1025,15 +1028,12 @@ class MainWindow(QMainWindow):
 
     def _update_context(self) -> None:
         if not self.agent or not self.agent.messages:
-            self.context_label.setText("")
+            self.context_meter.clear()
             return
-        used, limit = self.agent.context_used, self.agent.context_limit
-        pct = client_setting(self.settings, "client/compact_percent")
-        if limit:
-            self.context_label.setText(f"Context: {used:,} / {limit:,} tokens ({100 * used / limit:.0f}%)")
-            self.context_label.setToolTip(f"Compacts automatically at {pct}%" if pct else "Automatic compaction is off")
-        else:
-            self.context_label.setText(f"Context: ~{used:,} tokens")
+        a = self.agent
+        self.context_meter.show_state(*context_summary(
+            a.context_used, a.context_limit, client_setting(self.settings, "client/compact_percent"),
+            a.last_model or a.model, compacting=self._compact_entry is not None))
 
     def _update_buttons(self) -> None:
         busy = self.busy

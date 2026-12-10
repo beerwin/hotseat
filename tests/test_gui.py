@@ -484,3 +484,35 @@ def test_details_sections_toggle(tmp_path, qapp):
     settle(qapp, 0.2)
     assert "print('hi')" not in win.transcript.toPlainText()
     win.close()
+
+
+def test_context_summary_wording():
+    from harness.client.widgets import context_summary
+
+    text, level, tip, fill = context_summary(3260, 65536, 75, "coder")
+    assert text == "Context 3,260 / 65,536 (5%) · compacts at 75%" and level == "ok" and 0.04 < fill < 0.06
+    assert "about 45,892 tokens from now" in tip
+    assert context_summary(46000, 65536, 75)[0].endswith("compacting soon")          # within 10 points
+    assert context_summary(50000, 65536, 75)[1:2] == ("due",)
+    assert context_summary(62000, 65536, 0)[0].endswith("almost full: compact or start a new chat")
+    assert context_summary(1200, None, 75)[1] == "unknown"
+    assert context_summary(9000, 65536, 75, compacting=True)[0] == "Context · compacting…"
+
+
+def test_context_meter_in_status_bar(tmp_path, qapp):
+    class WithCtx(FakeHarness):
+        def __call__(self, request):
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [{"id": "auto"}, {"id": "coder", "role": "main", "ctx": 2000}]})
+            return super().__call__(request)
+
+    final = {"choices": [{"index": 0, "delta": {}}], "timings": {"cache_n": 0, "prompt_n": 1300, "predicted_n": 10}}
+    fake = WithCtx(sse(text_chunk("Hi."), final))
+    win, _ = window(tmp_path, fake, qapp)
+    wait_for(qapp, lambda: win.model_ctx.get("coder") == 2000)
+    ask(win, "hello")
+    wait_for(qapp, lambda: not win.busy)
+    wait_for(qapp, lambda: "/ 2,000" in win.context_label.text())
+    assert win.context_label.text().startswith("Context 1,3") and win.context_label.text().endswith("compacting soon")
+    assert win.context_meter.bar.isVisible() and win.context_meter.bar.value() > 600
+    win.close()

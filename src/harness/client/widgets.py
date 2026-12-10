@@ -7,7 +7,7 @@ import re
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
-    QApplication, QLabel, QSizePolicy, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QApplication, QLabel, QSizePolicy, QWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 )
 
 
@@ -99,3 +99,80 @@ class TwoLineDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), QFontMetrics(option.font).height() * 2 + 14)
+
+
+# ---- context meter (status bar) ------------------------------------------------------------
+
+LEVEL_COLORS = {"ok": None, "soon": "#f59f00", "due": "#f59f00", "full": "#e03131", "unknown": None}
+
+
+def context_summary(used: int, limit: int | None, compact_pct: int, model: str = "",
+                    compacting: bool = False) -> tuple[str, str, str, float]:
+    """(text, level, tooltip, fill 0..1) for the status bar. level: ok | soon | due | full | unknown."""
+    if compacting:
+        frac = used / limit if limit else 0.0
+        return ("Context · compacting…", "soon",
+                "Summarising the older part of this chat so it takes less of the model's context.", frac)
+    if not limit:
+        return (f"Context ~{used:,} tokens", "unknown",
+                "The model's context window is known after its first reply (with auto, the harness picks the model).",
+                0.0)
+    frac = min(used / limit, 1.0)
+    p = 100 * used / limit
+    tip = [f"This chat uses about {used:,} of the {limit:,} tokens {model or 'the model'} can hold "
+           f"({p:.0f}%). Measured at the last reply, plus an estimate of what was added since."]
+    if compact_pct:
+        at = int(limit * compact_pct / 100)
+        if p >= compact_pct:
+            note, level = "compacts before your next message", "due"
+        elif p >= compact_pct - 10:
+            note, level = "compacting soon", "soon"
+        else:
+            note, level = f"compacts at {compact_pct}%", "ok"
+        left = max(at - used, 0)
+        tip.append(f"At {compact_pct}% ({at:,} tokens) the older part of the chat is summarised automatically"
+                   + (f"; about {left:,} tokens from now." if left else "; that happens before the next request."))
+    else:
+        if p >= 90:
+            note, level = "almost full: compact or start a new chat", "full"
+        elif p >= 75:
+            note, level = "filling up (automatic compaction is off)", "soon"
+        else:
+            note, level = "automatic compaction off", "ok"
+        tip.append("Automatic compaction is off (Options › Client); press Compact to summarise the older part.")
+    return f"Context {used:,} / {limit:,} ({p:.0f}%) · {note}", level, "\n".join(tip), frac
+
+
+class ContextMeter(QWidget):
+    """Status bar: a thin bar showing how full the model's context is, and a short text."""
+
+    def __init__(self):
+        super().__init__()
+        from PySide6.QtWidgets import QHBoxLayout, QProgressBar
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setSpacing(8)
+        self.bar = QProgressBar(textVisible=False, maximum=1000)
+        self.bar.setFixedSize(110, 6)
+        self.label = QLabel()
+        lay.addWidget(self.bar)
+        lay.addWidget(self.label)
+        self.bar.hide()
+
+    def show_state(self, text: str, level: str, tooltip: str, fill: float) -> None:
+        from . import theme
+        t = theme.current()
+        color = LEVEL_COLORS.get(level) or (t.muted if level == "unknown" else t.accent)
+        self.bar.setStyleSheet(f"QProgressBar {{ background: {t.border}; border: none; border-radius: 3px; }}"
+                               f" QProgressBar::chunk {{ background: {color}; border-radius: 3px; }}")
+        self.bar.setValue(int(fill * 1000))
+        self.bar.setVisible(level != "unknown")
+        self.label.setText(text)
+        self.label.setStyleSheet(f"color: {LEVEL_COLORS[level]};" if LEVEL_COLORS.get(level) else "")
+        self.setToolTip(tooltip)
+
+    def clear(self) -> None:
+        self.bar.hide()
+        self.label.setText("")
+        self.setToolTip("")
