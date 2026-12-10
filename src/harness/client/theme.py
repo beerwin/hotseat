@@ -164,8 +164,8 @@ QTreeView::item:selected, QListWidget::item:selected {{ background: {t.accent_so
 
 QTextBrowser {{ border: none; selection-background-color: {t.accent_soft}; selection-color: {t.text}; }}
 QScrollArea {{ border: none; }}
-QGroupBox {{ border: 1px solid {t.border}; border-radius: 8px; margin-top: 14px; padding-top: 6px; background: {t.base}; }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; font-weight: 600; }}
+QGroupBox {{ border: 1px solid {t.border}; border-radius: 8px; margin-top: 0; padding: 8px 6px 4px 6px; background: {t.base}; }}
+QLabel#section {{ font-size: 13pt; font-weight: 600; padding: 14px 2px 6px 2px; }}
 QFrame#review {{ background: {t.window}; border: 1px solid {t.border}; border-radius: 8px; }}
 
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}

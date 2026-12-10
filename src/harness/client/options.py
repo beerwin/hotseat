@@ -53,6 +53,15 @@ SECTIONS = ("Server", "Files", "Models", "Routing", "Debugging")
 DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir"}
 
 
+def _section(title: str, layout) -> QGroupBox:
+    """A heading in a larger font, then the bordered box for the section's fields."""
+    head = QLabel(title, objectName="section")
+    layout.addWidget(head)
+    box = QGroupBox()
+    layout.addWidget(box)
+    return box
+
+
 def _hint(text: str) -> Hint:
     return Hint(text)
 
@@ -162,7 +171,7 @@ class OptionsDialog(QDialog):
         outer = QVBoxLayout(inner)
         forms = []
         for section in SECTIONS:
-            box = QGroupBox(section)
+            box = _section(section, outer)
             form = QFormLayout(box)
             forms.append(form)
             form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
@@ -186,7 +195,6 @@ class OptionsDialog(QDialog):
                     cl.addWidget(w)
                 cl.addWidget(_hint(help_text))
                 form.addRow(label, cell)
-            outer.addWidget(box)
         outer.addStretch(1)
         # One label column for all sections, so the fields line up.
         labels = [form.labelForField(cell) for form in forms for cell in form.parentWidget().findChildren(QWidget, "cell")]
@@ -276,7 +284,9 @@ class OptionsDialog(QDialog):
         self.c_code_theme.setCurrentIndex(max(0, self.c_code_theme.findData(client_setting(self.client, "client/code_theme"))))
         self.c_reopen = QCheckBox("Reopen the last chat when the client starts")
         self.c_reopen.setChecked(client_setting(self.client, "client/reopen_last_chat"))
-        box = QGroupBox("Desktop client")
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        box = _section("Desktop client", lay)
         form = QFormLayout(box)
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         form.addRow("Longest answer (tokens)", _with_hint(
@@ -289,9 +299,6 @@ class OptionsDialog(QDialog):
         form.addRow("Appearance", _with_hint(self.c_appearance, "Light or dark. Follow Windows switches with the "
                                              "system setting (Settings › Personalization › Colors)."))
         form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.addWidget(box)
         lay.addStretch(1)
         return page
 
