@@ -91,8 +91,9 @@ def _with_hint(field, text: str) -> QWidget:
     if isinstance(field, QHBoxLayout):
         row.addLayout(field)
     else:
-        row.addWidget(field, 1 if isinstance(field, QLineEdit) else 0)
-        if not isinstance(field, QLineEdit):
+        wide = isinstance(field, (QLineEdit, _PathEdit))  # text fields take the width; small controls don't
+        row.addWidget(field, 1 if wide else 0)
+        if not wide:
             row.addStretch(1)
     lay.addLayout(row)
     lay.addWidget(Hint(text))
