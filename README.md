@@ -206,10 +206,10 @@ models about the files in one folder:
   transcript keeps everything). **Compact** does it on demand. A request the model rejects for being too
   long is compacted and retried once. Compaction costs a summary (about a minute) and a re-read of the
   shorter prompt, so it is best left to the threshold.
-- **Review:** when the model wants to create or change a file, the change appears as a diff with
-  **Apply** and **Reject** (add a reason and the model sees it). Tick *Apply file changes without asking*
-  to skip the review; changes the safety check flags, calls to MCP servers set to ask, and commands
-  still ask. A change is refused if the file was modified on disk after the model read it.
+- **Review:** *Apply file changes without asking* (the toolbar's double tick) is on by default, so
+  ordinary file changes apply as the model makes them. Changes the safety check flags, calls to MCP
+  servers set to ask, and commands still ask. Turn it off (remembered) to review each change as a diff
+  with **Apply** and **Reject** (add a reason and the model sees it). A change is refused if the file was modified on disk after the model read it.
 - **Right:** opened files. Code is syntax-highlighted (Pygments) and editable; Ctrl+S saves. Markdown
   and HTML have **Code / Preview / Split**, and the preview follows your edits. The HTML preview is a
   Chromium view (QtWebEngine) with real CSS, but JavaScript is off and network requests are blocked:

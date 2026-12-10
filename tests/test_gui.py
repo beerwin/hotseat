@@ -51,11 +51,14 @@ class FakeHarness:
             "content-type": "text/event-stream", "x-harness-model": "coder", "x-harness-route": "rule:code"})
 
 
-def window(tmp_path, fake, qapp):
+def window(tmp_path, fake, qapp, review=False):
+    """`review`: start with "Apply file changes without asking" off, so changes show the review panel."""
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
     (ws / "hello.py").write_text("print('hi')\n", encoding="utf-8")
     settings = QtCore.QSettings(str(tmp_path / "settings.ini"), QtCore.QSettings.IniFormat)
+    if review:
+        settings.setValue("review/auto_apply", False)
     win = MainWindow("http://harness", str(ws), http=httpx.Client(transport=httpx.MockTransport(fake)),
                      settings=settings, poll_ms=100, chat_store=ChatStore(tmp_path / "chats"))
     win.show()
@@ -106,7 +109,7 @@ def test_change_is_reviewed_before_it_is_written(tmp_path, qapp):
     fake = FakeHarness(
         sse(*tool_chunks("c1", "edit_file", {"path": "hello.py", "old_text": "hi", "new_text": "hello"})),
         sse(text_chunk("Changed the greeting.")))
-    win, ws = window(tmp_path, fake, qapp)
+    win, ws = window(tmp_path, fake, qapp, review=True)
     win.open_file(ws / "hello.py")
     ask(win, "greet with hello")
     wait_for(qapp, lambda: win.review.isVisible())
@@ -137,7 +140,7 @@ def test_reject_with_reason_and_editor_save(tmp_path, qapp):
     fake = FakeHarness(
         sse(*tool_chunks("c1", "write_file", {"path": "new.txt", "content": "x"})),
         sse(text_chunk("OK.")))
-    win, ws = window(tmp_path, fake, qapp)
+    win, ws = window(tmp_path, fake, qapp, review=True)
     ask(win, "make new.txt")
     wait_for(qapp, lambda: win.review.isVisible())
     win.reason_edit.setText("call it notes.txt")
@@ -159,7 +162,7 @@ def test_reject_with_reason_and_editor_save(tmp_path, qapp):
 
 def test_stop_while_waiting_for_review(tmp_path, qapp):
     fake = FakeHarness(sse(*tool_chunks("c1", "write_file", {"path": "x.txt", "content": "x"})))
-    win, ws = window(tmp_path, fake, qapp)
+    win, ws = window(tmp_path, fake, qapp, review=True)
     ask(win, "write x")
     wait_for(qapp, lambda: win.review.isVisible())
     win.stop()
@@ -406,10 +409,11 @@ def test_menus_and_synced_controls(tmp_path, qapp):
     assert names == ["auto", "auto:code", "coder"]
     win.model_group.actions()[2].trigger()            # Conversation › Model › coder
     assert win.model_box.currentText() == "coder" and win.agent.model == "coder"
+    assert win.auto_box.isChecked() and win._auto_approve  # on by default
     win.act_auto_apply.trigger()                      # the toolbar toggle and the menu item are one action
-    assert win.auto_box.isChecked() and win._auto_approve
-    win.auto_box.setChecked(False)
-    assert not win.act_auto_apply.isChecked() and not win._auto_approve
+    assert not win.auto_box.isChecked() and not win._auto_approve
+    win.auto_box.setChecked(True)
+    assert win.act_auto_apply.isChecked() and win._auto_approve
     tb = win.findChild(QToolBar)
     assert all(not a.text() or a.isSeparator() or tb.widgetForAction(a) is None
                or tb.toolButtonStyle() == QtCore.Qt.ToolButtonIconOnly for a in tb.actions())
@@ -581,7 +585,7 @@ def test_reverse_history_search(tmp_path, qapp):
 
 def test_send_button_turns_into_stop(tmp_path, qapp):
     fake = FakeHarness(sse(*tool_chunks("c1", "write_file", {"path": "x.txt", "content": "x"})))
-    win, _ = window(tmp_path, fake, qapp)
+    win, _ = window(tmp_path, fake, qapp, review=True)
     assert win.send_btn.property("mode") == "send"
     ask(win, "write x")
     wait_for(qapp, lambda: win.review.isVisible())
@@ -620,3 +624,18 @@ def test_transcript_doesnt_jump_while_something_runs(tmp_path, qapp):
             seen.add(bar.value())
         assert seen == {start}, (start, sorted(seen))
     win.close()
+
+
+def test_file_changes_apply_without_asking_by_default_and_the_choice_is_remembered(tmp_path, qapp):
+    fake = FakeHarness(
+        sse(*tool_chunks("c1", "edit_file", {"path": "hello.py", "old_text": "hi", "new_text": "hello"})),
+        sse(text_chunk("Changed the greeting.")))
+    win, ws = window(tmp_path, fake, qapp)
+    ask(win, "greet with hello")
+    wait_for(qapp, lambda: not win.busy)
+    assert (ws / "hello.py").read_text(encoding="utf-8") == "print('hello')\n" and not win.review.isVisible()
+    win.act_auto_apply.setChecked(False)
+    win.close()
+    again, _ = window(tmp_path, FakeHarness(), qapp)       # same settings file
+    assert not again.act_auto_apply.isChecked() and not again._auto_approve
+    again.close()

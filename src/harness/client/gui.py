@@ -360,7 +360,7 @@ class MainWindow(QMainWindow):
             self.act_open: "Open a folder to work in",
             self.act_new: "Start a new chat",
             self.act_attach: "Attach files or images to your next message (or drop / paste them into the chat)",
-            self.act_auto_apply: ("Apply file changes without asking (off: review each one first).\n"
+            self.act_auto_apply: ("Apply file changes without asking (on by default; off: review each one first).\n"
                                   "Commands, MCP servers set to ask, and changes the safety check flags always ask."),
             self.start_btn: "Start the harness (it stops when this window closes)",
             self.act_options: "Options: harness settings, models and this client",
@@ -634,6 +634,8 @@ class MainWindow(QMainWindow):
         self.act_compact = A("Compact", self.compact_now, "Ctrl+Shift+K", "compact")
         self.act_auto_apply = A("Apply file changes without asking", None, None, "check-check", True)
         self.act_auto_apply.toggled.connect(self._set_auto_approve)
+        # On unless turned off (remembered): ordinary edits apply as they come; flagged ones still ask.
+        self.act_auto_apply.setChecked(str(self.settings.value("review/auto_apply", True)).lower() != "false")
         self.act_rename = A("Rename…", lambda: self.rename_chat(self.chat_id), "F2", "pencil")
         self.act_export = A("Export as Markdown…", lambda: self.export_chat(self.chat_id), "Ctrl+E", "export")
         self.act_copy_answer = A("Copy last answer", self.copy_last_answer, "Ctrl+Shift+C", "copy")
@@ -1165,6 +1167,7 @@ class MainWindow(QMainWindow):
 
     def _set_auto_approve(self, on: bool) -> None:
         self._auto_approve = on
+        self.settings.setValue("review/auto_apply", on)
 
     def _configure_agent(self) -> None:
         if not self.agent:
