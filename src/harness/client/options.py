@@ -373,11 +373,42 @@ class OptionsDialog(QDialog):
             ("edit_file", "Edit files", "Change parts of files; reviewed like the above."),
             ("run_command", "Run commands", "Run shell commands (builds, tests, git, skill scripts) in the open folder."),
             ("skills", "Use skills", "Load the instructions and files of the skills in Options › Skills."),
+            ("web", "Search the web", "Search and read pages on the sites listed under Web below, and nowhere else."),
         ):
             cb = QCheckBox(label)
             cb.setChecked(key not in off)
             self.t_boxes[key] = cb
             form.addRow("", _with_hint(cb, help_text))
+
+        from .gui import web_domains
+        from .web import DEFAULT_DOMAINS
+        box = _section("Web", lay)
+        form = QFormLayout(box)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        self.t_domains = QPlainTextEdit("\n".join(web_domains(self.client) if self.client is not None else DEFAULT_DOMAINS),
+                                        placeholderText="one per line, e.g.\ndocs.python.org")
+        self.t_domains.setMinimumHeight(130)
+        self.t_domains.setMaximumHeight(170)
+        reset = QPushButton("Reset to the default sites",
+                            clicked=lambda: self.t_domains.setPlainText("\n".join(DEFAULT_DOMAINS)))
+        dom_box = QWidget()
+        dl = QVBoxLayout(dom_box)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.addWidget(self.t_domains)
+        dl.addWidget(reset, 0, Qt.AlignLeft)
+        self.t_contact = QLineEdit(str(self.client.value("web/contact", "") or "") if self.client is not None else "",
+                                   placeholderText="optional: a URL or email")
+        form.addRow("Allowed sites", _with_hint(dom_box, "The only sites web search and page reading can reach "
+                                                "(subdomains included; https only). Searches use the sites' own "
+                                                "search (Wikipedia, Stack Overflow, MDN, GitHub, Microsoft Learn), so "
+                                                "no search engine sees your queries. Before anything is sent, the query "
+                                                "or address is checked for keys, tokens, passwords, emails, paths, IP "
+                                                "addresses, internal names and values from the project's .env files; "
+                                                "if found, nothing is sent. Requests carry no cookies or credentials."))
+        form.addRow("Contact for Wikipedia", _with_hint(self.t_contact, "Wikipedia refuses programs that don't say how to "
+                                                        "reach their operator. Sent only to Wikipedia (and other "
+                                                        "Wikimedia sites), never elsewhere. Empty: Wikipedia is left "
+                                                        "out of searches."))
 
         box = _section("Commands", lay)
         form = QFormLayout(box)
@@ -1212,6 +1243,9 @@ class OptionsDialog(QDialog):
                 self.skills_changed = True
         if self.client is not None:
             self.client.setValue("tools/disabled", sorted(k for k, box in self.t_boxes.items() if not box.isChecked()))
+            from .web import clean_domains
+            self.client.setValue("web/domains", clean_domains(self.t_domains.toPlainText().splitlines()))
+            self.client.setValue("web/contact", self.t_contact.text().strip())
             self.client.setValue("commands/shell", self.t_shell.currentData())
             self.client.setValue("commands/guard", self.t_guard.isChecked())
             self.client.setValue("tools/check_answers", self.t_check.isChecked())

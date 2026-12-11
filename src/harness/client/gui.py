@@ -111,6 +111,13 @@ def disabled_tools(settings: QSettings) -> set[str]:
     return set(_as_list(settings.value("tools/disabled", [])))
 
 
+def web_domains(settings: QSettings) -> list[str]:
+    from .web import DEFAULT_DOMAINS, clean_domains
+    if not settings.contains("web/domains"):
+        return list(DEFAULT_DOMAINS)
+    return clean_domains(_as_list(settings.value("web/domains", [])))
+
+
 def default_url() -> str:
     """$HARNESS_URL, else the host and port in harness.yaml."""
     if os.environ.get("HARNESS_URL"):
@@ -1193,6 +1200,8 @@ class MainWindow(QMainWindow):
             return
         self.agent.commands = command_settings(self.settings)
         self.agent.disabled_tools = disabled_tools(self.settings)
+        self.agent.web_domains = web_domains(self.settings)
+        self.agent.web_contact = str(self.settings.value("web/contact", "") or "")
         self.agent.max_tokens = client_setting(self.settings, "client/max_tokens")
         self.agent.compact_threshold = client_setting(self.settings, "client/compact_percent") / 100
         self.agent.model_ctx = self.model_ctx

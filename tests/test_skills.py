@@ -125,7 +125,7 @@ def test_window_slash_and_menu(tmp_path, qapp):
     wait_for(qapp, lambda: not win.busy)
     sent = fake.chat_requests[0]["messages"][-1]["content"]
     assert sent.startswith('Use the "pdf-forms" skill') and sent.endswith("use data.csv")
-    assert "secret" not in fake.chat_requests[0]["messages"][0]["content"]
+    assert "- secret:" not in fake.chat_requests[0]["messages"][0]["content"]   # the disabled skill
     settle(qapp, 0.2)
     assert "skill: pdf-forms" in win.transcript.toPlainText() and "/pdf-forms use data.csv" in win.transcript.toPlainText()
     win.close()

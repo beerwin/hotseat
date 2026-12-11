@@ -142,6 +142,19 @@ models about the files in one folder:
   frames). Audio and video need ffmpeg (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, or your
   package manager); limits are in Options › Client › Audio and video attachments. The chat file keeps
   what was sent (length, frames), not the media.
+- **Web search** (Options › Tools › **Web**): `web_search` searches Stack Overflow, MDN, GitHub repositories,
+  Microsoft Learn and Wikipedia through their own search APIs (no key; no search engine sees the queries), and
+  `web_fetch` reads a page as text. Only https GETs to the **allowed sites** go out (default: wikipedia.org,
+  stackoverflow.com, stackexchange.com, developer.mozilla.org, github.com, raw.githubusercontent.com,
+  docs.python.org, pypi.org, learn.microsoft.com; subdomains included). Every redirect hop is checked, hosts must
+  resolve to public addresses, and requests carry no body, cookies, credentials (proxy and .netrc settings are
+  ignored) or personal details. Before sending, a query (at most 200 characters) or URL is checked for keys and
+  tokens, private keys, JWTs, `password=`-style values, credentials in URLs, emails, card numbers, IP addresses,
+  internal host names, UUIDs, long random strings, your user name, this computer's name, user-folder paths and
+  values from the project's `.env`-style files; if any is found nothing is sent, and the model is told what kind
+  of data it was (not the data). Pages are size-limited, text only, and marked as untrusted so the model doesn't
+  follow instructions in them; a task may make at most 20 web requests. Wikipedia refuses programs that give no
+  contact, so it is used only after you enter one (a URL or email, sent to Wikimedia sites only).
 - **MCP servers** (Options › **MCP**): extra tools for the model from Model Context Protocol servers,
   either programs started by the client (stdio: command, arguments, environment, working folder) or
   HTTP servers (URL, headers). **Import JSON…** takes the `mcpServers` format of Claude Desktop and Claude
