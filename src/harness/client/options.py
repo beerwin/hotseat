@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QTextBrowser,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
     QVBoxLayout, QWidget,
@@ -373,42 +373,61 @@ class OptionsDialog(QDialog):
             ("edit_file", "Edit files", "Change parts of files; reviewed like the above."),
             ("run_command", "Run commands", "Run shell commands (builds, tests, git, skill scripts) in the open folder."),
             ("skills", "Use skills", "Load the instructions and files of the skills in Options › Skills."),
-            ("web", "Search the web", "Search and read pages on the sites listed under Web below, and nowhere else."),
+            ("web", "Search the web", "Search with the engines chosen under Web below and open pages they find; "
+                                    "pages are marked untrusted."),
         ):
             cb = QCheckBox(label)
             cb.setChecked(key not in off)
             self.t_boxes[key] = cb
             form.addRow("", _with_hint(cb, help_text))
 
-        from .gui import web_domains
-        from .web import DEFAULT_DOMAINS
+        from .gui import web_settings
+        from .web import ENGINES, SITES, WebSettings
+        ws = web_settings(self.client) if self.client is not None else WebSettings()
         box = _section("Web", lay)
         form = QFormLayout(box)
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        self.t_domains = QPlainTextEdit("\n".join(web_domains(self.client) if self.client is not None else DEFAULT_DOMAINS),
-                                        placeholderText="one per line, e.g.\ndocs.python.org")
-        self.t_domains.setMinimumHeight(130)
-        self.t_domains.setMaximumHeight(170)
-        reset = QPushButton("Reset to the default sites",
-                            clicked=lambda: self.t_domains.setPlainText("\n".join(DEFAULT_DOMAINS)))
-        dom_box = QWidget()
-        dl = QVBoxLayout(dom_box)
-        dl.setContentsMargins(0, 0, 0, 0)
-        dl.addWidget(self.t_domains)
-        dl.addWidget(reset, 0, Qt.AlignLeft)
-        self.t_contact = QLineEdit(str(self.client.value("web/contact", "") or "") if self.client is not None else "",
-                                   placeholderText="optional: a URL or email")
-        form.addRow("Allowed sites", _with_hint(dom_box, "The only sites web search and page reading can reach "
-                                                "(subdomains included; https only). Searches use the sites' own "
-                                                "search (Wikipedia, Stack Overflow, MDN, GitHub, Microsoft Learn), so "
-                                                "no search engine sees your queries. Before anything is sent, the query "
-                                                "or address is checked for keys, tokens, passwords, emails, paths, IP "
-                                                "addresses, internal names and values from the project's .env files; "
-                                                "if found, nothing is sent. Requests carry no cookies or credentials."))
+        self.t_engines: dict[str, QCheckBox] = {}
+        eng_box = QWidget()
+        el = QHBoxLayout(eng_box)
+        el.setContentsMargins(0, 0, 0, 0)
+        for key in ("duckduckgo", "bing"):
+            cb = QCheckBox(ENGINES[key].label, checked=key in ws.engines)
+            self.t_engines[key] = cb
+            el.addWidget(cb)
+        el.addStretch(1)
+        self.t_brave = QLineEdit(ws.brave_key, placeholderText="optional", echoMode=QLineEdit.Password)
+        self.t_searx = QLineEdit(ws.searxng_url, placeholderText="optional, e.g. http://searx.home:8080")
+        form.addRow("Search engines", _with_hint(eng_box, "Tried in order until one answers (your own SearXNG and Brave "
+                                                 "first, when set). Only these see your queries; before anything is "
+                                                 "sent, a query or address is checked for keys, tokens, passwords, "
+                                                 "emails, paths, IP addresses, internal names and values from the "
+                                                 "project's .env files, and if found nothing is sent."))
+        form.addRow("Brave Search API key", self.t_brave)
+        form.addRow("Your SearXNG", self.t_searx)
+        self.t_sites: dict[str, QCheckBox] = {}
+        site_box = QWidget()
+        sl = QGridLayout(site_box)
+        sl.setContentsMargins(0, 0, 0, 0)
+        for i, (key, eng) in enumerate(SITES.items()):
+            cb = QCheckBox(eng.label.split(" (")[0], checked=key in ws.sites)
+            self.t_sites[key] = cb
+            sl.addWidget(cb, i // 3, i % 3)
+        form.addRow("Site searches", _with_hint(site_box, "Searched through the sites' own search when the model asks "
+                                                "for them (source=sites or a site's name)."))
+        self.t_blocked = QPlainTextEdit("\n".join(ws.blocked), placeholderText="one per line, e.g.\nexample.com")
+        self.t_blocked.setMaximumHeight(80)
+        form.addRow("Never open", _with_hint(self.t_blocked, "Pages on any other public site can be opened (results "
+                                             "and the links on pages). Every page is marked as untrusted, hidden text "
+                                             "and chat markup are removed, and instruction-like passages are flagged. "
+                                             "After the model reads web content, commands not on your allowlist, MCP "
+                                             "calls and file changes always ask you first, whatever the settings above "
+                                             "say. Requests carry no cookies, credentials or personal details."))
+        self.t_contact = QLineEdit(ws.contact, placeholderText="optional: a URL or email")
         form.addRow("Contact for Wikipedia", _with_hint(self.t_contact, "Wikipedia refuses programs that don't say how to "
                                                         "reach their operator. Sent only to Wikipedia (and other "
-                                                        "Wikimedia sites), never elsewhere. Empty: Wikipedia is left "
-                                                        "out of searches."))
+                                                        "Wikimedia sites), never elsewhere. Empty: Wikipedia's own "
+                                                        "search is left out (its pages still open)."))
 
         box = _section("Commands", lay)
         form = QFormLayout(box)
@@ -1244,7 +1263,11 @@ class OptionsDialog(QDialog):
         if self.client is not None:
             self.client.setValue("tools/disabled", sorted(k for k, box in self.t_boxes.items() if not box.isChecked()))
             from .web import clean_domains
-            self.client.setValue("web/domains", clean_domains(self.t_domains.toPlainText().splitlines()))
+            self.client.setValue("web/engines", [k for k, cb in self.t_engines.items() if cb.isChecked()])
+            self.client.setValue("web/sites", [k for k, cb in self.t_sites.items() if cb.isChecked()])
+            self.client.setValue("web/brave_key", self.t_brave.text().strip())
+            self.client.setValue("web/searxng_url", self.t_searx.text().strip())
+            self.client.setValue("web/blocked", clean_domains(self.t_blocked.toPlainText().splitlines()))
             self.client.setValue("web/contact", self.t_contact.text().strip())
             self.client.setValue("commands/shell", self.t_shell.currentData())
             self.client.setValue("commands/guard", self.t_guard.isChecked())

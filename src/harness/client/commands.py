@@ -47,11 +47,15 @@ class CommandSettings:
     allowlist: list = field(default_factory=lambda: list(COMMON_PREFIXES))  # run without asking
     guard: bool = True                             # refuse what the safety check blocks
 
-    def allowed_without_asking(self, command: str) -> bool:
-        if self.approval == "never":
+    def allowed_without_asking(self, command: str, distrust: bool = False) -> bool:
+        """`distrust`: the chat holds untrusted content (web pages), so only the allowlist skips asking."""
+        if self.approval == "never" and not distrust:
             return True
-        if self.approval != "allowlist":
+        if self.approval == "always":
             return False
+        return self.on_allowlist(command)
+
+    def on_allowlist(self, command: str) -> bool:
         cmd = " ".join(command.split())
         # a prefix allows the command only as whole words, and never a chain of commands
         if any(sep in cmd for sep in (";", "&&", "||", "|", "`", "$(", ">", "<", "\n")):

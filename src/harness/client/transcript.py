@@ -140,7 +140,7 @@ def _tool_label(name: str, args: dict) -> str:
         return f"skill › {args.get('name', '')} › {args.get('path', '')}"
     if name == "web_search":
         src = args.get("source") or "all"
-        return f"web search › {args.get('query', '')}" + ("" if src == "all" else f" ({src})")
+        return f"web search › {args.get('query', '')}" + ("" if src in ("all", "web") else f" ({src})")
     if name == "web_fetch":
         return f"web › {args.get('url', '')}"
     if name.startswith("mcp__") and name.count("__") >= 2:  # mcp__<server>__<tool>
