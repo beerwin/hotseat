@@ -196,6 +196,22 @@ models about the files in one folder:
     MSBuild `<Exec>` steps, and changed npm scripts. The lines a change adds to these (npm scripts, task
     commands, Makefile recipes, conftest/setup code) are checked like commands, and a change adding
     something the check blocks is refused.
+  - **Code in any language** (Python, JavaScript/TypeScript, PowerShell, shell, Ruby, Perl, PHP, Lua, R,
+    Go, Java/Kotlin, C#, Swift, VBScript, AutoHotkey, AppleScript… and any file starting with `#!`): what
+    the added lines do is checked near each call: commands they run (`subprocess`, `child_process`,
+    `Process.Start`, `system()`, backticks…) are judged like typed commands, and deleting or writing in
+    system or home folders, downloading and running code, running decoded code, reading credentials,
+    registry and autostart changes, administrator rights, stopping system processes and shutting down
+    are refused. Deleting or writing outside the open folder, recursive deletes of a computed path,
+    and uploading file contents ask. In scripts (the scratch folder, shell scripts, files tools run on
+    their own) the refusals stand; in the project's other code they ask instead, so code that does
+    such things on purpose can still be edited.
+- **Scratch folder:** scripts and files the model makes only to check something (test scripts,
+  screenshots, logs) go in `.harness/tmp/` in the open folder, never among the project's files. It is
+  deleted when the task ends, however it ends. A helper worth reusing goes in `.harness/scripts/`
+  (kept; the model is told what is there). Git ignores `.harness/` through `.git/info/exclude`, so
+  `.gitignore` isn't touched. Writing a script into `.harness/tmp/` doesn't ask (running it is a
+  command, which follows the command rules), but its contents are checked as above.
   - **MCP calls:** command-like arguments (`command`, `cmd`, `script`, `args`…) and code arguments are
     checked like commands; paths to private keys are refused; paths outside the open folder and
     destructive SQL (DROP, TRUNCATE, DELETE without WHERE) ask. A server set to ask always asks; the

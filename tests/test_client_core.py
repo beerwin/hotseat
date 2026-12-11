@@ -471,3 +471,44 @@ def test_answers_are_checked_once_and_not_when_turned_off(ws):
     agent.check_answers = False
     agent.send("fix it", events.append)
     assert len(off.requests) == 1
+
+
+
+# ---- the scratch folder -------------------------------------------------------------
+
+def test_scratch_scripts_are_temporary_and_kept_ones_are_listed(ws, tmp_path):
+    from harness.client.agent import system_prompt
+
+    (tmp_path / ".harness" / "scripts").mkdir(parents=True)
+    (tmp_path / ".harness" / "scripts" / "screenshot.py").write_text("print(1)\n", encoding="utf-8")
+    (tmp_path / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "info" / "exclude").write_text("# git ls-files --others --exclude-from=.git/info/exclude", encoding="utf-8")
+    prompt = system_prompt(ws)
+    assert ".harness/tmp/" in prompt and "Helpers already in .harness/scripts/: screenshot.py." in prompt
+
+    seen = {}
+    script = Script(
+        sse(*tool_chunks("c1", "write_file", {"path": ".harness/tmp/check.ps1", "content": "Get-Date\n"})),
+        sse(text_chunk("Checked.")),
+    )
+    asked = []
+    agent = make_agent(ws, script, approve=lambda ch: (asked.append(ch) or True, ""))
+    events = []
+    agent.send("check something", lambda e: (events.append(e), seen.setdefault("during", (tmp_path / ".harness/tmp/check.ps1").exists())))
+    assert asked[0].warnings == []                         # so it applies without a review (auto-apply)
+    assert events[-1].record == ["created .harness/tmp/check.ps1 (+1 -0) (temporary, deleted when the task ends)"]
+    assert not (tmp_path / ".harness" / "tmp").exists()    # deleted when the task ended
+    assert (tmp_path / ".harness" / "scripts" / "screenshot.py").exists()
+    exclude = (tmp_path / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert exclude.endswith("\n/.harness/\n") and exclude.count("/.harness/") == 1
+    ws.prepare_scratch()
+    assert (tmp_path / ".git" / "info" / "exclude").read_text(encoding="utf-8").count("/.harness/") == 1
+    assert ".harness" not in ws.list_files(".", recursive=True)
+
+
+def test_scratch_is_cleared_when_a_task_fails(ws, tmp_path):
+    script = Script(sse(*tool_chunks("c1", "write_file", {"path": ".harness/tmp/a.txt", "content": "x"})))
+    agent = make_agent(ws, script)                         # the second request finds no scripted answer
+    events = []
+    agent.send("go", events.append)
+    assert events[-1].error and not (tmp_path / ".harness" / "tmp").exists()

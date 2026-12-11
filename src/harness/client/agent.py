@@ -51,7 +51,7 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "write_file",
         "description": "Create a file, or replace a file's whole content. Folders are created as needed. "
-                       "The user reviews the change before it is written.",
+                       "Scripts and files made only to check something go in .harness/tmp/ (deleted when the task ends).",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"},
             "content": {"type": "string", "description": "The complete new content of the file."},
@@ -185,6 +185,8 @@ def trailing_tool_calls(text: str, params: dict | None = None) -> list[tuple[str
 
 
 def system_prompt(ws: Workspace) -> str:
+    from .workspace import KEEP, SCRATCH
+    kept = ws.kept_scripts()
     return (
         "You are a helpful assistant working with the user's files in the folder "
         f"{ws.root}. Use the tools to look at files before you answer questions about them, "
@@ -196,8 +198,13 @@ def system_prompt(ws: Workspace) -> str:
         "the paths and the quoting, fix the command and run it again. Keep answers short. When you finish, report "
         "only what you actually did with the tools in this task: a change counts once its tool result "
         "says Done. Issues you found but didn't fix are findings, not fixes, and say what you didn't "
-        "check (for example, that you didn't render a page)."
-    )
+        "check (for example, that you didn't render a page). "
+        f"Scripts and files you make only to check or try something (test scripts, screenshots, logs, "
+        f"scratch data) go in {SCRATCH}/, never among the project's files; that folder is deleted when "
+        f"the task ends. Only a helper worth reusing in later tasks on this project goes in {KEEP}/ "
+        "(kept); say when you put one there. "
+        + (f"Helpers already in {KEEP}/: {', '.join(kept[:30])}." if kept else "")
+    ).rstrip()
 
 
 # Phrases that present work as done. The final answer gets checked against the record when it has one.
@@ -517,6 +524,7 @@ class Agent:
         """`content`: the message as built with attachments (a string or content parts); default `text`."""
         self._cancel.clear()
         self.record = []
+        self.workspace.prepare_scratch()
         self.messages.append({"role": "user", "content": content if content is not None else text})
         check_at: int | None = None       # index of the check message, once the answer was checked
         record_at_check = 0
@@ -564,6 +572,8 @@ class Agent:
                 on_event(Finished(cancelled=True, record=list(self.record)))
             else:
                 on_event(Finished(error=str(e) or type(e).__name__, record=list(self.record)))
+        finally:
+            self.workspace.clear_scratch()
 
     def compact(self, on_event: Callable[[Event], None]) -> None:
         """Compact now (the Compact button). Ends with Finished like `send`."""
@@ -815,7 +825,9 @@ class Agent:
         if name in WRITE_TOOLS:
             path = args.get("path", "")
             if ok:
-                return "" if summary == "no change" else summary
+                if summary == "no change":
+                    return ""
+                return summary + (" (temporary, deleted when the task ends)" if self.workspace.is_scratch(path) else "")
             return f"change to {path} {'rejected by the user' if summary == 'rejected' else 'not made: ' + summary}"
         if name == "run_command":
             cmd = _first_line(str(args.get("command", "")), 70)

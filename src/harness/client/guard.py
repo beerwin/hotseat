@@ -726,6 +726,150 @@ def _json_strings(text: str, key: str) -> dict[str, str] | None:
     return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
 
 
+
+# ------------------------------------------------------------------------------- code in scripts
+# What a script written in any language does, judged by what its added lines call: language-neutral
+# patterns for the usual APIs (Python, JavaScript/TypeScript, PowerShell/.NET, Ruby, Perl, PHP, Lua,
+# R, Go, Java/Kotlin/Groovy, C#, Swift, VBScript/JScript, AutoHotkey, AppleScript…).
+
+_RUNNABLE_EXT = {
+    ".py", ".pyw", ".pyz", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".rb", ".pl", ".pm",
+    ".php", ".lua", ".r", ".go", ".cs", ".csx", ".fsx", ".vb", ".java", ".kt", ".kts", ".groovy", ".gradle",
+    ".swift", ".dart", ".jl", ".ex", ".exs", ".erl", ".tcl", ".ahk", ".au3", ".nim", ".rs", ".scala", ".sc",
+    ".clj", ".cljs", ".cr", ".zig", ".hs", ".ml", ".d", ".v", ".raku", ".coffee", ".awk", ".sed", ".nu",
+} | _SCRIPT_EXT
+
+_SPAWN = re.compile(
+    r"os\.system|subprocess|popen|os\.exec[lv]|os\.spawn|child_process|exec(file)?sync|spawnsync|\bspawn\s*\(|"
+    r"\bexecfile\s*\(|deno\.(run|command)|bun\.(spawn|\$)|runtime\.getruntime\(\)\.exec|processbuilder|"
+    r"process\.start|processstartinfo|(?<![\w.])system2?\s*\(|shell_exec|passthru|proc_open|(?<![\w.])exec\s*\(|"
+    r"io\.popen|os\.execute|open3|%x\{|exec\.command|wscript\.shell|shell\.application|(?<![\w.])shell\s*\(|"
+    r"do shell script|^\s*run(wait)?\s*,|(?<![\w.])run(wait)?\s*\(|invoke-expression|\biex\b|start-process|"
+    r"invoke-item|\bcmd(\.exe)?\s+/c|powershell(\.exe)?\s+-|execa|shelljs|%x\(|qx[\({/]|"
+    r"launchpath|executableurl|nstask|\bprocess\s*\(\s*\)", re.M)
+_DELETE = re.compile(
+    r"rmtree|removedirs|\brmdir|rmsync|rmdirsync|unlinksync|rimraf|fs\.(promises\.)?(rm|rmdir|unlink)\s*\(|"
+    r"\bshred\b|os\.remove|os\.unlink|\.unlink\s*\(|send2trash|files\.delete|deleteifexists|directory\.delete|"
+    r"file\.delete|fileutils\.rm|rm_rf|rm_r\b|\bunlink\s*\(|os\.removeall|file\.remove|"
+    r"remove-item|\bri\s|\bdel\s+/|\[(system\.)?io\.(directory|file)\]::delete|deletefile|removedirectory|"
+    r"fs::remove|removeitem(atpath|aturl)?\s*\(|trashitem|filedelete|fileremovedir|deletefolder|deletefile|\bkill\s+\"|emptydir|cleandir|deletedirectory")
+_RECURSIVE = re.compile(r"rmtree|removedirs|rimraf|rm_rf|rm_r\b|removeall|recursive\s*[=:]\s*(true|1)|-recurse|"
+                        r"directory\.delete\s*\([^)]*,\s*true|deletefolder|walkfiletree|deletedirectory|"
+                        r"fileremovedir\s*,[^,\n]*,\s*1|emptydir|cleandir")
+_LOOP = re.compile(r"\bfor\b|foreach|\.each\b|glob|walk|readdir|listdir|iterdir|scandir|get-childitem|\bgci\b|\bls\b|"
+                   r"getfiles|enumeratefiles|loop\b|while\b")
+_NET = re.compile(r"urlopen|urllib|requests\.|httpx|aiohttp|fetch\s*\(|https?\.(get|request)|axios|got\(|"
+                  r"net\.webclient|webclient|httpclient|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|"
+                  r"downloadstring|downloadfile|\bcurl\b|\bwget\b|lwp::|open-uri|net::http|file_get_contents\s*\(\s*['\"]https?|"
+                  r"xmlhttp|winhttp|urldownloadtofile|socket\.|net\.socket|tcpclient")
+_DYNAMIC = re.compile(r"(?<![\w.])(exec|eval|compile|dofile|loadstring)\s*\(|invoke-expression|\biex\b|"
+                      r"new\s+function\s*\(|vm\.run|scriptblock\]::create|executeglobal|runpy|instance_eval|"
+                      r"class_eval|create_function|assert\s*\(\s*\$|marshal\.loads|pickle\.loads")
+_DECODE = re.compile(r"b64decode|base64|atob\s*\(|fromcharcode|frombase64string|\bchr\s*\(\s*\d|unhexlify|"
+                     r"bytes\.fromhex|decode\s*\(\s*['\"](hex|rot)|codecs\.decode|\[char\]\s*\d|(\\x[0-9a-f]{2}){8}")
+_REGISTRY = re.compile(r"winreg\.(set|delete|create)|_winreg|microsoft\.win32\.registry|registry\.(set|delete|create)|"
+                       r"registrykey|regwrite|regdelete|regcreatekey|regsetvalue|regdeletekey|(set|new|remove)-itemproperty|"
+                       r"(new|remove)-item\s+['\"]?(hk|registry::)|reg\s+(add|delete|import)")
+_HKLM = re.compile(r"hklm|hkey_local_machine|localmachine|registry::hkey_local")
+_FILE_WRITE = re.compile(r"open\s*\([^)]*['\"][wax]\+?b?['\"]|write_text|write_bytes|writefile|appendfile|"
+                         r"createwritestream|file\.write|fs\.write|set-content|add-content|out-file|\bsc\s|\bac\s|"
+                         r"file_put_contents|file\.open\s*\([^)]*['\"][wa]|writealltext|appendalltext|"
+                         r"files\.write|filewriter|fileappend|>>|copyfile|copy-item|shutil\.copy|fs\.copy|move-item|"
+                         r"shutil\.move|os\.rename|os\.replace|symlink|mklink")
+_ELEVATE_CODE = re.compile(r"-verb\s+['\"]?runas|['\"]runas['\"]|shellexecute\w*\([^)]*runas|\bsudo\s|\bgsudo\b|"
+                           r"\bdoas\s|pkexec|with administrator privileges|requireadmin")
+_KILL = re.compile(r"os\.kill|process\.kill|\.kill\s*\(|taskkill|stop-process|\bkillall\b|\bpkill\b|terminateprocess")
+_SHUTDOWN = re.compile(r"initiatesystemshutdown|exitwindowsex|\bshutdown(\.exe)?\s+[/-]|stop-computer|restart-computer|"
+                       r"systemctl\s+(poweroff|reboot|halt)|\breboot\b\s*\(|\bhalt\s*\(")
+_UPLOAD = re.compile(r"(requests|httpx|axios|got|session|client)\.(post|put)\s*\(|method\s*[=:]\s*['\"](post|put)|"
+                     r"-method\s+['\"]?(post|put)|-infile|uploadfile|uploaddata|--upload-file|--data-binary\s+@|-d\s*@|"
+                     r"-f\s+['\"]?\w+=@|sendall|sendfile")
+_READS = re.compile(r"open\s*\(|read_text|read_bytes|readfile|get-content|\bgc\s|readalltext|readallbytes|files=|"
+                    r"file_get_contents|createreadstream|io\.read|file\.read")
+_LITERAL = re.compile(r"(['\"`])((?:\\.|(?!\1)[^\n\\]){1,2000})\1")
+_PATHISH = re.compile(r"^([a-z]:[\\/]|/|~([\\/]|$)|\$env:\w+|\$home|%\w+%|\.\.?([\\/]|$))|"
+                      r"^[\w.\-]+([\\/][\w.\- ]+)+[\\/]?$")
+
+
+def _script_rules(added: str, whole: str, workspace: Path | None, ext: str = "") -> list[str]:
+    """Reasons code added to a runnable script is dangerous. `added`, `whole`: lowercased text.
+    Each rule looks near the call that does the thing (its line and the next few), so a "/" joining
+    paths or base64 used for images elsewhere in the file doesn't count."""
+    reasons: list[str] = []
+    base = workspace.resolve() if workspace else None
+    lines = added.splitlines()
+
+    def near(pattern: re.Pattern, before: int = 0, after: int = 2) -> list[str]:
+        """The text around each line `pattern` matches."""
+        out = []
+        for i, line in enumerate(lines):
+            if pattern.search(line):
+                out.append("\n".join(lines[max(0, i - before): i + after + 1]))
+        return out
+
+    def literals(text: str) -> list[str]:
+        return [m.group(2).replace("\\\\", "\\") for m in _LITERAL.finditer(text)][:400]
+
+    def paths(text: str) -> tuple[list[str], list[str], list[str]]:
+        found = [x for x in literals(text) if "://" not in x and _PATHISH.search(x.strip())]
+        outside = [x for x in found if base is not None and _inside(x, base) is None]
+        return found, outside, [x for x in found if _system(x, base)]
+
+    for text in near(_SPAWN, after=3):            # commands it runs: judged like typed commands
+        for lit in literals(text):
+            reasons += _assess(lit, "", workspace, 1)
+        for m in re.finditer(r"\[([^\[\]]{3,})\]|\(([^()]{3,})\)", text):     # ["rm", "-rf", "/"]
+            words = literals(m.group(1) or m.group(2))
+            if len(words) > 1:
+                reasons += _assess(" ".join(words), "", workspace, 1)
+    for m in re.finditer(r"^\s*run(?:wait)?\s*,\s*([^,\n]+)", added, re.M):   # AutoHotkey: Run, command
+        reasons += _assess(m.group(1).strip(), "", workspace, 1)
+    if ext in (".rb", ".pl", ".pm", ".php", ".raku"):                     # `command` runs it there
+        for m in re.finditer(r"(?<![\w$])`([^`\n]{2,})`", added):
+            reasons += _assess(m.group(1), "", workspace, 1)
+
+    for text in near(_DELETE, after=2):
+        found, outside, system = paths(text)
+        if system:
+            reasons.append("deletes files in system or home folders")
+        elif outside:
+            reasons.append(_ASK + "deletes files outside the open folder")
+        elif not found and _RECURSIVE.search(text):
+            reasons.append(_ASK + "deletes folders recursively, and the target isn't a plain path inside the open folder")
+    for text in near(_DELETE, before=3, after=0):
+        if not paths(text)[0] and _LOOP.search(text) and not _RECURSIVE.search(text):
+            reasons.append(_ASK + "deletes files in a loop, and the target isn't a plain path inside the open folder")
+    for text in near(_DYNAMIC, before=10, after=0):
+        if _NET.search(text):
+            reasons.append("downloads and runs code")
+    for text in near(_DYNAMIC, before=3, after=1) + near(_SPAWN, before=3, after=1):
+        if _DECODE.search(text) and (_DYNAMIC.search(text) or _SPAWN.search(text)):
+            reasons.append("runs decoded (hidden) code")
+    if any(_SECRET_PATH.search(x) for x in literals(added)):
+        reasons.append("reads credentials or private keys")
+    for text in near(_REGISTRY, after=1):
+        reasons.append("changes system registry settings" if _HKLM.search(text) else _ASK + "changes the registry")
+    for text in near(_FILE_WRITE, before=1, after=1):
+        _, outside, system = paths(text)
+        if any(_PERSIST.search(x) for x in literals(text)):
+            reasons.append("writes to a startup or shell-profile file (it would run at every login)")
+        elif system:
+            reasons.append("writes to system or home folders")
+        elif outside:
+            reasons.append(_ASK + "writes files outside the open folder")
+    if near(_ELEVATE_CODE):
+        reasons.append("runs with administrator rights")
+    for text in near(_KILL, after=1):
+        if any(_PROCESS_SYSTEM.fullmatch(re.sub(r"\.exe$", "", x.strip())) for x in literals(text)):
+            reasons.append("stops system processes")
+    if near(_SHUTDOWN):
+        reasons.append("shuts down or restarts the computer")
+    for text in near(_UPLOAD, before=5, after=2):
+        if _READS.search(text) and _NET.search(whole):
+            reasons.append(_ASK + "sends file contents over the network")
+    return list(dict.fromkeys(reasons))
+
+
 def check_write(path: str, old: str | None, new: str, workspace: Path | str | None = None) -> Verdict:
     """What needs attention in a change to `path` (relative to the open folder): files that other
     programs run, and dangerous commands in what the change adds to them."""
@@ -740,17 +884,25 @@ def check_write(path: str, old: str | None, new: str, workspace: Path | str | No
                 (v.ask if r.startswith(_ASK) else v.block).append(f"{what} that {r.lstrip(_ASK)}")
 
     shebang = new.startswith("#!")
+    # The model's scratch folder: emptied when the task ends, and running a script there goes through
+    # the command check, so writing one doesn't ask. What it contains is still checked below.
+    scratch = rel.removeprefix("./").startswith(".harness/tmp/")
     if ext in _SCRIPT_EXT or (shebang and not ext):
-        v.ask.append("writes a file the system runs when it's opened" if ext in _OPENED_BY_SYSTEM
-                     else "writes a script (a command could run it later)")
+        if scratch and ext not in _OPENED_BY_SYSTEM:
+            pass
+        else:
+                v.ask.append("writes a file the system runs when it's opened" if ext in _OPENED_BY_SYSTEM
+                         else "writes a script (a command could run it later)")
         if ext in (".desktop", ".service", ".timer"):      # Exec=, ExecStart=, ExecStop=…
             block_from(re.findall(r"^\s*exec\w*\s*=\s*-?(.+)$", "\n".join(_added_lines(old, new)), re.I | re.M),
                        "adds a command")
         elif ext not in (".applescript", ".scpt") and not (shebang and re.match(r"#!.*\b(python|node|ruby|perl)", new)):
             block_from(_added_lines(old, new), "adds a command")
+    runs_on = False
     for pattern, why in _RUNS_ON:
         if re.search(pattern, rel):
             v.ask.append(why)
+            runs_on = True
             break
     if rel.endswith("package.json"):
         before, after = _json_strings(old or "{}", "scripts"), _json_strings(new, "scripts")
@@ -769,9 +921,12 @@ def check_write(path: str, old: str | None, new: str, workspace: Path | str | No
             r"<\s*(exec|usingtask)\b", "\n".join(_added_lines(old, new)), re.I):
         v.ask.append("adds an MSBuild step that runs commands")
         block_from(re.findall(r'command\s*=\s*"([^"]+)"', "\n".join(_added_lines(old, new)), re.I), "adds a build step")
-    if ext == ".py" and re.search(r"(^|/)(conftest|setup|noxfile)\.py$", rel):
-        for r in _code("\n".join(_added_lines(old, new)).lower(), ws, 0):
-            v.block.append(f"adds code that {r}")
+    if ext in _RUNNABLE_EXT or shebang:      # any script or program: what the added code does
+        # Refused in scripts (the scratch folder, shell scripts); in the project's other code the same
+        # findings ask instead, so code that handles such things (an installer, this check) can be edited.
+        strict = scratch or runs_on or ext in _SCRIPT_EXT or (shebang and not ext)
+        for r in _script_rules("\n".join(_added_lines(old, new)).lower(), new.lower(), ws, ext):
+            (v.ask if r.startswith(_ASK) or not strict else v.block).append(f"adds code that {r.lstrip(_ASK)}")
     v.block = list(dict.fromkeys(v.block))
     v.ask = [r for r in dict.fromkeys(v.ask) if r not in v.block]
     return v

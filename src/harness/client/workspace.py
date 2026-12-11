@@ -14,8 +14,14 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# The model's own working files, inside the open folder (its file tools reach nothing outside):
+# SCRATCH is emptied when a task ends; KEEP holds helper scripts worth reusing in this project.
+HARNESS_DIR = ".harness"
+SCRATCH = f"{HARNESS_DIR}/tmp"
+KEEP = f"{HARNESS_DIR}/scripts"
+
 SKIP_DIRS = {
-    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
+    HARNESS_DIR, ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
     ".pytest_cache", ".ruff_cache", ".idea", ".vs", "dist", "build", "bin", "obj",
 }
 MAX_READ_BYTES = 2_000_000
@@ -70,6 +76,39 @@ class Workspace:
         self.root = Path(root).resolve()
         if not self.root.is_dir():
             raise WorkspaceError(f"{root} is not a folder")
+
+    # ---- the model's scratch folder ----------------------------------------
+
+    def is_scratch(self, path: str) -> bool:
+        rel = path.replace("\\", "/").lower()
+        while rel.startswith("./"):
+            rel = rel[2:]
+        return rel == SCRATCH or rel.startswith(SCRATCH + "/")
+
+    def prepare_scratch(self) -> None:
+        """Make sure git ignores .harness/ (via .git/info/exclude, leaving .gitignore alone)."""
+        exclude = self.root / ".git" / "info" / "exclude"
+        if not (self.root / ".git").is_dir():
+            return
+        try:
+            text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+            if f"/{HARNESS_DIR}/" not in text.split():
+                exclude.parent.mkdir(parents=True, exist_ok=True)
+                exclude.write_text(text + ("" if not text or text.endswith("\n") else "\n")
+                                   + f"# the harness client's working files\n/{HARNESS_DIR}/\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def clear_scratch(self) -> None:
+        """Delete the scratch folder (a file still open elsewhere stays until next time)."""
+        import shutil
+        scratch = self.root / SCRATCH
+        if scratch.is_dir():
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def kept_scripts(self) -> list[str]:
+        keep = self.root / KEEP
+        return sorted(p.relative_to(keep).as_posix() for p in keep.rglob("*") if p.is_file()) if keep.is_dir() else []
 
     # ---- paths -----------------------------------------------------------
 
