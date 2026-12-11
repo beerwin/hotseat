@@ -86,3 +86,21 @@ models:
     # --load-mode none: with experts in RAM, mmap made prompts ~10% slower on b13159 (it says so).
     # Measured on the M4000: 53 tok/s prompts, 11-13 tok/s generation, an 11 s clip in ~9 s.
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload, --load-mode, none, -fa, "on", -ctk, q8_0, -ctv, q8_0]
+
+  - id: gemma-4-e4b
+    description: Small model that hears and sees, entirely on the GPU. Pick it by name; Qwen3-Omni is the default for audio.
+    repo: ggml-org/gemma-4-E4B-it-GGUF
+    file: gemma-4-E4B-it-Q4_0.gguf
+    mmproj: mmproj-gemma-4-E4B-it-Q8_0.gguf
+    size_mb: 5150
+    ctx: 16384
+    vram_mb: 4000
+    # Below Qwen3-Omni everywhere: chosen only by name, or when Qwen3-Omni is missing. It hears speech
+    # well but missed a quiet alarm under an announcement, and it thinks before answering.
+    capabilities: {audio: 6, vision: 5, chat: 5, tools: 5, reasoning: 4, code: 3}
+    llama_server:
+      windows: E:/SoftwareProjects/llm/llama.cpp/b13159/llama-server.exe
+    # Measured on the M4000 (2026-12-11): 86 tok/s prompts with -ub 512 (30 with 256), 19 tok/s generation,
+    # ~3.4 GB of VRAM. Fully on the GPU it heats the card: at 97 C it slowed to 4-5 tok/s.
+    # ctx 16384 keeps a 512-token step's attention well below what tripped the watchdog on the MoE models.
+    args: [-ngl, 99, -ub, 512, --no-mmproj-offload]

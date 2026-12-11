@@ -317,7 +317,8 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, two 30B-class
 MoE models whose expert weights stay in RAM (`--n-cpu-moe`) while attention and the KV cache sit on the
 GPU, a 9B that fits entirely on the GPU as a fallback for machines without the RAM, and Qwen3-Omni 30B-A3B
-(same layout as the coder) for requests with audio or video: the only one that hears.
+(same layout as the coder) for requests with audio or video, plus Gemma 4 E4B, a small model that also hears
+and sees, entirely on the GPU, used when picked by name (`gemma-4-e4b`) or when Qwen3-Omni is missing.
 Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware; `scripts/bench.py` measures a model through
 the running harness, and `llama-bench` (shipped with llama.cpp) compares raw settings quickly.
 
@@ -327,6 +328,9 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   `E:\SoftwareProjects\llm\llama.cpp\b13159`); the other models stay on the winget build (b8575), which ran
   them 20-25% faster here (coder: 75 vs 58 tok/s prompts, 13 vs 10 tok/s generation, 2026-12-11).
   Qwen3-Omni on the GPU: an 11 s speech clip in ~9 s, a 10 s video (5 frames and its sound) in ~45-60 s.
+- **GPU temperature.** The M4000's fan already runs at 100% under load and the card reached 97 C (it slows
+  down at 99 C, targets 81 C) while Gemma kept it fully busy; generation fell from 19 to 4-5 tok/s. A hot card
+  runs at lower clocks, so each GPU step takes longer, which also brings steps closer to the 2 s watchdog.
 
 - **GPU watchdog (TDR).** Windows resets the GPU if a single dispatch runs longer than 2 s, and llama-server
   dies with it (Event Viewer → System, event 4101 from "Display"). Long prompts with the default batch size
