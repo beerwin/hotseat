@@ -53,7 +53,12 @@ models:
     # --temp etc.: Qwen's recommended sampling for Qwen3-Coder (a request's own values win).
     # -ub 512: a prompt step's attention grows with the context before it; 1024-token steps deep in a
     # long prompt can pass Windows' 2 s GPU watchdog. 512 is as fast here (75 vs 77 tok/s at 3k).
-    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, -fa, "on", -ctk, q8_0, -ctv, q8_0, --temp, 0.7, --top-p, 0.8, --top-k, 20, --repeat-penalty, 1.05]
+    # --spec-type ngram-mod: when the answer repeats text already in the chat (rewriting a file), the
+    # model checks a run of guessed tokens in one step. Rewriting a 180-line file: 200 s -> 102 s
+    # (96% of guesses accepted, identical output); prose, which repeats nothing, is unaffected.
+    # Tried and not used (2026-12-11): --numa distribute, -t 12 (no change); llama.cpp b13159
+    # (58/10 vs 75/13 tok/s); its --moe-cache-mib 1024 (generation 10 -> 7 tok/s).
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, -fa, "on", -ctk, q8_0, -ctv, q8_0, --temp, 0.7, --top-p, 0.8, --top-k, 20, --repeat-penalty, 1.05, --spec-type, ngram-mod]
 
   - id: qwen3.5-35b-a3b
     description: Largest general model (MoE, experts in RAM). Best reasoning; sees images.
@@ -67,6 +72,9 @@ models:
     # --no-mmproj-offload: images are encoded on the CPU (a GPU encoder step can trip the 2 s watchdog).
     # -ub 512: with -ub 1024 a step at ~28k tokens of context tripped the watchdog (2026-12-10);
     # 512 is as fast here (81 vs 77 tok/s at 3k).
+    # No --spec-type: this llama.cpp can't undo rejected guesses in its recurrent layers, and image chats
+    # disable it anyway. b13159 can (a 180-line rewrite: 252 s -> 118 s), but reads prompts ~29% slower
+    # (59 vs 83 tok/s), which costs more on every step; the client edits with small replacements.
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload]
 
   - id: qwen3-omni-30b-a3b

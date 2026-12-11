@@ -328,6 +328,10 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   `E:\SoftwareProjects\llm\llama.cpp\b13159`); the other models stay on the winget build (b8575), which ran
   them 20-25% faster here (coder: 75 vs 58 tok/s prompts, 13 vs 10 tok/s generation, 2026-12-11).
   Qwen3-Omni on the GPU: an 11 s speech clip in ~9 s, a 10 s video (5 frames and its sound) in ~45-60 s.
+- **Speculative decoding.** The coder uses `--spec-type ngram-mod`: when its answer repeats text already
+  in the chat, it checks a run of guessed tokens in one step (rewriting a 180-line file: 200 s -> 102 s,
+  identical output; prose unaffected). The 35B can't on b8575 (recurrent layers), and b13159, which can,
+  reads prompts ~29% slower. Tried without gain: `--numa distribute`, `-t 12`, b13159's `--moe-cache-mib`.
 - **GPU temperature.** The M4000's fan already runs at 100% under load and the card reached 97 C (it slows
   down at 99 C, targets 81 C) while Gemma kept it fully busy; generation fell from 19 to 4-5 tok/s. A hot card
   runs at lower clocks, so each GPU step takes longer, which also brings steps closer to the 2 s watchdog.
