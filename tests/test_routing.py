@@ -189,3 +189,36 @@ async def test_models_not_downloaded_are_skipped(tmp_path):
     assert d.model_id == "coder"
     d = await Router(make_config(tmp_path, auto_download=True), reg, FakeManager()).decide(oa("fix src/main.py bug"))
     assert d.model_id == "big-coder"
+
+
+# ---- audio ---------------------------------------------------------------------
+
+AUDIO_PART = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}
+
+
+def test_audio_and_video_parts_detected():
+    f = features_from_openai({"messages": [{"role": "user", "content": [{"type": "text", "text": "what is this sound"}, AUDIO_PART]}]})
+    assert f.has_audio and not f.has_images and f.has_media
+    v = features_from_openai({"messages": [{"role": "user", "content": [{"type": "video_url", "video_url": {"url": "data:,"}}]}]})
+    assert v.has_images and not v.has_audio
+    assert rule_capability(f) == ("audio", "request contains audio")
+
+
+async def test_audio_needs_a_model_that_hears(cfg, tmp_path):
+    from conftest import make_registry
+    from harness.registry import ModelSpec
+    gguf = tmp_path / "dummy.gguf"
+    reg = make_registry(tmp_path, [ModelSpec(id="omni", path=gguf, mmproj_path=gguf, ctx=32768, vram_mb=5000,
+                                             capabilities={"audio": 9, "vision": 6, "chat": 6, "tools": 5})])
+    r = Router(cfg, reg, FakeManager(), StubClassifier("reasoning"))
+    msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}, {"type": "text", "text": "x"}]}]
+    first = await r.decide(features_from_openai({"messages": msgs}))
+    assert first.model_id == "general"                         # images alone: the best vision model
+    msgs += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": [{"type": "text", "text": "and this?"}, AUDIO_PART]}]
+    second = await r.decide(features_from_openai({"messages": msgs}))
+    assert second.model_id == "omni" and second.source != "sticky"   # the sticky model can't hear
+    with pytest.raises(NoSuitableModel):
+        await Router(cfg, make_registry(tmp_path), FakeManager(), StubClassifier("chat")).decide(
+            features_from_openai({"messages": [{"role": "user", "content": [AUDIO_PART]}]}))
+    bg = await r.decide(features_from_openai({"model": "claude-haiku", "messages": [{"role": "user", "content": [AUDIO_PART]}]}))
+    assert bg.model_id == "omni"                                # a background call with audio still needs ears

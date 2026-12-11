@@ -93,6 +93,7 @@ def route(
     model: str = typer.Option("auto", help="Requested model name (auto, auto:code, a registry id, ...)."),
     tools: bool = typer.Option(False, help="Pretend the request carries tools."),
     image: bool = typer.Option(False, help="Pretend the request carries an image."),
+    audio: bool = typer.Option(False, help="Pretend the request carries audio."),
     classify: bool = typer.Option(True, help="Use the router model when the rules can't decide."),
     config: Optional[Path] = ConfigOpt,
 ):
@@ -105,6 +106,8 @@ def route(
     content: list[dict] = [{"type": "text", "text": text}]
     if image:
         content.append({"type": "image_url", "image_url": {"url": "data:,"}})
+    if audio:
+        content.append({"type": "input_audio", "input_audio": {"data": "", "format": "wav"}})
     body: dict = {"model": model, "messages": [{"role": "user", "content": content}]}
     if tools:
         body["tools"] = [{"type": "function", "function": {"name": "noop", "parameters": {"type": "object"}}}]

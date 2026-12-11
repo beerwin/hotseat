@@ -159,11 +159,12 @@ def _attachments_html(atts: list[dict]) -> str:
     pics, files = [], []
     for a in atts:
         label = html.escape(a.get("rel") or a.get("name", ""))
-        if a.get("kind") == "image" and a.get("thumb"):
+        if a.get("kind") in ("image", "video") and a.get("thumb"):
             key = hashlib.sha1(a["thumb"].encode()).hexdigest()[:16]
             THUMBS[key] = a["thumb"]
             pics.append(f'<img src="thumb:{key}" height="96" title="{label}"> ')
-        files.append(f'<code>{label}</code> <span style="color:{t.muted}">{human_size(a.get("size", 0))}</span>')
+        what = a.get("note") or human_size(a.get("size", 0))
+        files.append(f'<code>{label}</code> <span style="color:{t.muted}">{html.escape(what)}</span>')
     out = ""
     if pics:
         out += "<p>" + "".join(pics) + "</p>"

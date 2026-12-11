@@ -57,9 +57,23 @@ from .icons import icon
 from .widgets import ContextMeter, TwoLineDelegate, context_summary, mono_font
 from .workspace import Change, Workspace, WorkspaceError
 
+from .media import AUDIO_SUFFIXES, VIDEO_SUFFIXES
+
+MEDIA_SUFFIXES = AUDIO_SUFFIXES | VIDEO_SUFFIXES
+
 # Client settings (QSettings keys) and their defaults.
 CLIENT_DEFAULTS = {"client/max_tokens": 4096, "client/compact_percent": 75, "client/reopen_last_chat": True,
-                   "client/appearance": "system", "client/code_theme": "auto"}
+                   "client/appearance": "system", "client/code_theme": "auto",
+                   "media/max_audio_s": 600, "media/frame_interval_s": 2.0, "media/max_frames": 24,
+                   "media/frame_side": 448}
+
+
+def media_limits(settings: QSettings):
+    from .media import MediaLimits
+    return MediaLimits(max_audio_s=client_setting(settings, "media/max_audio_s"),
+                       frame_interval_s=client_setting(settings, "media/frame_interval_s"),
+                       max_frames=client_setting(settings, "media/max_frames"),
+                       frame_side=client_setting(settings, "media/frame_side"))
 
 
 def _as_list(v) -> list:
@@ -933,7 +947,10 @@ class MainWindow(QMainWindow):
                 problems.append(f"at most {self.MAX_ATTACHMENTS} attachments per message")
                 break
             try:
-                self.attachments.append(attach_file(path, self.workspace))
+                if Path(path).suffix.lower() in MEDIA_SUFFIXES:
+                    self.status.showMessage(f"Preparing {Path(path).name}…")
+                    QApplication.processEvents()
+                self.attachments.append(attach_file(path, self.workspace, media_limits(self.settings)))
             except (AttachError, OSError) as e:
                 problems.append(str(e))
         if problems:
@@ -969,13 +986,15 @@ class MainWindow(QMainWindow):
             row.setContentsMargins(6, 3, 3, 3)
             row.setSpacing(6)
             pic = QLabel()
-            if a.kind == "image" and a.thumb:
+            if a.kind in ("image", "video") and a.thumb:
                 img = QImage.fromData(base64.b64decode(a.thumb))
                 pic.setPixmap(QPixmap.fromImage(img).scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             else:
-                pic.setPixmap(icon("file").pixmap(18, 18))
-            name = QLabel(f"{a.rel or a.name}  ·  {human_size(a.size)}")
-            name.setToolTip(a.rel or a.name)
+                pic.setPixmap(icon({"audio": "music", "video": "video"}.get(a.kind, "file")).pixmap(18, 18))
+            from .media import clock
+            extra = f"  ·  {clock(a.duration)}" if a.kind in ("audio", "video") else f"  ·  {human_size(a.size)}"
+            name = QLabel(f"{a.rel or a.name}{extra}")
+            name.setToolTip(f"{a.rel or a.name}: {a.note}" if a.note else (a.rel or a.name))
             close = QToolButton(autoRaise=True)
             close.setIcon(icon("x"))
             close.setToolTip("Remove this attachment")

@@ -16,11 +16,12 @@ client ──► harness :8642 ──► router ──► model manager ──�
 2. **Background calls.** Model names containing `haiku` (Claude Code's small title and summary calls) go to the
    router model, so they never cause a swap.
 3. **Same conversation.** A conversation (same system prompt and first user message) stays on the model it
-   started on, unless a new request needs something that model lacks (an image, more context).
-4. **Rules.** An image means `vision`. Code fences, tracebacks, file names or programming vocabulary mean `code`.
+   started on, unless a new request needs something that model lacks (an image, audio, more context).
+4. **Rules.** Audio means `audio`; an image (or video frames) means `vision`. Code fences, tracebacks, file names or programming vocabulary mean `code`.
 5. **Router model.** Otherwise a small model on the CPU classifies the task as `code`, `reasoning` or `chat`.
 6. **Policy.** The highest-scoring registry model for that capability wins. It must also support every
-   *required* capability (`tools` when the request has tool definitions, `vision` when it has images), fit the
+   *required* capability (`tools` when the request has tool definitions, `vision` when it has images, `audio`
+   when it has sound), fit the
    prompt in its context, fit the VRAM budget, and be downloaded. If the loaded model scores within `swap_hysteresis` points
    of the best, it stays loaded instead of being swapped.
 
@@ -134,6 +135,13 @@ models about the files in one folder:
   (also from the Files tree), or pasting files or a screenshot (Ctrl+V). They show as chips above the
   message box until sent. Text files go into the message as fenced code (up to 256 KB each); images go
   as image input (scaled to at most 1568 px), and the harness routes the chat to a vision model.
+  Audio (wav, mp3, flac, ogg, m4a, …) is converted to 16 kHz mono WAV and sent as `input_audio`; the
+  harness routes it to a model that can hear (`audio` capability). A video (mp4, mkv, mov, webm, …)
+  becomes its sound track plus frames, one every 2 s, at most 24, scaled to 448 px, each labelled
+  with its time, so a model that sees and hears gets both (llama.cpp's own video input passes only
+  frames). Audio and video need ffmpeg (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, or your
+  package manager); limits are in Options › Client › Audio and video attachments. The chat file keeps
+  what was sent (length, frames), not the media.
 - **MCP servers** (Options › **MCP**): extra tools for the model from Model Context Protocol servers,
   either programs started by the client (stdio: command, arguments, environment, working folder) or
   HTTP servers (URL, headers). **Import JSON…** takes the `mcpServers` format of Claude Desktop and Claude
@@ -282,7 +290,7 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `harness serve` | run the proxy (`-v` for debug logs) |
 | `harness models` | list registered models, download state, capabilities |
 | `harness pull <id>... \| --all` | download model files |
-| `harness route "<task>" [--tools] [--image] [--model auto:code]` | dry run: which model would serve it |
+| `harness route "<task>" [--tools] [--image] [--audio] [--model auto:code]` | dry run: which model would serve it |
 | `harness status` | what the running proxy has loaded |
 | `harness gui [folder]` | the desktop client |
 
@@ -302,7 +310,7 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
   ```
   Options › Harness shows and edits this system's value only.
 - `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
-  vision), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
+  vision and audio), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
 
 The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, two 30B-class
 MoE models whose expert weights stay in RAM (`--n-cpu-moe`) while attention and the KV cache sit on the

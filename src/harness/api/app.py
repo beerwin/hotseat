@@ -213,7 +213,7 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
         async def open_upstream() -> tuple[Lease, httpx.Response]:
             """Load the model and send the request. Raises UpstreamError with a status and message."""
             try:
-                lease = await mgr.acquire(decision.model_id, vision=features.has_images)
+                lease = await mgr.acquire(decision.model_id, vision=features.has_media)
             except Exception as e:
                 log.exception("could not load %s", decision.model_id)
                 raise UpstreamError(503, f"could not load {decision.model_id}: {e}", "overloaded_error") from e

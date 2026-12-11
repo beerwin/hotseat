@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 _IMAGE_TYPES = {"image", "image_url", "input_image"}
+_AUDIO_TYPES = {"input_audio", "audio", "audio_url"}
+_VIDEO_TYPES = {"input_video", "video", "video_url"}   # decoded into frames: needs vision
 
 
 @dataclass
@@ -19,8 +21,14 @@ class Features:
     last_prompt: str = ""
     total_chars: int = 0
     has_images: bool = False
+    has_audio: bool = False
     has_tools: bool = False
     max_tokens: int | None = None
+
+    @property
+    def has_media(self) -> bool:
+        """Images or audio: the model's media file (mmproj) must be loaded."""
+        return self.has_images or self.has_audio
 
     @property
     def approx_tokens(self) -> int:
@@ -28,17 +36,17 @@ class Features:
         return self.total_chars // 3
 
 
-def _walk(content) -> tuple[str, bool, bool]:
-    """Return (text, has_images, has_plain_text) of a content value."""
+def _walk(content) -> tuple[str, set, bool]:
+    """Return (text, media kinds ("image", "audio"), has_plain_text) of a content value."""
     if content is None:
-        return "", False, False
+        return "", set(), False
     if isinstance(content, str):
-        return content, False, bool(content.strip())
+        return content, set(), bool(content.strip())
     if isinstance(content, dict):
         content = [content]
     if not isinstance(content, list):
-        return str(content), False, True
-    texts, images, plain = [], False, False
+        return str(content), set(), True
+    texts, media, plain = [], set(), False
     for part in content:
         if isinstance(part, str):
             texts.append(part)
@@ -47,18 +55,20 @@ def _walk(content) -> tuple[str, bool, bool]:
         if not isinstance(part, dict):
             continue
         t = part.get("type")
-        if t in _IMAGE_TYPES:
-            images = True
+        if t in _IMAGE_TYPES or t in _VIDEO_TYPES:
+            media.add("image")
+        elif t in _AUDIO_TYPES:
+            media.add("audio")
         elif t in ("text", "input_text"):
             texts.append(part.get("text", ""))
             plain = plain or bool(part.get("text", "").strip())
         elif t == "tool_result":
-            sub, sub_img, _ = _walk(part.get("content"))
+            sub, sub_media, _ = _walk(part.get("content"))
             texts.append(sub)
-            images = images or sub_img
+            media |= sub_media
         elif t == "tool_use":
             texts.append(json.dumps(part.get("input", {})))
-    return "\n".join(texts), images, plain
+    return "\n".join(texts), media, plain
 
 
 def _strip(text: str) -> str:
@@ -71,11 +81,12 @@ def _finish(f: Features, messages: list, extra_chars: int) -> Features:
         if not isinstance(msg, dict):
             continue
         role = msg.get("role")
-        text, images, plain = _walk(msg.get("content"))
+        text, media, plain = _walk(msg.get("content"))
         if msg.get("tool_calls"):
             text += json.dumps(msg["tool_calls"])
         total += len(text)
-        f.has_images = f.has_images or images
+        f.has_images = f.has_images or "image" in media
+        f.has_audio = f.has_audio or "audio" in media
         if role == "user":
             if not f.first_user_text:
                 f.first_user_text = text

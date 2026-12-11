@@ -44,7 +44,7 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "auto_download": ("Models", "Download missing models on demand", "Off: route only to downloaded models. On: a request that needs a missing model downloads it first (can take many minutes)."),
     "preload_router": ("Models", "Load the router model at start", "Keeps the small router model ready for classification and background calls."),
     "save_kv_cache": ("Models", "Keep the KV cache across unloads", "When a model is swapped out or unloaded, save what it has read to disk, and restore it when the model loads again, so a long conversation doesn't re-read its whole prompt. Needs disk space about the size of the context."),
-    "load_vision_on_demand": ("Models", "Load vision files only for images", "A model's vision file is loaded only when a request contains an image (the model reloads, about 15 s). Text work then uses less VRAM, and its KV cache can be kept: llama-server can't save it with a vision file loaded."),
+    "load_vision_on_demand": ("Models", "Load media files only when needed", "A model's media (vision/audio) file is loaded only when a request contains an image or audio (the model reloads, about 15 s). Text work then uses less VRAM, and its KV cache can be kept: llama-server can't save it with a vision file loaded."),
     "kv_cache_dir": ("Files", "KV cache folder", "Where saved KV caches go (one folder per model)."),
     "startup_timeout_s": ("Models", "Model start timeout (s)", "How long a model may take to load before it counts as failed."),
     "stream_keepalive_s": ("Models", "Keepalive interval (s)", "While a streamed request waits (model load, long prompt), clients get a ping this often so they don't time out."),
@@ -314,6 +314,14 @@ class OptionsDialog(QDialog):
         for name in CODE_THEMES:
             self.c_code_theme.addItem("Auto (GitHub, light or dark to match)" if name == "auto" else name, name)
         self.c_code_theme.setCurrentIndex(max(0, self.c_code_theme.findData(client_setting(self.client, "client/code_theme"))))
+        self.c_audio = QSpinBox(minimum=10, maximum=7200, singleStep=60, suffix=" s")
+        self.c_audio.setValue(client_setting(self.client, "media/max_audio_s"))
+        self.c_interval = QDoubleSpinBox(minimum=0.2, maximum=60, singleStep=0.5, decimals=1, suffix=" s")
+        self.c_interval.setValue(client_setting(self.client, "media/frame_interval_s"))
+        self.c_frames = QSpinBox(minimum=1, maximum=256)
+        self.c_frames.setValue(client_setting(self.client, "media/max_frames"))
+        self.c_side = QSpinBox(minimum=128, maximum=1568, singleStep=32, suffix=" px")
+        self.c_side.setValue(client_setting(self.client, "media/frame_side"))
         self.c_reopen = QCheckBox("Reopen the last chat when the client starts")
         self.c_reopen.setChecked(client_setting(self.client, "client/reopen_last_chat"))
         page = QWidget()
@@ -332,6 +340,15 @@ class OptionsDialog(QDialog):
                                              "system setting" + {"win32": " (Settings › Personalization › Colors).",
                                                                   "darwin": " (System Settings › Appearance)."}.get(sys.platform, ".")))
         form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
+        media = QFormLayout(_section("Audio and video attachments", lay))
+        media.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        media.addRow("Longest sound", _with_hint(self.c_audio, "Longer audio, and a longer video's sound, is cut. "
+                                                  "A model spends roughly 25 tokens per second of sound."))
+        media.addRow("Video frame every", _with_hint(self.c_interval, "How often a video is sampled. Each frame is "
+                                                     "an image the model reads (on this kind of PC, seconds each)."))
+        media.addRow("Most frames", _with_hint(self.c_frames, "A longer video is sampled less often to stay within this."))
+        media.addRow("Frame size", _with_hint(self.c_side, "Frames are scaled to fit this square; smaller is faster, "
+                                              "larger shows more detail."))
         lay.addStretch(1)
         return page
 
@@ -905,7 +922,7 @@ class OptionsDialog(QDialog):
         form.addRow("VRAM needed", self.m_vram)
         form.addRow("Download size", self.m_size)
         form.addRow("Scores", _with_hint(caps_row, "0-10 per kind of task; 0 = can't. The best-scoring model for a "
-                                         "task wins. tools: can call tools. vision: can read images (needs a vision file)."))
+                                         "task wins. tools: can call tools. vision: can read images, audio: can hear sound and speech (both need the model's media file)."))
         form.addRow("llama-server args", _with_hint(self.m_args, "Extra flags, e.g. -ngl 99 (layers on the GPU), "
                                                     "--n-cpu-moe 99 (MoE experts in RAM), -t 24 (threads)."))
         form.addRow("Files", dl_row)
@@ -1200,6 +1217,10 @@ class OptionsDialog(QDialog):
             self.client.setValue("client/reopen_last_chat", self.c_reopen.isChecked())
             self.client.setValue("client/appearance", self.c_appearance.currentData())
             self.client.setValue("client/code_theme", self.c_code_theme.currentData())
+            self.client.setValue("media/max_audio_s", self.c_audio.value())
+            self.client.setValue("media/frame_interval_s", self.c_interval.value())
+            self.client.setValue("media/max_frames", self.c_frames.value())
+            self.client.setValue("media/frame_side", self.c_side.value())
             self.client.sync()
         self.saved = True
         self.accept()

@@ -9,7 +9,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Capabilities a task can need. Scores per model are 0-10.
-CAPABILITIES = ("chat", "code", "reasoning", "vision", "tools")
+CAPABILITIES = ("chat", "code", "reasoning", "vision", "audio", "tools")
 # Capabilities the router model chooses between when classifying a task.
 TASK_CAPABILITIES = ("code", "reasoning", "chat")
 

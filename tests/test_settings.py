@@ -80,7 +80,7 @@ def test_validation_messages(cfg_dir):
     errors = s.validate(h, models)
     assert any("duplicate" in e.lower() for e in errors)
     models[1]["id"] = "fixed"
-    assert s.validate(h, models) == ["Harness › default_capability: must be one of chat, code, reasoning, vision, tools"]
+    assert s.validate(h, models) == ["Harness › default_capability: must be one of chat, code, reasoning, vision, audio, tools"]
     with pytest.raises(ValueError):
         s.save(h, models)
 

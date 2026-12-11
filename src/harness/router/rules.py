@@ -35,6 +35,8 @@ _WEAK_CODE = [
 
 def rule_capability(f: Features) -> tuple[str | None, str]:
     """Return (capability, reason), or (None, "") when the rules can't tell."""
+    if f.has_audio:
+        return "audio", "request contains audio"
     if f.has_images:
         return "vision", "request contains an image"
     text = f.last_prompt

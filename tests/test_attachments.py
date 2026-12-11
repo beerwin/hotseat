@@ -52,7 +52,7 @@ def test_what_cannot_be_attached(ws, tmp_path):
     with pytest.raises(AttachError, match="is a folder"):
         from_file(tmp_path / "src", ws)
     (tmp_path / "x.bin").write_bytes(b"\x00\x01\x02" * 10)
-    with pytest.raises(AttachError, match="only text files and images"):
+    with pytest.raises(AttachError, match="only text, images, audio and video"):
         from_file(tmp_path / "x.bin", ws)
     (tmp_path / "big.txt").write_text("x" * 300_000)
     with pytest.raises(AttachError, match="read it with its tools instead"):
@@ -122,4 +122,105 @@ def test_window_attach_paste_drop_and_send(tmp_path, qapp):
     assert not win.attachments and not win.attach_strip.isVisible()
     assert "Attached: notes.txt" in win.transcript.toPlainText()
     assert json.dumps(win.entries[-3].to_dict()).count("data:image") == 0  # the transcript keeps no image data
+    win.close()
+
+
+# ---- audio and video ----------------------------------------------------------------
+
+import subprocess as _sp
+import sys
+
+from harness.client import media as _media
+
+needs_ffmpeg = pytest.mark.skipif(_media.ffmpeg_path() is None, reason="ffmpeg is not installed")
+
+
+def _make(tmp_path, name, *lavfi_and_opts):
+    out = tmp_path / name
+    _sp.run([_media.ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y", *lavfi_and_opts, str(out)],
+            check=True, capture_output=True, **({"creationflags": 0x08000000} if sys.platform == "win32" else {}))
+    return out
+
+
+@needs_ffmpeg
+def test_audio_is_sent_as_16k_wav(tmp_path, qapp):
+    from harness.client.attachments import build_content, from_file
+    from harness.client.media import MediaLimits, audio_seconds
+    tone = _make(tmp_path, "tone.mp3", "-f", "lavfi", "-i", "sine=frequency=440:duration=6")
+    a = from_file(tone)
+    assert a.kind == "audio" and 5.5 < a.duration < 6.5 and a.note == "audio, 0:06"
+    content = build_content("what note is this?", [a])
+    audio = [p for p in content if p.get("type") == "input_audio"][0]
+    raw = base64.b64decode(audio["input_audio"]["data"])
+    assert audio["input_audio"]["format"] == "wav" and raw[:4] == b"RIFF" and raw[22:24] == b"\x01\x00"   # mono
+    assert int.from_bytes(raw[24:28], "little") == 16000 and 5.5 < audio_seconds(audio) < 6.5
+    assert "(Attached tone.mp3: audio, 0:06)" in content[0]["text"]
+    cut = from_file(tone, limits=MediaLimits(max_audio_s=2))
+    assert "the first 0:02" in cut.note and audio_seconds(cut.parts[1]) < 2.2
+    assert "parts" not in a.meta() and a.meta()["note"] == "audio, 0:06"
+
+
+@needs_ffmpeg
+def test_video_becomes_frames_and_its_sound(tmp_path, qapp):
+    from harness.client.attachments import build_content, from_file
+    from harness.client.media import MediaLimits
+    clip = _make(tmp_path, "clip.mp4", "-f", "lavfi", "-i", "testsrc2=size=800x450:rate=10:duration=7",
+                 "-f", "lavfi", "-i", "sine=frequency=880:duration=7", "-shortest", "-pix_fmt", "yuv420p")
+    v = from_file(clip)
+    assert v.kind == "video" and v.thumb and v.note == "video, 0:07: 4 frames, one every 2 s, and its sound"
+    content = build_content("describe it", [v])
+    labels = [p["text"] for p in content[1:] if p["type"] == "text"]
+    assert labels == ["[clip.mp4: its sound track, 0:00 to 0:07; the frames below are from the same time span, "
+                      "labelled with their times]",
+                      "[clip.mp4 at 0:00]", "[clip.mp4 at 0:02]", "[clip.mp4 at 0:04]", "[clip.mp4 at 0:06]"]
+    frames = [p for p in content if p["type"] == "image_url"]
+    from PySide6.QtGui import QImage
+    img = QImage.fromData(base64.b64decode(frames[0]["image_url"]["url"].split(",", 1)[1]))
+    assert len(frames) == 4 and max(img.width(), img.height()) == 448
+    assert content[2]["type"] == "input_audio"
+    few = from_file(clip, limits=MediaLimits(max_frames=2, max_audio_s=3))   # long videos: the interval grows
+    assert few.note == "video, 0:07: 2 frames, one every 3.5 s, and its sound (the first 0:03)"
+    assert few.parts[0]["text"].startswith("[clip.mp4: its sound track, only 0:00 to 0:03 (cut); the frames below "
+                                           "cover the whole video, 0:00 to 0:07")
+    silent = from_file(_make(tmp_path, "silent.mp4", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=5:duration=3",
+                             "-pix_fmt", "yuv420p"))
+    assert silent.note.endswith("no sound") and not any(p["type"] == "input_audio" for p in silent.parts)
+
+
+def test_media_without_ffmpeg_says_how_to_get_it(tmp_path, monkeypatch):
+    from harness.client.attachments import AttachError, from_file
+    monkeypatch.setattr(_media, "ffmpeg_path", lambda: None)
+    f = tmp_path / "x.mp3"
+    f.write_bytes(b"ID3")
+    with pytest.raises(AttachError, match="need ffmpeg"):
+        from_file(f)
+
+
+def test_token_estimate_counts_audio_by_length():
+    from harness.client.agent import AUDIO_TOKENS_PER_S, estimate_tokens
+    from harness.client.media import WAV_BYTES_PER_S, audio_part
+    wav = b"RIFF" + b"\0" * 40 + b"\0" * (WAV_BYTES_PER_S * 10)
+    n = estimate_tokens([{"role": "user", "content": [{"type": "text", "text": "hi"}, audio_part(wav)]}])
+    assert 10 * AUDIO_TOKENS_PER_S <= n < 10 * AUDIO_TOKENS_PER_S + 50
+
+
+@needs_ffmpeg
+def test_window_sends_audio_and_keeps_only_its_description(tmp_path, qapp):
+    from PySide6.QtWidgets import QLabel
+
+    from test_gui import FakeHarness, wait_for, window
+
+    fake = FakeHarness(sse(text_chunk("A 440 Hz tone.")))
+    win, wsp = window(tmp_path, fake, qapp)
+    _make(wsp, "tone.wav", "-f", "lavfi", "-i", "sine=frequency=440:duration=3")
+    win.add_attachments([str(wsp / "tone.wav")])
+    assert [a.kind for a in win.attachments] == ["audio"]
+    assert any(lb.text() == "tone.wav  ·  0:03" for lb in win.attach_strip.findChildren(QLabel))
+    win.input.setPlainText("what is this?")
+    win.send()
+    wait_for(qapp, lambda: not win.busy)
+    sent = fake.chat_requests[0]["messages"][-1]["content"]
+    assert [p["type"] for p in sent] == ["text", "text", "input_audio"]
+    assert "Attached: tone.wav audio, 0:03" in win.transcript.toPlainText()
+    assert "input_audio" not in json.dumps([e.to_dict() for e in win.entries])   # no sound kept in the chat file
     win.close()

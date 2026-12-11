@@ -18,7 +18,7 @@ from typing import Callable
 
 import httpx
 
-from .attachments import has_images, text_of
+from .attachments import has_audio, has_images, has_media, text_of
 from .workspace import Change, Workspace, WorkspaceError
 
 TOOLS = [
@@ -375,20 +375,24 @@ _TARGET = re.compile(r'"(?:path|pattern)"\s*:\s*"((?:[^"\\]|\\.)*)')
 
 
 IMAGE_TOKENS = 800  # roughly what a vision model spends on one (scaled-down) image
+AUDIO_TOKENS_PER_S = 25  # roughly what an audio encoder spends per second of sound
 
 
 def estimate_tokens(messages: list[dict]) -> int:
     """Rough token count of messages (about 3.3 characters per token for code and prose; images
     count as IMAGE_TOKENS, not by the length of their base64 data)."""
-    images = 0
+    from .media import audio_seconds
+    images, audio_s = 0, 0.0
     slim = []
     for m in messages:
         c = m.get("content")
         if isinstance(c, list):
             images += sum(1 for p in c if isinstance(p, dict) and p.get("type") == "image_url")
+            audio_s += sum(audio_seconds(p) for p in c if isinstance(p, dict) and p.get("type") == "input_audio")
             m = dict(m, content=text_of(c))
         slim.append(m)
-    return int(len(json.dumps(slim, ensure_ascii=False)) / 3.3) + images * IMAGE_TOKENS
+    return (int(len(json.dumps(slim, ensure_ascii=False)) / 3.3) + images * IMAGE_TOKENS
+            + int(audio_s * AUDIO_TOKENS_PER_S))
 
 
 # approve(change or McpCall) -> (approved, reason). Called on the worker thread; may block.
@@ -463,8 +467,8 @@ class Agent:
         harness restarts."""
         if self.model != "auto" or not self.last_model:
             return self.model
-        if any(has_images(m.get("content")) for m in self.messages):
-            return self.model  # images: let the harness keep the chat on a model that can see them
+        if any(has_media(m.get("content")) for m in self.messages):
+            return self.model  # images, audio: let the harness keep the chat on a model that can take them
         return self.last_model
 
     # ---- context size --------------------------------------------------------
@@ -618,7 +622,7 @@ class Agent:
         out = []
         for m in messages:
             role, raw = m.get("role"), m.get("content")
-            content = text_of(raw) + (" [image]" if has_images(raw) else "")
+            content = text_of(raw) + (" [image]" if has_images(raw) else "") + (" [audio]" if has_audio(raw) else "")
             if len(content) > per_item:
                 content = content[:per_item] + f"\n… ({len(content) - per_item} more characters)"
             if role == "user":

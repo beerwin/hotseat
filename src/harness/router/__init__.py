@@ -65,7 +65,7 @@ class Router:
             forced = low.split(":", 1)[1]
             if forced not in CAPABILITIES:
                 raise BadRoute(f"unknown capability {forced!r}; use one of {', '.join(CAPABILITIES)}")
-        elif not f.has_images and any(p in low for p in self.cfg.background_model_patterns):
+        elif not f.has_media and any(p in low for p in self.cfg.background_model_patterns):
             return Decision(self.registry.router.id, None, "background", f"{req} is a background model")
 
         required = set()
@@ -73,6 +73,8 @@ class Router:
             required.add("tools")
         if f.has_images:
             required.add("vision")
+        if f.has_audio:
+            required.add("audio")
         min_ctx = f.approx_tokens + min(f.max_tokens or 1024, self.cfg.max_output_reserve)
 
         key = None if forced else self.sessions.key(f)
