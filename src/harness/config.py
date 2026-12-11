@@ -116,7 +116,16 @@ class HarnessConfig(BaseModel):
     def registry_path(self) -> Path:
         return self.resolve(self.registry)
 
-    def llama_server_command(self) -> list[str]:
+    def llama_server_command(self, override: str | None = None) -> list[str]:
+        """The llama-server command line; `override` is a model's own program (a path or a name)."""
+        if override:
+            p = os.path.expandvars(os.path.expanduser(override))
+            if not Path(p).is_absolute() and (os.sep in p or "/" in p):
+                p = str(self.resolve(Path(p)))
+            found = p if Path(p).is_file() else shutil.which(p)
+            if not found:
+                raise FileNotFoundError(f"llama-server not found ({override!r}, set for this model in the registry)")
+            return [found]
         if isinstance(self.llama_server, list):
             return [os.path.expandvars(x) for x in self.llama_server]
         p = os.path.expandvars(os.path.expanduser(self.llama_server))

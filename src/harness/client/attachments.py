@@ -203,7 +203,10 @@ def build_content(text: str, attachments: list[Attachment]):
         names = ", ".join(a.rel or a.name for a in images)
         body += f"\n\n(Attached image{'s' if len(images) > 1 else ''}: {names})"
     for a in media:
-        body += f"\n\n(Attached {a.rel or a.name}: {a.note})"
+        inside = "its frames and sound are" if a.kind == "video" and "no sound" not in a.note else \
+                 "its frames are" if a.kind == "video" else "its sound is"
+        body += f"\n\n(Attached {a.rel or a.name}: {a.note}. {inside[0].upper() + inside[1:]} in this message, so " \
+                f"there is no need to open the file.)"
     parts = [{"type": "text", "text": body}] + [{"type": "image_url", "image_url": {"url": a.data_url}} for a in images]
     for a in media:
         parts += a.parts or []

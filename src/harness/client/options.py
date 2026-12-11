@@ -897,6 +897,8 @@ class OptionsDialog(QDialog):
             caps_row.addWidget(sb)
         caps_row.addStretch(1)
         self.m_args = QLineEdit(placeholderText="-ngl 99 -ub 128")
+        self.m_server = _PathEdit(False, base)
+        self.m_server.edit.setPlaceholderText("optional: the harness's llama-server")
         self.dl_state = Hint(dim=False)
         self.dl_btn = QPushButton("Download", clicked=self._download)
         self.dl_bar = QProgressBar()
@@ -925,6 +927,9 @@ class OptionsDialog(QDialog):
                                          "task wins. tools: can call tools. vision: can read images, audio: can hear sound and speech (both need the model's media file)."))
         form.addRow("llama-server args", _with_hint(self.m_args, "Extra flags, e.g. -ngl 99 (layers on the GPU), "
                                                     "--n-cpu-moe 99 (MoE experts in RAM), -t 24 (threads)."))
+        form.addRow("llama-server", _with_hint(self.m_server, "This model's own llama-server program, e.g. a newer "
+                                               "llama.cpp build for a model the usual one can't run. Empty: the one "
+                                               "set under Harness › Files. This edits this system's value."))
         form.addRow("Files", dl_row)
         self._form = form
 
@@ -934,7 +939,7 @@ class OptionsDialog(QDialog):
         scroll.setWidget(right)
 
         for w in (self.m_id, self.m_desc, self.m_repo, self.m_file, self.m_mmproj, self.m_args,
-                  self.m_path.edit, self.m_mmproj_path.edit):
+                  self.m_path.edit, self.m_mmproj_path.edit, self.m_server.edit):
             w.textChanged.connect(self._form_changed)
         for w in (self.m_ctx, self.m_vram, self.m_size, *self.m_caps.values()):
             w.valueChanged.connect(self._form_changed)
@@ -995,8 +1000,10 @@ class OptionsDialog(QDialog):
         for c, sb in self.m_caps.items():
             sb.setValue(int(caps.get(c, 0)))
         self.m_args.setText(shlex.join(str(a) for a in m.get("args") or []))
+        from ..config import for_platform
+        self.m_server.setText(str(for_platform(m.get("llama_server")) or ""))
         for edit in (self.m_id, self.m_desc, self.m_repo, self.m_file, self.m_mmproj, self.m_args,
-                     self.m_path.edit, self.m_mmproj_path.edit):
+                     self.m_path.edit, self.m_mmproj_path.edit, self.m_server.edit):
             edit.setCursorPosition(0)  # show the start of long values
         local = bool(m.get("path")) and not m.get("repo")
         (self.src_local if local else self.src_hf).setChecked(True)
@@ -1031,6 +1038,7 @@ class OptionsDialog(QDialog):
         m["vram_mb"] = self.m_vram.value()
         m["size_mb"] = self.m_size.value() or None
         m["capabilities"] = {c: sb.value() for c, sb in self.m_caps.items() if sb.value()}
+        m["llama_server"] = self.m_server.text().strip() or None
         try:
             m["args"] = shlex.split(self.m_args.text())
             self.m_args.setStyleSheet("")

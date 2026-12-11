@@ -154,7 +154,8 @@ def test_audio_is_sent_as_16k_wav(tmp_path, qapp):
     raw = base64.b64decode(audio["input_audio"]["data"])
     assert audio["input_audio"]["format"] == "wav" and raw[:4] == b"RIFF" and raw[22:24] == b"\x01\x00"   # mono
     assert int.from_bytes(raw[24:28], "little") == 16000 and 5.5 < audio_seconds(audio) < 6.5
-    assert "(Attached tone.mp3: audio, 0:06)" in content[0]["text"]
+    assert ("(Attached tone.mp3: audio, 0:06. Its sound is in this message, so there is no need to open the file.)"
+            in content[0]["text"])
     cut = from_file(tone, limits=MediaLimits(max_audio_s=2))
     assert "the first 0:02" in cut.note and audio_seconds(cut.parts[1]) < 2.2
     assert "parts" not in a.meta() and a.meta()["note"] == "audio, 0:06"
@@ -169,6 +170,7 @@ def test_video_becomes_frames_and_its_sound(tmp_path, qapp):
     v = from_file(clip)
     assert v.kind == "video" and v.thumb and v.note == "video, 0:07: 4 frames, one every 2 s, and its sound"
     content = build_content("describe it", [v])
+    assert "Its frames and sound are in this message" in content[0]["text"]
     labels = [p["text"] for p in content[1:] if p["type"] == "text"]
     assert labels == ["[clip.mp4: its sound track, 0:00 to 0:07; the frames below are from the same time span, "
                       "labelled with their times]",
@@ -224,3 +226,14 @@ def test_window_sends_audio_and_keeps_only_its_description(tmp_path, qapp):
     assert "Attached: tone.wav audio, 0:03" in win.transcript.toPlainText()
     assert "input_audio" not in json.dumps([e.to_dict() for e in win.entries])   # no sound kept in the chat file
     win.close()
+
+
+def test_reading_a_media_file_points_to_the_attachment(tmp_path):
+    from harness.client.workspace import Workspace, WorkspaceError
+    ws = Workspace(tmp_path)
+    (tmp_path / "clip.mp4").write_bytes(b"\0" * 100)
+    for name, says in (("clip.mp4", "its frames and sound are already in the conversation"),
+                       ("gone.mp3", "its sound is already in the conversation"),
+                       ("shot.png", "it is already in the conversation")):
+        with pytest.raises(WorkspaceError, match=says):
+            ws.read_file(name)

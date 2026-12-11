@@ -16,6 +16,7 @@ from pathlib import Path
 
 # The model's own working files, inside the open folder (its file tools reach nothing outside):
 # SCRATCH is emptied when a task ends; KEEP holds helper scripts worth reusing in this project.
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".avif"})
 HARNESS_DIR = ".harness"
 SCRATCH = f"{HARNESS_DIR}/tmp"
 KEEP = f"{HARNESS_DIR}/scripts"
@@ -146,6 +147,18 @@ class Workspace:
                     return "\n".join(out) + f"\n... (stopped at {limit} entries)"
         return "\n".join(out) if out else "(empty folder)"
 
+    def _not_text(self, p: Path) -> None:
+        """Models try to open attachments whose contents they were already given: say so."""
+        from .media import AUDIO_SUFFIXES, VIDEO_SUFFIXES
+        suffix = p.suffix.lower()
+        kind = ("an audio" if suffix in AUDIO_SUFFIXES else "a video" if suffix in VIDEO_SUFFIXES
+                else "an image" if suffix in _IMAGE_SUFFIXES else None)
+        if kind:
+            what = {"an audio": "its sound is", "a video": "its frames and sound are"}.get(kind, "it is")
+            raise WorkspaceError(f"{self.rel(p)} is {kind} file and can't be read as text. If it was attached to a "
+                                 f"message, {what} already in the conversation: answer from that. Otherwise ask "
+                                 f"the user to attach it.")
+
     def _read_text(self, p: Path) -> tuple[str, str]:
         """Text with \\n line endings, and the file's own line ending."""
         if not p.is_file():
@@ -161,6 +174,7 @@ class Workspace:
 
     def read_file(self, path: str, offset: int = 1, limit: int = 2000) -> str:
         p = self.resolve(path)
+        self._not_text(p)
         text, _ = self._read_text(p)
         lines = text.split("\n")
         if text.endswith("\n"):

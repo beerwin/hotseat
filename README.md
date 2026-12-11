@@ -311,14 +311,22 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
   Options › Harness shows and edits this system's value only.
 - `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
   vision and audio), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
+  `llama_server` (optional, may differ per system) gives a model its own llama-server program, e.g. a newer
+  llama.cpp build for a model the usual one can't run (Options › Models › llama-server).
 
 The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, two 30B-class
 MoE models whose expert weights stay in RAM (`--n-cpu-moe`) while attention and the KV cache sit on the
-GPU, and a 9B that fits entirely on the GPU as a fallback for machines without the RAM.
+GPU, a 9B that fits entirely on the GPU as a fallback for machines without the RAM, and Qwen3-Omni 30B-A3B
+(same layout as the coder) for requests with audio or video: the only one that hears.
 Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware; `scripts/bench.py` measures a model through
 the running harness, and `llama-bench` (shipped with llama.cpp) compares raw settings quickly.
 
 ## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
+
+- **Two llama.cpp builds.** Qwen3-Omni's audio encoder needs a recent llama.cpp (b13159, in
+  `E:\SoftwareProjects\llm\llama.cpp\b13159`); the other models stay on the winget build (b8575), which ran
+  them 20-25% faster here (coder: 75 vs 58 tok/s prompts, 13 vs 10 tok/s generation, 2026-12-11).
+  Qwen3-Omni on the GPU: an 11 s speech clip in ~9 s, a 10 s video (5 frames and its sound) in ~45-60 s.
 
 - **GPU watchdog (TDR).** Windows resets the GPU if a single dispatch runs longer than 2 s, and llama-server
   dies with it (Event Viewer → System, event 4101 from "Display"). Long prompts with the default batch size

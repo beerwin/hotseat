@@ -24,7 +24,7 @@ from ..registry import CAPABILITIES, ModelSpec, Registry
 
 # Model keys in the order new entries are written.
 MODEL_KEYS = ("id", "role", "description", "repo", "file", "mmproj", "path", "mmproj_path",
-              "size_mb", "ctx", "vram_mb", "capabilities", "args")
+              "size_mb", "ctx", "vram_mb", "capabilities", "args", "llama_server")
 HARNESS_KEYS = tuple(k for k in HarnessConfig.model_fields if k != "config_dir")
 
 
@@ -235,6 +235,11 @@ class Settings:
             clean = self._clean_model(m)
             for k in list(entry.keys()):
                 if k in MODEL_KEYS and k not in clean:
+                    if is_per_platform(entry[k]):      # cleared here: only this system's value goes
+                        entry[k].pop(PLATFORM, None)
+                        if not entry[k]:
+                            del entry[k]
+                        continue
                     del entry[k]
             for k in MODEL_KEYS:
                 if k not in clean:
@@ -260,6 +265,11 @@ class Settings:
                         seq.fa.set_flow_style()
                     _set_seq(seq, [arg_token(str(a)) for a in v])
                     v = seq
+                elif is_per_platform(v):
+                    continue                               # not edited: the file's per-system value stays
+                elif is_per_platform(entry.get(k)):
+                    entry[k][PLATFORM] = _scalar(str(v))   # a per-system value: change only this system's
+                    continue
                 else:
                     v = _scalar(str(v)) if isinstance(v, Path) else _scalar(v)
                 if k in entry:

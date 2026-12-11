@@ -112,3 +112,53 @@ def test_per_platform_values(tmp_path):
     assert f"{other}: /elsewhere/gguf" in text and f"{PLATFORM}: ./mine" in text and f"{other}: 9000" in text
     cfg = load_config(tmp_path / "harness.yaml")
     assert cfg.models_path == (tmp_path / "mine").resolve() and cfg.port == 8650
+
+
+def test_model_llama_server_per_system(tmp_path):
+    from harness.config import PLATFORM
+    other = "linux" if PLATFORM != "linux" else "windows"
+    exe = tmp_path / "bin" / ("llama-server.exe" if PLATFORM == "windows" else "llama-server")
+    exe.parent.mkdir()
+    exe.write_bytes(b"")
+    exe.chmod(0o755)
+    (tmp_path / "harness.yaml").write_text("registry: models.yaml\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(
+        "models:\n  - id: a\n    path: a.gguf\n    llama_server:\n      %s: /opt/new/llama-server   # theirs\n"
+        "  - id: b\n    path: b.gguf\n  - id: r\n    role: router\n    path: r.gguf\n" % other, encoding="utf-8")
+    reg = load_registry(tmp_path / "models.yaml")
+    assert reg.get("a").llama_server is None                     # not set for this system: the harness's own
+    cfg = load_config(tmp_path / "harness.yaml")
+    assert cfg.llama_server_command("bin/" + exe.name) == [str(exe)]   # relative to the config folder
+    with pytest.raises(FileNotFoundError, match="set for this model"):
+        cfg.llama_server_command("no/such/llama-server")
+    s = Settings.load(tmp_path / "harness.yaml")
+    before = read(tmp_path / "models.yaml")
+    s.save(s.harness_values(), s.models())                          # untouched: file unchanged
+    assert read(tmp_path / "models.yaml") == before
+    models = s.models()
+    models[0]["llama_server"] = "bin/" + exe.name                 # what the editor sets: this system's value
+    models[1]["llama_server"] = "bin/" + exe.name
+    s.save(s.harness_values(), models)
+    text = read(tmp_path / "models.yaml")
+    assert f"{other}: /opt/new/llama-server   # theirs" in text and f"{PLATFORM}: bin/{exe.name}" in text
+    assert load_registry(tmp_path / "models.yaml").get("b").llama_server == "bin/" + exe.name
+    s = Settings.load(tmp_path / "harness.yaml")
+    models = s.models()
+    models[0]["llama_server"] = None                                # cleared: only this system's value goes
+    s.save(s.harness_values(), models)
+    text = read(tmp_path / "models.yaml")
+    assert f"{other}: /opt/new/llama-server" in text and f"{PLATFORM}:" not in text
+
+
+async def test_manager_uses_the_models_own_server(tmp_path):
+    from conftest import make_config, make_registry
+    from harness.manager import ModelManager
+    from harness.registry import ModelSpec
+    gguf = tmp_path / "dummy.gguf"
+    exe = tmp_path / "new-llama-server"
+    exe.write_bytes(b"")
+    reg = make_registry(tmp_path, [ModelSpec(id="omni", path=gguf, llama_server=str(exe))])
+    mgr = ModelManager(make_config(tmp_path, llama_server=str(gguf)), reg)
+    from harness.downloader import ModelFiles
+    assert mgr._default_factory(reg.get("omni"), ModelFiles(gguf, None), 1).command[0] == str(exe)
+    assert mgr._default_factory(reg.get("coder"), ModelFiles(gguf, None), 1).command[0] == str(gguf)

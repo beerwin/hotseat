@@ -31,6 +31,16 @@ class ModelSpec(BaseModel):
     size_mb: int | None = None
     capabilities: dict[str, int] = Field(default_factory=dict)
     args: list[str] = Field(default_factory=list)
+    # This model's own llama-server program (else harness.yaml's llama_server), e.g. a newer build
+    # for a model the usual one can't run. May differ per system: {windows: ..., linux: ...}.
+    llama_server: str | None = None
+
+    @field_validator("llama_server", mode="before")
+    @classmethod
+    def _this_system(cls, v):
+        from .config import for_platform
+        v = for_platform(v)
+        return str(v) if v not in (None, "") else None
 
     @field_validator("capabilities")
     @classmethod

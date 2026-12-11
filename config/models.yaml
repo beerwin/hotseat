@@ -1,9 +1,10 @@
 # Model registry.
 #
-# capabilities: score 0-10 per kind of task (chat, code, reasoning, vision, tools).
+# capabilities: score 0-10 per kind of task (chat, code, reasoning, vision, audio, tools).
 #   For each request the router works out the capability the task needs, then picks the
 #   highest-scoring model that also has every *required* capability (tools when the
-#   request carries tool definitions, vision when it carries images) and enough context.
+#   request carries tool definitions, vision when it carries images, audio when it carries sound)
+#   and enough context.
 # vram_mb: rough VRAM the model needs on the GPU, checked against vram_budget_mb.
 # args: extra llama-server arguments. -ngl = layers on the GPU (0 = CPU only);
 #   --n-cpu-moe N keeps the expert weights of the first N layers in system RAM.
@@ -11,6 +12,7 @@
 #   copying them to the GPU for every batch (2-4x faster prompts here: PCIe is the bottleneck).
 #   -t / -tb: threads for generation / prompt processing (generation is memory-bound and
 #   prefers one thread per core; prompts like every logical core).
+# llama_server: this model's own llama-server program (else harness.yaml's), per system if needed.
 # Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have.
 
 models:
@@ -66,3 +68,21 @@ models:
     # -ub 512: with -ub 1024 a step at ~28k tokens of context tripped the watchdog (2026-12-10);
     # 512 is as fast here (81 vs 77 tok/s at 3k).
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload]
+
+  - id: qwen3-omni-30b-a3b
+    description: Hears speech and sounds, and sees (MoE, experts in RAM). Serves requests with audio or video.
+    repo: ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF
+    file: Qwen3-Omni-30B-A3B-Instruct-Q4_K_M.gguf
+    mmproj: mmproj-Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf
+    size_mb: 19021
+    ctx: 32768
+    vram_mb: 5000
+    # Only model here that hears; for everything else the others score higher and win.
+    capabilities: {audio: 9, vision: 6, chat: 6, tools: 6, reasoning: 5, code: 4}
+    # Its audio encoder needs a newer llama.cpp than the other models use: b13159 ran them 20-25%
+    # slower on this machine (2026-12-11), so only this model uses it.
+    llama_server:
+      windows: E:/SoftwareProjects/llm/llama.cpp/b13159/llama-server.exe
+    # --load-mode none: with experts in RAM, mmap made prompts ~10% slower on b13159 (it says so).
+    # Measured on the M4000: 53 tok/s prompts, 11-13 tok/s generation, an 11 s clip in ~9 s.
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload, --load-mode, none, -fa, "on", -ctk, q8_0, -ctv, q8_0]

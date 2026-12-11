@@ -61,7 +61,7 @@ class ModelManager:
 
     def _default_factory(self, spec: ModelSpec, files: ModelFiles, port: int) -> LlamaServer:
         return LlamaServer(
-            spec, files, self.cfg.llama_server_command(), self.cfg.backend_host, port, self.cfg.log_path,
+            spec, files, self.cfg.llama_server_command(spec.llama_server), self.cfg.backend_host, port, self.cfg.log_path,
             slot_save_dir=self.kv.dir_for(spec.id) if self.kv else None,
         )
 
