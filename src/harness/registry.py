@@ -37,6 +37,9 @@ class ModelSpec(BaseModel):
     # Runner(s) from harness.yaml's runners, by name; a list is tried in order (the next one when a
     # runner is missing here or the model fails to start on it). May differ per system.
     runner: list[str] = Field(default_factory=list)
+    # Runner(s) for requests with images (when the model has an mmproj), if they differ: e.g. a fast build
+    # whose vision support is broken for this model runs text, another build runs images. Empty: runner.
+    vision_runner: list[str] = Field(default_factory=list)
     # Extra flags for one runner or runner kind only, e.g. {ik_llama.cpp: [-rtr], cuda-b13171: [-ub, 1024]}.
     runner_args: dict[str, list[str]] = Field(default_factory=dict)
 
@@ -47,7 +50,7 @@ class ModelSpec(BaseModel):
         v = for_platform(v)
         return str(v) if v not in (None, "") else None
 
-    @field_validator("runner", mode="before")
+    @field_validator("runner", "vision_runner", mode="before")
     @classmethod
     def _runner_list(cls, v):
         from .config import for_platform

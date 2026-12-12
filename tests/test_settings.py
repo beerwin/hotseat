@@ -98,6 +98,7 @@ def test_per_platform_values(tmp_path):
     shutil.copy(PROJECT_ROOT / "config" / "models.yaml", tmp_path / "models.yaml")
     (tmp_path / "harness.yaml").write_text(
         "# top\nmodels_dir:\n  %s: /elsewhere/gguf\n  default: ./gguf   # the rest\nport:\n  %s: 9000\n"
+        "runners:\n  b13159: {path: x}\n  ik-cpu: {path: x}\n"          # the runners config/models.yaml names
         % (other, other), encoding="utf-8")
     cfg = load_config(tmp_path / "harness.yaml")
     assert cfg.models_path == (tmp_path / "gguf").resolve() and cfg.port == 8642   # default, then the field default

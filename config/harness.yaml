@@ -13,6 +13,21 @@ runners:
   b13159:
     path: {windows: E:/SoftwareProjects/llm/llama.cpp/b13159/llama-server.exe}
     description: llama.cpp b13159 (Vulkan), the first build here with Qwen3-Omni's audio encoder
+  # ik_llama.cpp's CPU build ran the coder and the 35B about twice as fast as b8575 here and leaves the GPU
+  # free (2026-12-12, README); its vision crashes on Qwen3.5. Thireus's builds run on the M4000 though ik
+  # supports Turing+; CUDA 13 builds of llama.cpp don't support Maxwell.
+  ik-cpu:
+    path: {windows: ../../runners/ik_llama-b5849-cpu/llama-server.exe}
+    kind: ik_llama.cpp
+    description: ik_llama.cpp b5849 CPU (Haswell AVX2), Thireus's GitHub Actions build
+  ik-cuda:
+    path: {windows: ../../runners/ik_llama-b5849-cuda12/llama-server.exe}
+    kind: ik_llama.cpp
+    args: [-op, "-1,0"]     # ik's --no-op-offload: experts are never copied to the GPU
+    description: ik_llama.cpp b5849 CUDA 12.8, Thireus's build; fastest at reading prompts on the 35B
+  cuda-b13171:
+    path: {windows: ../../runners/llama.cpp-b13171-cuda12/llama-server.exe}
+    description: llama.cpp b13171, official CUDA 12.4 build; slower than Vulkan on this card
 runners_dir: ../../runners
 registry: models.yaml
 models_dir:

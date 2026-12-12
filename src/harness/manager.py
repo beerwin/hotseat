@@ -86,7 +86,7 @@ class ModelManager:
             srv = self._factory(spec, files, free_port(self.cfg.backend_host))
             await srv.start(self.cfg.startup_timeout_s)
         else:
-            runners = await asyncio.to_thread(self.cfg.runners_for, spec)
+            runners = await asyncio.to_thread(self.cfg.runners_for, spec, files.mmproj is not None)
             for i, runner in enumerate(runners):
                 srv = await asyncio.to_thread(self._default_factory, spec, files, free_port(self.cfg.backend_host), runner)
                 try:
@@ -244,7 +244,12 @@ class ModelManager:
             if srv is not None and srv.spec.id == model_id and srv.proc is not None and not srv.alive:
                 code = srv.proc.returncode
                 hint = ""
-                if code in (3221226505, -1073740791):  # 0xC0000409, what a GPU reset does to it on Windows
+                tail = srv.log_tail(40)
+                on_cpu = srv.runner_info is not None and srv.runner_info.backend == "cpu"
+                if any(s in tail for s in ("Fatal error", "GGML_ASSERT", "GGML_ABORT", "Failed to sample")):
+                    hint = (f" It stopped on an internal error (see the end of its log below); this build "
+                            f"({srv.runner.name if srv.runner else 'llama-server'}) may not support this request.")
+                elif code in (3221226505, -1073740791) and not on_cpu:  # 0xC0000409: what a GPU reset does on Windows
                     hint = (" This is how llama-server dies when Windows resets the GPU (a step took longer than"
                             " the 2-second display watchdog); see README, 'GPU watchdog'.")
                 elif code is not None and code < 0:  # Linux/macOS: killed by a signal

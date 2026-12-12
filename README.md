@@ -360,6 +360,9 @@ default_runner: cuda          # optional: models without a runner use it (else l
   - id: qwen3-coder-30b-a3b
     runner: [ik-cpu, cuda]     # tried in order: missing on this system or fails to start -> the next
     runner_args: {ik_llama.cpp: [-rtr], cuda: [-ub, 1024]}   # flags for one runner or kind only
+  - id: qwen3.5-35b-a3b
+    runner: ik-cpu
+    vision_runner: default     # requests with images start on another build ("default": llama_server)
 ```
 
 - **Flags follow the runner.** The harness reads each runner's `--help` once (cached per build in
@@ -368,6 +371,13 @@ default_runner: cuda          # optional: models without a runner use it (else l
   by `harness runners check` and `/harness/status`. `runner_args` replace the same flags in `args`.
 - **Versions.** `harness runners list` shows each runner's build number, commit and backend (from the
   libraries beside it); `/harness/status` reports the runner of each loaded model.
+- **Images on another build.** `vision_runner` names the runner(s) for requests with images, when the fast
+  build's vision support fails for a model. With `load_vision_on_demand` the text-only model runs on `runner`;
+  an image request reloads the model with its vision file on `vision_runner`, and it stays there until the
+  next model swap.
+- **Crashes.** If a backend stops on an internal error (`GGML_ASSERT`, "Fatal error"), the client is told
+  the build may not support the request, with the end of its log; the GPU-watchdog hint is only given for
+  GPU builds.
 - **KV caches** saved by one build are only restored into the same build (a runner's program is part of
   the cache's signature); models on the default `llama_server` keep their existing caches.
 - **Installing.** `harness runners install llama.cpp --build win-cuda-12.4-x64` downloads an official
@@ -389,9 +399,25 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
 
 ## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
 
-- **Two llama.cpp builds.** Qwen3-Omni's audio encoder needs a recent llama.cpp (b13159, in
-  `E:\SoftwareProjects\llm\llama.cpp\b13159`); the other models stay on the winget build (b8575), which ran
-  them 20-25% faster here (coder: 75 vs 58 tok/s prompts, 13 vs 10 tok/s generation, 2026-12-11).
+- **Runners.** The coder and the 35B run on ik_llama.cpp's CPU build (`ik-cpu`, about twice as fast; table
+  below), the 35B's image requests and the 9B and router on the winget llama.cpp (b8575, Vulkan), and
+  Qwen3-Omni and Gemma on b13159 (Vulkan), the first build with Qwen3-Omni's audio encoder; b8575 runs
+  the rest 20-25% faster than b13159. Runners compared with `harness runners bench` (2026-12-12, tok/s,
+  prompt / generation, one run each, the GPU warm):
+
+  | runner | coder 3k | coder 15k | 35B 3k | 35B 15k |
+  |---|---|---|---|---|
+  | b8575 Vulkan (winget) | 75 / 11.6 | 43 / 8.7 | 82 / 13.2 | 60 / 9.9 |
+  | b13171 CUDA 12.4 (official) | 48 / 11.1 | | 77 / 13.9 | |
+  | ik_llama.cpp b5849, CPU only | **166 / 20.6** | **86 / 13.6** | 168 / 14.7 | 125 / **15.8** |
+  | ik_llama.cpp b5849, CUDA, experts on the CPU (`-op -1,0`) | 107 / 11.1 | 81 / 5.2 | **201 / 15.0** | **153** / 12.4 |
+  | ik_llama.cpp b5849, CUDA, default offload | 76 / 10.9 | | | |
+
+  ik's CPU kernels for these quantizations beat the M4000 even for attention, and with `ik-cpu` the GPU
+  stays idle and cool (it reached 91 C during the GPU runs; generation then drops). `-rtr` made no
+  difference. ik's vision crashes on Qwen3.5 ("Failed to sample token" after any image), hence
+  `vision_runner: default`. Tool calls (OpenAI and Anthropic), KV cache save and restore and the coder's
+  n-gram speculation work on ik. CUDA 13 builds of llama.cpp no longer support Maxwell (sm_52).
   Qwen3-Omni on the GPU: an 11 s speech clip in ~9 s, a 10 s video (5 frames and its sound) in ~45-60 s.
 - **Speculative decoding.** The coder uses `--spec-type ngram-mod`: when its answer repeats text already
   in the chat, it checks a run of guessed tokens in one step (rewriting a 180-line file: 200 s -> 102 s,
@@ -412,7 +438,7 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   returns its exit code, a hint and the end of its log, and the next request starts it again. The lasting
   fix is a longer watchdog (`TdrDelay` in `HKLM\System\CurrentControlSet\Control\GraphicsDrivers`, a
   reboot, and administrator rights), which this project doesn't change for you.
-- **Speed** (`scripts/bench.py`, prompt speed at ~3k / ~15k tokens):
+- **Speed on b8575** (`scripts/bench.py`, prompt speed at ~3k / ~15k tokens; see Runners above for ik):
 
   | model | load | generation | prompt 3k | prompt 15k | VRAM |
   |---|---|---|---|---|---|

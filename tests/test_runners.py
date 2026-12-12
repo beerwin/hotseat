@@ -66,6 +66,7 @@ def test_filter_args_drops_unknown_flags_with_their_values():
     assert kept == ["-ngl", "99", "--n-cpu-moe", "99", "-ub", "512", "--temp", "-0.5", "-fa", "on"]
     assert dropped == ["--no-op-offload", "--load-mode", "--spec-type"]
     assert filter_args(args, None) == ([str(a) for a in args], [])          # flags unknown: keep everything
+    assert filter_args(["-op", "-1,0", "-ngl", "99"], {"-op", "-ngl"}) == (["-op", "-1,0", "-ngl", "99"], [])
 
 
 def test_merge_args_later_flags_win():
@@ -102,6 +103,7 @@ def test_runner_choice(tmp_path):
     })
     spec = lambda **kw: ModelSpec(id="m", path=tmp_path / "x.gguf", **kw)   # noqa: E731
     assert cfg.runners_for(spec())[0].name == "default"                     # no runner: llama_server
+    assert cfg.runner("default").command == cfg.llama_server_command()     # by name too (bench -r default)
     assert [r.name for r in cfg.runners_for(spec(runner="cuda"))] == ["cuda"]
     assert cfg.runners_for(spec(runner="cuda"))[0].command == [str(b)]      # relative to the config folder
     assert [r.name for r in cfg.runners_for(spec(runner=["gone", "other-os", "vulkan"]))] == ["vulkan"]
@@ -109,6 +111,10 @@ def test_runner_choice(tmp_path):
     with pytest.raises(FileNotFoundError, match="no runner for m is usable here: runner 'gone'"):
         cfg.runners_for(spec(runner=["gone", "nope"]))
     assert cfg.runners_for(spec(runner="cuda", llama_server=str(a)))[0].command == [str(a)]  # its own program wins
+    v = spec(runner="ik", vision_runner=["gone", "vulkan"])
+    assert [r.name for r in cfg.runners_for(v)] == ["ik"]                   # text
+    assert [r.name for r in cfg.runners_for(v, vision=True)] == ["vulkan"]  # images
+    assert [r.name for r in cfg.runners_for(spec(runner="ik"), vision=True)] == ["ik"]   # none: runner
     cfg2 = make_config(tmp_path, runners=cfg.runners, default_runner="ik")
     assert cfg2.runners_for(spec())[0].kind == "ik_llama.cpp"
     with pytest.raises(ValidationError, match="default_runner 'nope' is not one of the runners"):
@@ -151,6 +157,40 @@ async def test_falls_back_to_the_next_runner_and_reports_it(tmp_path):
         assert "=== runner good (llama.cpp, b4242 (fa4e0001)" in log and "left out" in log and "--fake-known" in log
     finally:
         await mgr.shutdown()
+
+
+async def test_images_start_on_the_vision_runner(tmp_path):
+    reg = Registry([ModelSpec(id="router", role="router", path=tmp_path / "r.gguf"),
+                    ModelSpec(id="m", path=tmp_path / "m.gguf", mmproj_path=tmp_path / "mm.gguf",
+                              runner="text", vision_runner="img")])
+    for f in ("r.gguf", "m.gguf", "mm.gguf"):
+        (tmp_path / f).write_bytes(b"GGUF")
+    cfg = make_config(tmp_path, runners={"text": {"path": FAKE_CMD}, "img": {"path": FAKE_CMD}},
+                      load_vision_on_demand=True)
+    mgr = ModelManager(cfg, reg)
+    try:
+        async with mgr.use("m"):
+            assert mgr.status()["main"]["runner"] == "text"
+        async with mgr.use("m", vision=True):
+            st = mgr.status()["main"]
+            assert st["runner"] == "img" and st["vision"]
+    finally:
+        await mgr.shutdown()
+
+
+def test_crash_report_names_an_internal_error_not_the_gpu(tmp_path):
+    from types import SimpleNamespace as NS
+    from harness.runners import RunnerInfo
+    reg = Registry([ModelSpec(id="router", role="router", path=tmp_path / "r.gguf"), ModelSpec(id="m", path=tmp_path / "m.gguf")])
+    mgr = ModelManager(make_config(tmp_path), reg)
+    srv = NS(spec=reg.get("m"), proc=NS(returncode=3221226505), alive=False, runner=Runner("ik-cpu", ["x"], "ik_llama.cpp"),
+             runner_info=RunnerInfo("b1", "cpu"), log_tail=lambda n=12: "Failed to sample token\nsampling.cpp:760: Fatal error")
+    mgr._main = srv
+    msg = mgr.crash_report("m")
+    assert "internal error" in msg and "ik-cpu" in msg and "watchdog" not in msg
+    srv.log_tail, srv.runner_info = (lambda n=12: "ggml_vulkan: device lost"), RunnerInfo("b8575", "vulkan")
+    assert "watchdog" in mgr.crash_report("m")
+    mgr._main = None
 
 
 def test_kv_cache_is_tied_to_the_build(tmp_path):

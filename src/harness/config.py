@@ -155,6 +155,8 @@ class HarnessConfig(BaseModel):
     def runner(self, name: str):
         """A named runner, or None if it has no program on this system (FileNotFoundError: missing)."""
         from .runners import Runner, find_program
+        if name == "default" and name not in self.runners:     # llama_server, as models without a runner use
+            return Runner("default", self.llama_server_command())
         if name not in self.runners:
             raise KeyError(f"unknown runner {name!r}; runners: {', '.join(self.runners) or 'none defined'}")
         r = self.runners[name]
@@ -178,16 +180,18 @@ class HarnessConfig(BaseModel):
                 return r
         return Runner("default", self.llama_server_command())
 
-    def runners_for(self, spec) -> list:
+    def runners_for(self, spec, vision: bool = False) -> list:
         """The runners a model may start on, in the order to try: its llama_server, else its runner(s)
-        that exist on this system, else the default. FileNotFoundError if none is usable."""
+        (its vision_runner(s) when `vision` and it has some) that exist on this system, else the default.
+        FileNotFoundError if none is usable."""
         from .runners import Runner
         if spec.llama_server:
             return [Runner(f"{spec.id}'s llama-server", self.llama_server_command(spec.llama_server))]
-        if not spec.runner:
+        names = (vision and spec.vision_runner) or spec.runner
+        if not names:
             return [self.default_runner_obj()]
         out, missing = [], []
-        for name in spec.runner:
+        for name in names:
             try:
                 r = self.runner(name)
             except (KeyError, FileNotFoundError) as e:

@@ -969,6 +969,9 @@ class OptionsDialog(QDialog):
         self.m_runner = QComboBox(editable=True)
         self.m_runner.addItems(["", *self.runners])
         self.m_runner.lineEdit().setPlaceholderText("default runner")
+        self.m_vision_runner = QComboBox(editable=True)
+        self.m_vision_runner.addItems(["", *self.runners])
+        self.m_vision_runner.lineEdit().setPlaceholderText("same as Runner")
         self.m_runner_args = QPlainTextEdit(placeholderText="ik_llama.cpp: -rtr\ncuda-b13171: -ub 1024")
         self.m_runner_args.setMaximumHeight(70)
         self.dl_state = Hint(dim=False)
@@ -1003,6 +1006,9 @@ class OptionsDialog(QDialog):
                                          "Several, comma-separated, are tried in order: the next when one is missing on "
                                          "this system or the model fails to start on it. Empty: the default runner. "
                                          "Flags a runner doesn't know are left out. This edits this system's value."))
+        form.addRow("Runner for images", _with_hint(self.m_vision_runner, "Runner(s) for requests with images, "
+                                                    "if not the same: e.g. when the fast build's vision support "
+                                                    "fails for this model. Only for models with a vision file."))
         form.addRow("Args per runner", _with_hint(self.m_runner_args, "Extra flags on one runner or kind only, one "
                                                   "per line as 'name: flags', e.g. 'ik_llama.cpp: -rtr'. They replace "
                                                   "the same flags in the args above."))
@@ -1021,6 +1027,7 @@ class OptionsDialog(QDialog):
                   self.m_path.edit, self.m_mmproj_path.edit, self.m_server.edit, self.m_runner_args):
             w.textChanged.connect(self._form_changed)
         self.m_runner.currentTextChanged.connect(self._form_changed)
+        self.m_vision_runner.currentTextChanged.connect(self._form_changed)
         for w in (self.m_ctx, self.m_vram, self.m_size, *self.m_caps.values()):
             w.valueChanged.connect(self._form_changed)
         self.m_role.currentTextChanged.connect(self._form_changed)
@@ -1084,6 +1091,8 @@ class OptionsDialog(QDialog):
         self.m_server.setText(str(for_platform(m.get("llama_server")) or ""))
         runner = for_platform(m.get("runner")) or []
         self.m_runner.setCurrentText(", ".join(runner) if isinstance(runner, list) else str(runner))
+        vrunner = for_platform(m.get("vision_runner")) or []
+        self.m_vision_runner.setCurrentText(", ".join(vrunner) if isinstance(vrunner, list) else str(vrunner))
         self.m_runner_args.setPlainText("\n".join(
             f"{k}: {shlex.join(str(a) for a in (v if isinstance(v, list) else str(v).split()))}"
             for k, v in (m.get("runner_args") or {}).items()))
@@ -1126,6 +1135,8 @@ class OptionsDialog(QDialog):
         m["llama_server"] = self.m_server.text().strip() or None
         names = [x.strip() for x in self.m_runner.currentText().split(",") if x.strip()]
         m["runner"] = names or None
+        names = [x.strip() for x in self.m_vision_runner.currentText().split(",") if x.strip()]
+        m["vision_runner"] = names or None
         try:
             ra = {}
             for line in self.m_runner_args.toPlainText().splitlines():
@@ -1374,7 +1385,8 @@ class OptionsDialog(QDialog):
     def _runners_changed(self, *_) -> None:
         """Keep the runner choices elsewhere in the dialog in step with the table."""
         names = list(self.runner_values())
-        for combo in (getattr(self, "f_default_runner", None), getattr(self, "m_runner", None)):
+        for combo in (getattr(self, "f_default_runner", None), getattr(self, "m_runner", None),
+                      getattr(self, "m_vision_runner", None)):
             if combo is None:
                 continue
             text = combo.currentText()

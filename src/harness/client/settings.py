@@ -24,7 +24,7 @@ from ..registry import CAPABILITIES, ModelSpec, Registry
 
 # Model keys in the order new entries are written.
 MODEL_KEYS = ("id", "role", "description", "repo", "file", "mmproj", "path", "mmproj_path",
-              "size_mb", "ctx", "vram_mb", "capabilities", "args", "llama_server", "runner", "runner_args")
+              "size_mb", "ctx", "vram_mb", "capabilities", "args", "llama_server", "runner", "vision_runner", "runner_args")
 # Settings the generic Harness tab edits (runners have a tab of their own).
 HARNESS_KEYS = tuple(k for k in HarnessConfig.model_fields if k not in ("config_dir", "runners"))
 RUNNER_KEYS = ("path", "kind", "args", "description")
@@ -192,10 +192,12 @@ class Settings:
             except ValueError as e:
                 errors.append(f"Models: {e}")
             for spec in specs:
-                unknown = [n for n in spec.runner if n not in runners]
-                if unknown:
-                    errors.append(f"Model {spec.id} › runner: no runner called {', '.join(unknown)} "
-                                  f"(runners: {', '.join(runners) or 'none'})")
+                for field in ("runner", "vision_runner"):
+                    names = getattr(spec, field)
+                    unknown = [n for n in names if n not in runners and n != "default"]
+                    if unknown and len(unknown) == len(names):    # one known is enough: the rest are fallbacks
+                        errors.append(f"Model {spec.id} › {field}: no runner called {', '.join(unknown)} "
+                                      f"(runners: {', '.join(runners) or 'none'})")
         if cfg and cfg.default_capability not in CAPABILITIES:
             errors.append(f"Harness › default_capability: must be one of {', '.join(CAPABILITIES)}")
         return errors
@@ -346,7 +348,7 @@ class Settings:
                         _set_seq(seq, [arg_token(str(a)) for a in args])
                         ra[name] = seq
                     v = ra
-                elif k == "runner" and not is_per_platform(v):
+                elif k in ("runner", "vision_runner") and not is_per_platform(v):
                     names = [str(x) for x in (v if isinstance(v, list) else [v])]
                     if is_per_platform(entry.get(k)):     # a per-system value: change only this system's
                         entry[k][PLATFORM] = names[0] if len(names) == 1 else names

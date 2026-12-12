@@ -53,11 +53,18 @@ def runner_rows(cfg: HarnessConfig, reg: Registry, probe: RunnerProbe, refresh: 
         except FileNotFoundError:
             name = m.runner[0]
         users.setdefault(name, []).append(m.id)
+        if m.vision_runner and (m.mmproj or m.mmproj_path):
+            try:
+                vname = cfg.runners_for(m, vision=True)[0].name
+            except FileNotFoundError:
+                vname = m.vision_runner[0]
+            if vname != name:
+                users.setdefault(vname, []).append(f"{m.id} (images)")
     rows = []
     names = list(cfg.runners) + ([] if cfg.default_runner else ["default"])
     for name in names:
         try:
-            r = cfg.runner(name) if name != "default" else Runner("default", cfg.llama_server_command())
+            r = cfg.runner(name)
         except (KeyError, FileNotFoundError) as e:
             rows.append(RunnerRow(name, cfg.runners[name].kind if name in cfg.runners else "llama.cpp", str(e),
                                   models=tuple(users.get(name, ()))))
@@ -75,14 +82,18 @@ def check_models(cfg: HarnessConfig, reg: Registry, probe: RunnerProbe) -> list[
     """Per model: (model, runner it would start on, flags left out there, problem)."""
     out = []
     for m in reg.models.values():
-        try:
-            runner = cfg.runners_for(m)[0]
-        except FileNotFoundError as e:
-            out.append((m.id, "-", [], str(e)))
-            continue
-        info = probe.info(runner)
-        _, dropped = filter_args(m.args_for(runner), info.flags)
-        out.append((m.id, runner.name, dropped, info.error))
+        variants = [(m.id, False)]
+        if m.vision_runner and (m.mmproj or m.mmproj_path):
+            variants.append((f"{m.id} (images)", True))
+        for label, vision in variants:
+            try:
+                runner = cfg.runners_for(m, vision)[0]
+            except FileNotFoundError as e:
+                out.append((label, "-", [], str(e)))
+                continue
+            info = probe.info(runner)
+            _, dropped = filter_args(m.args_for(runner), info.flags)
+            out.append((label, runner.name, dropped, info.error))
     return out
 
 

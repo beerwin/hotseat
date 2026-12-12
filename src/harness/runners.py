@@ -37,7 +37,7 @@ KINDS = {
 _CORE_FLAGS = {"-m", "--port", "-c", "-ngl"}
 _FLAG_TOKEN = re.compile(r"--?[A-Za-z][\w.-]*")
 _PLACEHOLDER = re.compile(r"[A-Z][A-Z0-9_]*|[\[<{(].*|.*\|.*|\.\.\.")
-_NEG_NUMBER = re.compile(r"-\d+(\.\d+)?$")
+_NEG_NUMBER = re.compile(r"-[\d.]")    # a value such as -1, -0.5 or ik's "-op -1,0", not a flag
 
 
 @dataclass
