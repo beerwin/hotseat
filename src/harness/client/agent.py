@@ -51,10 +51,15 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "write_file",
         "description": "Create a file, or replace a file's whole content. Folders are created as needed. "
-                       "Scripts and files made only to check something go in .harness/tmp/ (deleted when the task ends).",
+                       "Scripts and files made only to check something go in .harness/tmp/ (deleted when the task ends). "
+                       "Write a long file (more than about 300 lines or 10,000 characters) in parts: the first "
+                       "part, then the rest with append.",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"},
-            "content": {"type": "string", "description": "The complete new content of the file."},
+            "content": {"type": "string", "description": "The complete new content of the file, or with append, "
+                                                         "the text to add at its end."},
+            "append": {"type": "boolean", "description": "Add content to the end of the file instead of "
+                                                         "replacing it (creates the file if it is missing)."},
         }, "required": ["path", "content"]},
     }},
     {"type": "function", "function": {
@@ -437,11 +442,36 @@ class AgentError(Exception):
     pass
 
 
+def _json_problem(arguments: str) -> str:
+    """Why tool-call arguments aren't a JSON object, or "" if they are."""
+    try:
+        args = json.loads(arguments or "{}")
+    except ValueError as e:
+        return str(e)
+    return "" if isinstance(args, dict) else "arguments must be a JSON object"
+
+
+def _valid_tool_args(messages: list[dict]) -> list[dict]:
+    """The messages with unparseable tool-call arguments replaced by {} (chats saved before
+    calls were checked can hold some, and llama-server refuses the whole request then)."""
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls")
+        if calls and any(_json_problem(c.get("function", {}).get("arguments", "")) for c in calls):
+            m = {**m, "tool_calls": [
+                {**c, "function": {**c["function"], "arguments": "{}"}}
+                if _json_problem(c.get("function", {}).get("arguments", "")) else c for c in calls]}
+        out.append(m)
+    return out
+
+
 @dataclass
 class _Turn:
     content: str = ""
     reasoning: str = ""
     tool_calls: dict[int, dict] = field(default_factory=dict)
+    finish_reason: str = ""
+    broken: dict[str, str] = field(default_factory=dict)   # call id -> why its arguments weren't valid JSON
 
 
 class Agent:
@@ -633,7 +663,10 @@ class Agent:
                     return
                 for call in calls:
                     self._check_cancel()
-                    result = self._run_tool(call, on_event)
+                    if call["id"] in turn.broken:
+                        result = self._broken_call(call, turn, on_event)
+                    else:
+                        result = self._run_tool(call, on_event)
                     self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
             on_event(Finished(error=f"stopped after {self.max_steps} steps", record=list(self.record)))
         except Cancelled:
@@ -770,7 +803,7 @@ class Agent:
         n_messages = len(self.messages)
         body = body or {
             "model": self.request_model,
-            "messages": [{"role": "system", "content": self.system()}, *self.messages],
+            "messages": [{"role": "system", "content": self.system()}, *_valid_tool_args(self.messages)],
             "tools": self.all_tools(),
             "stream": True,
             "max_tokens": self.max_tokens,
@@ -833,11 +866,20 @@ class Agent:
             for i, (name, args) in enumerate(trailing_tool_calls(turn.reasoning, self._tool_params())):
                 turn.tool_calls[i] = {"id": f"call_think_{step}_{i}", "type": "function",
                                       "function": {"name": name, "arguments": json.dumps(args)}}
+        for slot in turn.tool_calls.values():
+            # Cut off (the reply reached max_tokens) or malformed: keep "{}" in the history instead, as
+            # llama-server refuses a whole request whose history holds arguments it can't parse.
+            problem = _json_problem(slot["function"]["arguments"])
+            if problem:
+                turn.broken[slot["id"]] = problem
+                slot["function"]["arguments"] = "{}"
         return turn
 
     @staticmethod
     def _absorb(chunk: dict, turn: _Turn, on_event: Callable[[Event], None]) -> None:
         for choice in chunk.get("choices") or []:
+            if choice.get("finish_reason"):
+                turn.finish_reason = choice["finish_reason"]
             delta = choice.get("delta") or {}
             if delta.get("reasoning_content"):
                 turn.reasoning += delta["reasoning_content"]
@@ -865,6 +907,18 @@ class Agent:
                 slot["id"] = f"call_{i}"
 
     # ---- tools -----------------------------------------------------------
+
+    def _broken_call(self, call: dict, turn: _Turn, on_event: Callable[[Event], None]) -> str:
+        name = call["function"]["name"]
+        on_event(ToolStarted(call["id"], name, {}))
+        if turn.finish_reason == "length":
+            on_event(ToolFinished(call["id"], name, False, "cut off: the reply reached the output limit"))
+            return (f"Error: your reply reached the output limit ({self.max_tokens} tokens) while writing this "
+                    "call, so its arguments were cut off and nothing ran. Make the call smaller: write a long "
+                    "file in parts (write_file with the first part, then write_file with append: true for each "
+                    "next part), or show long text in your reply in parts.")
+        on_event(ToolFinished(call["id"], name, False, "invalid arguments"))
+        return f"Error: the arguments were not valid JSON ({turn.broken[call['id']]}). Call the tool again."
 
     def _run_tool(self, call: dict, on_event: Callable[[Event], None]) -> str:
         name = call["function"]["name"]
@@ -1043,7 +1097,7 @@ class Agent:
             return True, f"{n} matches", out
         if name in WRITE_TOOLS:
             if name == "write_file":
-                change = ws.prepare_write(args["path"], args["content"])
+                change = ws.prepare_write(args["path"], args["content"], append=bool(args.get("append")))
             else:
                 change = ws.prepare_edit(args["path"], args["old_text"], args["new_text"],
                                          bool(args.get("replace_all")))

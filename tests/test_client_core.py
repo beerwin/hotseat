@@ -154,6 +154,46 @@ def test_rejected_change_is_reported_to_the_model(ws, tmp_path):
     assert script.requests[1]["messages"][-1]["content"] == "The user rejected this change to x.txt. Their reason: wrong file"
 
 
+def test_cut_off_tool_call_is_explained_and_never_sent_back(ws, tmp_path):
+    # The reply reached max_tokens inside write_file's content: the arguments end mid-string.
+    cut = {"choices": [{"index": 0, "finish_reason": "length", "delta": {"tool_calls": [
+        {"index": 0, "id": "c1", "type": "function",
+         "function": {"name": "write_file", "arguments": '{"path": "speech.txt", "content": "first lines'}}]}}]}
+    script = Script(
+        sse(cut),
+        sse(*tool_chunks("c2", "write_file", {"path": "speech.txt", "content": "part one\n"})),
+        sse(*tool_chunks("c3", "write_file", {"path": "speech.txt", "content": "part two\n", "append": True})),
+        sse(text_chunk("Saved.")),
+    )
+    agent = make_agent(ws, script)
+    events = []
+    agent.send("save the speech", events.append)
+    assert ToolFinished("c1", "write_file", False, "cut off: the reply reached the output limit") in events
+    second = script.requests[1]["messages"]
+    assert second[-2]["tool_calls"][0]["function"]["arguments"] == "{}"      # llama-server would refuse it
+    assert "output limit (4096 tokens)" in second[-1]["content"] and "append" in second[-1]["content"]
+    assert (tmp_path / "speech.txt").read_text(encoding="utf-8") == "part one\npart two\n"
+    assert events[-1] == Finished()
+
+
+def test_saved_chats_with_broken_tool_arguments_still_send(ws):
+    # A chat saved before calls were checked: the history holds a cut-off call.
+    script = Script(sse(text_chunk("Here it is.")))
+    agent = make_agent(ws, script)
+    agent.messages = [
+        {"role": "user", "content": "save it"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "write_file", "arguments": '{"path": "a.txt", "con'}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "Error: the arguments were not valid JSON"},
+    ]
+    events = []
+    agent.send("output the text here", events.append)
+    sent = script.requests[0]["messages"]
+    assert sent[2]["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert agent.messages[1]["tool_calls"][0]["function"]["arguments"].startswith('{"path"')   # saved as it was
+    assert events[-1] == Finished()
+
+
 def test_tool_errors_go_back_to_the_model(ws):
     script = Script(
         sse(*tool_chunks("c1", "read_file", {"path": "../../etc/passwd"})),

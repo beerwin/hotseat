@@ -214,12 +214,15 @@ class Workspace:
 
     # ---- writing ---------------------------------------------------------
 
-    def prepare_write(self, path: str, content: str) -> Change:
+    def prepare_write(self, path: str, content: str, append: bool = False) -> Change:
         p = self.resolve(path)
         if p.is_dir():
             raise WorkspaceError(f"{path} is a folder")
         old, newline = self._read_text(p) if p.exists() else (None, "\n")
-        return Change(self.rel(p), p, old, content.replace("\r\n", "\n"), newline)
+        content = content.replace("\r\n", "\n")
+        if append and old:
+            content = old + ("" if old.endswith("\n") or content.startswith("\n") else "\n") + content
+        return Change(self.rel(p), p, old, content, newline)
 
     def prepare_edit(self, path: str, old_text: str, new_text: str, replace_all: bool = False) -> Change:
         p = self.resolve(path)
