@@ -316,6 +316,10 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `harness route "<task>" [--tools] [--image] [--audio] [--model auto:code]` | dry run: which model would serve it |
 | `harness status` | what the running proxy has loaded |
 | `harness gui [folder]` | the desktop client |
+| `harness runners list [--refresh]` | runners (llama-server builds), their version and backend, which models use them |
+| `harness runners check` | per model: the runner it starts on and flags that runner doesn't know |
+| `harness runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B]` | download a release build (SHA-256 checked) and add it as a runner; without `--build` it lists the builds |
+| `harness runners bench <model> -r <runner> [-r <runner>…]` | start the model on each runner in turn: load time, prompt and generation speed |
 
 HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
 `POST /harness/shutdown` (stops the harness and its models; only from this machine).
@@ -334,8 +338,46 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
   Options › Harness shows and edits this system's value only.
 - `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
   vision and audio), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
-  `llama_server` (optional, may differ per system) gives a model its own llama-server program, e.g. a newer
-  llama.cpp build for a model the usual one can't run (Options › Models › llama-server).
+  `runner` picks the llama-server build that runs it (below); `llama_server` (optional, may differ per system)
+  gives a model its own program instead, the older way.
+
+### Runners (llama-server builds)
+
+A runner is one llama-server program: a llama.cpp version, its CUDA, Vulkan or CPU build, or
+[ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp), a fork with faster CPU and hybrid MoE kernels
+that takes mostly the same flags. Name them in `harness.yaml` and pick one per model (Options › **Runners**
+and Options › Models › Runner do the same):
+
+```yaml
+# harness.yaml
+runners:
+  b13159:   {path: {windows: E:/llama.cpp/b13159/llama-server.exe}}
+  cuda:     {path: {windows: ../runners/b13171-cuda-12.4-x64/llama-server.exe}, args: [-fa, "on"]}
+  ik-cpu:   {path: {windows: ../runners/ik-b5849-cpu-haswell-avx2/llama-server.exe}, kind: ik_llama.cpp}
+default_runner: cuda          # optional: models without a runner use it (else llama_server)
+
+# models.yaml
+  - id: qwen3-coder-30b-a3b
+    runner: [ik-cpu, cuda]     # tried in order: missing on this system or fails to start -> the next
+    runner_args: {ik_llama.cpp: [-rtr], cuda: [-ub, 1024]}   # flags for one runner or kind only
+```
+
+- **Flags follow the runner.** The harness reads each runner's `--help` once (cached per build in
+  `<log_dir>/runners.json`) and leaves out model flags it doesn't know, so one set of `args` works on an
+  older llama.cpp, a newer one and ik_llama.cpp. What was left out is written to the model's log and shown
+  by `harness runners check` and `/harness/status`. `runner_args` replace the same flags in `args`.
+- **Versions.** `harness runners list` shows each runner's build number, commit and backend (from the
+  libraries beside it); `/harness/status` reports the runner of each loaded model.
+- **KV caches** saved by one build are only restored into the same build (a runner's program is part of
+  the cache's signature); models on the default `llama_server` keep their existing caches.
+- **Installing.** `harness runners install llama.cpp --build win-cuda-12.4-x64` downloads an official
+  release from github.com/ggml-org/llama.cpp (with the CUDA runtime it needs), checks the SHA-256 GitHub
+  publishes for it, unpacks it into `runners_dir` and adds it to `harness.yaml`. ik_llama.cpp's own
+  repository has no binaries; `install ik_llama.cpp` uses Thireus's fork, whose releases its GitHub Actions
+  build. ik's GPU code targets NVIDIA Turing or newer; its CPU builds run anywhere with AVX2.
+- **Comparing.** `harness runners bench qwen3-coder-30b-a3b -r cuda -r ik-cpu --rounds 2` starts the model on
+  each runner in turn, with a short random pause between runs (the GPU stays warm, as in use), and prints
+  load time, prompt and generation speed. Stop the harness first: both would share the GPU.
 
 The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, two 30B-class
 MoE models whose expert weights stay in RAM (`--n-cpu-moe`) while attention and the KV cache sit on the

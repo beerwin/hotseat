@@ -13,9 +13,10 @@ from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QTextBrowser,
-    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
+    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTableWidget,
+    QTableWidgetItem, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -37,6 +38,9 @@ FIELDS: dict[str, tuple[str, str, str]] = {
                                      "system in harness.yaml ({windows: …, macos: …, linux: …, default: …}); this edits "
                                      "this system's value."),
     "registry": ("Files", "Model list file", "models.yaml, relative to the settings file's folder."),
+    "runners_dir": ("Files", "Runners folder", "Where `harness runners install` puts downloaded llama-server builds."),
+    "default_runner": ("Models", "Default runner", "The runner (see the Runners tab) for models that don't name one. "
+                                                    "Empty: the llama-server program under Files."),
     "models_dir": ("Files", "Models folder", "Where downloaded model files are stored."),
     "log_dir": ("Files", "Log folder", "llama-server output goes to <log folder>/<model>.log."),
     "vram_budget_mb": ("Models", "VRAM budget (MB)", "GPU memory a main model may use. Models that need more are never picked."),
@@ -58,7 +62,7 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "dump_dir": ("Debugging", "Dump requests to", "If set, every incoming request body is written to this folder."),
 }
 SECTIONS = ("Server", "Files", "Models", "Routing", "Debugging")
-DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir"}
+DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir", "runners_dir"}
 
 
 def _section(title: str, layout) -> QGroupBox:
@@ -135,6 +139,10 @@ class _PathEdit(QWidget):
         self.edit.setText(t)
 
 
+class _ProbeBridge(QObject):
+    done = Signal(dict)   # runner name -> what was found
+
+
 class _Download(QObject):
     finished = Signal(str, str)  # model id, error ("" on success)
 
@@ -164,9 +172,11 @@ class OptionsDialog(QDialog):
         self._dl = _Download()
         self._dl.finished.connect(self._download_done)
 
+        self.runners = settings.runners()          # name -> {path, kind, args, description}
         tabs = self.tabs = QTabWidget()
         tabs.addTab(self._harness_tab(), "Harness")
         tabs.addTab(self._models_tab(), "Models")
+        tabs.addTab(self._runners_tab(), "Runners")
         if client is not None:
             tabs.addTab(self._client_tab(), "Client")
             tabs.addTab(self._tools_tab(), "Tools")
@@ -174,7 +184,7 @@ class OptionsDialog(QDialog):
             tabs.addTab(self._mcp_tab(), "MCP")
         if self.skills_dir is not None:
             tabs.addTab(self._skills_tab(), "Skills")
-        self._initial = (self.harness_values(), copy.deepcopy(self.models))
+        self._initial = (self.harness_values(), copy.deepcopy(self.models), self.runner_values())
 
         where = _hint(f"Settings: {settings.harness_path}    Models: {settings.models_path}")
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -240,6 +250,11 @@ class OptionsDialog(QDialog):
 
     def _field_widget(self, key: str, value, base: Path) -> QWidget:
         kind = field_kind(key)
+        if key == "default_runner":
+            w = self.f_default_runner = QComboBox()
+            w.addItems(["", *self.runners])
+            w.setCurrentText(str(value or ""))
+            return w
         if key == "default_capability":
             w = QComboBox()
             w.addItems(CAPABILITIES)
@@ -275,7 +290,9 @@ class OptionsDialog(QDialog):
         out = {}
         for key, w in self.widgets.items():
             kind = field_kind(key)
-            if isinstance(w, QComboBox):
+            if key == "default_runner":
+                out[key] = w.currentText() or None
+            elif isinstance(w, QComboBox):
                 out[key] = w.currentText()
             elif isinstance(w, QCheckBox):
                 out[key] = w.isChecked()
@@ -948,7 +965,12 @@ class OptionsDialog(QDialog):
         caps_row.addStretch(1)
         self.m_args = QLineEdit(placeholderText="-ngl 99 -ub 128")
         self.m_server = _PathEdit(False, base)
-        self.m_server.edit.setPlaceholderText("optional: the harness's llama-server")
+        self.m_server.edit.setPlaceholderText("optional: overrides the runner")
+        self.m_runner = QComboBox(editable=True)
+        self.m_runner.addItems(["", *self.runners])
+        self.m_runner.lineEdit().setPlaceholderText("default runner")
+        self.m_runner_args = QPlainTextEdit(placeholderText="ik_llama.cpp: -rtr\ncuda-b13171: -ub 1024")
+        self.m_runner_args.setMaximumHeight(70)
         self.dl_state = Hint(dim=False)
         self.dl_btn = QPushButton("Download", clicked=self._download)
         self.dl_bar = QProgressBar()
@@ -977,9 +999,16 @@ class OptionsDialog(QDialog):
                                          "task wins. tools: can call tools. vision: can read images, audio: can hear sound and speech (both need the model's media file)."))
         form.addRow("llama-server args", _with_hint(self.m_args, "Extra flags, e.g. -ngl 99 (layers on the GPU), "
                                                     "--n-cpu-moe 99 (MoE experts in RAM), -t 24 (threads)."))
-        form.addRow("llama-server", _with_hint(self.m_server, "This model's own llama-server program, e.g. a newer "
-                                               "llama.cpp build for a model the usual one can't run. Empty: the one "
-                                               "set under Harness › Files. This edits this system's value."))
+        form.addRow("Runner", _with_hint(self.m_runner, "Which llama-server build runs this model (Runners tab). "
+                                         "Several, comma-separated, are tried in order: the next when one is missing on "
+                                         "this system or the model fails to start on it. Empty: the default runner. "
+                                         "Flags a runner doesn't know are left out. This edits this system's value."))
+        form.addRow("Args per runner", _with_hint(self.m_runner_args, "Extra flags on one runner or kind only, one "
+                                                  "per line as 'name: flags', e.g. 'ik_llama.cpp: -rtr'. They replace "
+                                                  "the same flags in the args above."))
+        form.addRow("llama-server", _with_hint(self.m_server, "This model's own llama-server program, used instead of "
+                                               "any runner (the older way to give a model its own build). This edits "
+                                               "this system's value."))
         form.addRow("Files", dl_row)
         self._form = form
 
@@ -989,8 +1018,9 @@ class OptionsDialog(QDialog):
         scroll.setWidget(right)
 
         for w in (self.m_id, self.m_desc, self.m_repo, self.m_file, self.m_mmproj, self.m_args,
-                  self.m_path.edit, self.m_mmproj_path.edit, self.m_server.edit):
+                  self.m_path.edit, self.m_mmproj_path.edit, self.m_server.edit, self.m_runner_args):
             w.textChanged.connect(self._form_changed)
+        self.m_runner.currentTextChanged.connect(self._form_changed)
         for w in (self.m_ctx, self.m_vram, self.m_size, *self.m_caps.values()):
             w.valueChanged.connect(self._form_changed)
         self.m_role.currentTextChanged.connect(self._form_changed)
@@ -1052,6 +1082,11 @@ class OptionsDialog(QDialog):
         self.m_args.setText(shlex.join(str(a) for a in m.get("args") or []))
         from ..config import for_platform
         self.m_server.setText(str(for_platform(m.get("llama_server")) or ""))
+        runner = for_platform(m.get("runner")) or []
+        self.m_runner.setCurrentText(", ".join(runner) if isinstance(runner, list) else str(runner))
+        self.m_runner_args.setPlainText("\n".join(
+            f"{k}: {shlex.join(str(a) for a in (v if isinstance(v, list) else str(v).split()))}"
+            for k, v in (m.get("runner_args") or {}).items()))
         for edit in (self.m_id, self.m_desc, self.m_repo, self.m_file, self.m_mmproj, self.m_args,
                      self.m_path.edit, self.m_mmproj_path.edit, self.m_server.edit):
             edit.setCursorPosition(0)  # show the start of long values
@@ -1089,6 +1124,20 @@ class OptionsDialog(QDialog):
         m["size_mb"] = self.m_size.value() or None
         m["capabilities"] = {c: sb.value() for c, sb in self.m_caps.items() if sb.value()}
         m["llama_server"] = self.m_server.text().strip() or None
+        names = [x.strip() for x in self.m_runner.currentText().split(",") if x.strip()]
+        m["runner"] = names or None
+        try:
+            ra = {}
+            for line in self.m_runner_args.toPlainText().splitlines():
+                if line.strip():
+                    key, sep, flags = line.partition(":")
+                    if not sep or not key.strip():
+                        raise ValueError(line)
+                    ra[key.strip()] = shlex.split(flags)
+            m["runner_args"] = ra or None
+            self.m_runner_args.setStyleSheet("")
+        except ValueError:
+            self.m_runner_args.setStyleSheet("color: #d9480f")   # not 'name: flags'; keep the last good value
         try:
             m["args"] = shlex.split(self.m_args.text())
             self.m_args.setStyleSheet("")
@@ -1227,11 +1276,162 @@ class OptionsDialog(QDialog):
         self._refresh_list()
         self._update_download_state()
 
+    # ---- runners tab -----------------------------------------------------------------------
+
+    R_NAME, R_KIND, R_PROGRAM, R_ARGS, R_DESC, R_FOUND = range(6)
+
+    def _runners_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.addWidget(_hint(
+            "Runners are llama-server builds: llama.cpp versions, its CUDA, Vulkan or CPU builds, or ik_llama.cpp "
+            "(faster CPU and MoE kernels). A model picks one in its Runner field; models that don't use the default "
+            "runner (Harness › Models). Flags a runner doesn't know are left out when a model starts on it. "
+            "Program paths are this system's. To download an official build: "
+            "harness runners install llama.cpp --build win-cuda-12.4-x64 (leave out --build to list them); "
+            "to compare: harness runners bench <model> --runner a --runner b."))
+        self.r_table = QTableWidget(0, 6)
+        self.r_table.setHorizontalHeaderLabels(["Name", "Kind", "Program", "Extra args", "Description", "Detected"])
+        hdr = self.r_table.horizontalHeader()
+        hdr.setSectionResizeMode(self.R_PROGRAM, QHeaderView.Stretch)
+        for c in (self.R_NAME, self.R_KIND, self.R_ARGS, self.R_DESC, self.R_FOUND):
+            hdr.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        self.r_table.verticalHeader().hide()
+        for name, r in self.runners.items():
+            self._add_runner_row(name, r)
+        self.r_table.itemChanged.connect(self._runners_changed)
+        lay.addWidget(self.r_table, 1)
+        row = QHBoxLayout()
+        row.addWidget(QPushButton("Add", clicked=self._new_runner))
+        row.addWidget(QPushButton("Remove", clicked=self._remove_runner))
+        row.addWidget(QPushButton("Choose program…", clicked=self._choose_runner_program))
+        self.r_detect = QPushButton("Detect versions", clicked=self._detect_runners)
+        row.addWidget(self.r_detect)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self._probe_bridge = _ProbeBridge()
+        self._probe_bridge.done.connect(self._runners_detected)
+        return w
+
+    def _add_runner_row(self, name: str, r: dict) -> None:
+        t = self.r_table
+        i = t.rowCount()
+        t.blockSignals(True)
+        t.insertRow(i)
+        t.setItem(i, self.R_NAME, QTableWidgetItem(name))
+        kind = QComboBox()
+        kind.addItems(["llama.cpp", "ik_llama.cpp"])
+        kind.setCurrentText(r.get("kind") or "llama.cpp")
+        kind.currentTextChanged.connect(self._runners_changed)
+        t.setCellWidget(i, self.R_KIND, kind)
+        t.setItem(i, self.R_PROGRAM, QTableWidgetItem(str(r.get("path") or "")))
+        t.setItem(i, self.R_ARGS, QTableWidgetItem(shlex.join(str(a) for a in r.get("args") or [])))
+        t.setItem(i, self.R_DESC, QTableWidgetItem(r.get("description") or ""))
+        found = QTableWidgetItem("")
+        found.setFlags(found.flags() & ~Qt.ItemIsEditable)
+        t.setItem(i, self.R_FOUND, found)
+        t.blockSignals(False)
+
+    def runner_values(self) -> dict[str, dict]:
+        out = {}
+        t = self.r_table
+        for i in range(t.rowCount()):
+            name = (t.item(i, self.R_NAME).text() if t.item(i, self.R_NAME) else "").strip()
+            if not name:
+                continue
+            try:
+                args = shlex.split(t.item(i, self.R_ARGS).text())
+            except ValueError:
+                args = self.runners.get(name, {}).get("args", [])
+            out[name] = {"path": t.item(i, self.R_PROGRAM).text().strip() or None,
+                         "kind": t.cellWidget(i, self.R_KIND).currentText(), "args": args,
+                         "description": t.item(i, self.R_DESC).text().strip()}
+        return out
+
+    def _new_runner(self) -> None:
+        n = 1
+        while f"runner{n}" in self.runner_values():
+            n += 1
+        self._add_runner_row(f"runner{n}", {"kind": "llama.cpp"})
+        self.r_table.setCurrentCell(self.r_table.rowCount() - 1, self.R_NAME)
+        self._runners_changed()
+
+    def _remove_runner(self) -> None:
+        row = self.r_table.currentRow()
+        if row >= 0:
+            self.r_table.removeRow(row)
+            self._runners_changed()
+
+    def _choose_runner_program(self) -> None:
+        row = self.r_table.currentRow()
+        if row < 0:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "llama-server program", self.r_table.item(row, self.R_PROGRAM).text()
+                                              or str(self.settings.harness_path.parent))
+        if path:
+            self.r_table.item(row, self.R_PROGRAM).setText(path)
+
+    def _runners_changed(self, *_) -> None:
+        """Keep the runner choices elsewhere in the dialog in step with the table."""
+        names = list(self.runner_values())
+        for combo in (getattr(self, "f_default_runner", None), getattr(self, "m_runner", None)):
+            if combo is None:
+                continue
+            text = combo.currentText()
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItems(["", *names])
+            combo.setCurrentText(text)
+            combo.blockSignals(False)
+
+    def _detect_runners(self) -> None:
+        """Ask each runner's program for its version and backend (in the background: a GPU build can take
+        a few seconds to start)."""
+        import threading
+
+        from ..config import HarnessConfig
+        from ..runners import RunnerProbe
+        harness = self.harness_values()
+        runners = {n: {k: v for k, v in r.items() if v not in (None, "", [])} for n, r in self.runner_values().items()}
+        try:
+            cfg = HarnessConfig(**{k: v for k, v in harness.items() if k != "default_runner"}, runners=runners)
+        except Exception as e:
+            QMessageBox.warning(self, "Can't detect", str(e))
+            return
+        cfg.config_dir = self.settings.harness_path.parent
+        probe = RunnerProbe(cfg.log_path / "runners.json")
+        self.r_detect.setEnabled(False)
+
+        def work():
+            found = {}
+            for name in runners:
+                try:
+                    r = cfg.runner(name)
+                    if r is None:
+                        found[name] = "not set for this system"
+                        continue
+                    info = probe.info(r, refresh=True)
+                    found[name] = info.error or f"{info.version or 'version ?'} {info.backend}".strip()
+                except Exception as e:
+                    found[name] = str(e)
+            self._probe_bridge.done.emit(found)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _runners_detected(self, found: dict) -> None:
+        self.r_detect.setEnabled(True)
+        t = self.r_table
+        for i in range(t.rowCount()):
+            name = t.item(i, self.R_NAME).text().strip()
+            if name in found:
+                t.item(i, self.R_FOUND).setText(found[name])
+        t.resizeColumnToContents(self.R_FOUND)
+
     # ---- save ----------------------------------------------------------------------------
 
     def _save(self) -> None:
         harness = self.harness_values()
-        errors = self.settings.validate(harness, self.models)
+        runners = self.runner_values()
+        errors = self.settings.validate(harness, self.models, runners)
         if errors:
             QMessageBox.warning(self, "Can't save", "Fix these first:\n\n" + "\n".join(errors))
             return
@@ -1241,7 +1441,7 @@ class OptionsDialog(QDialog):
             if mcp_errors:
                 QMessageBox.warning(self, "Can't save", "Fix these first:\n\n" + "\n".join(mcp_errors))
                 return
-        self.harness_changed = (harness, self.models) != self._initial
+        self.harness_changed = (harness, self.models, runners) != self._initial
         if self.mcp_path is not None and self.mcp_servers != self._mcp_initial:
             try:
                 save_servers(self.mcp_path, self.mcp_servers)
@@ -1251,7 +1451,7 @@ class OptionsDialog(QDialog):
             self.mcp_changed = True
         if self.harness_changed:
             try:
-                self.settings.save(harness, self.models)
+                self.settings.save(harness, self.models, runners)
             except Exception as e:  # disk errors
                 QMessageBox.warning(self, "Can't save", str(e))
                 return

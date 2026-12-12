@@ -24,8 +24,10 @@ from ..registry import CAPABILITIES, ModelSpec, Registry
 
 # Model keys in the order new entries are written.
 MODEL_KEYS = ("id", "role", "description", "repo", "file", "mmproj", "path", "mmproj_path",
-              "size_mb", "ctx", "vram_mb", "capabilities", "args", "llama_server")
-HARNESS_KEYS = tuple(k for k in HarnessConfig.model_fields if k != "config_dir")
+              "size_mb", "ctx", "vram_mb", "capabilities", "args", "llama_server", "runner", "runner_args")
+# Settings the generic Harness tab edits (runners have a tab of their own).
+HARNESS_KEYS = tuple(k for k in HarnessConfig.model_fields if k not in ("config_dir", "runners"))
+RUNNER_KEYS = ("path", "kind", "args", "description")
 
 
 def _yaml() -> YAML:
@@ -137,6 +139,16 @@ class Settings:
             out[k] = _harness_default(k) if v is None else v
         return out
 
+    def runners(self) -> dict[str, dict]:
+        """Each runner as {path (this system's), kind, args, description}."""
+        out = {}
+        doc = self.harness_doc.get("runners")
+        for name, r in (doc.items() if isinstance(doc, dict) else []):
+            r = _plain(r) if isinstance(r, dict) else {}
+            out[str(name)] = {"path": for_platform(r.get("path")), "kind": r.get("kind", "llama.cpp"),
+                              "args": [str(a) for a in r.get("args") or []], "description": r.get("description", "")}
+        return out
+
     def models(self) -> list[dict]:
         """Each model as a dict, plus `_index`: its position in the file (None for new ones)."""
         out = []
@@ -155,10 +167,15 @@ class Settings:
             d["capabilities"] = {k: int(v) for k, v in d["capabilities"].items() if int(v) > 0}
         return d
 
-    def validate(self, harness: dict, models: list[dict]) -> list[str]:
+    def validate(self, harness: dict, models: list[dict], runners: dict[str, dict] | None = None) -> list[str]:
         errors: list[str] = []
+        runners = self.runners() if runners is None else runners
+        for name, r in runners.items():
+            if not re.fullmatch(r"[A-Za-z0-9][\w.+-]*", name):
+                errors.append(f"Runner {name!r}: use letters, digits, '.', '-', '_' or '+' (no spaces)")
         try:
-            cfg = HarnessConfig(**{k: v for k, v in harness.items() if k in HARNESS_KEYS})
+            cfg = HarnessConfig(**{k: v for k, v in harness.items() if k in HARNESS_KEYS},
+                                runners={n: {k: v for k, v in r.items() if v not in (None, "", [])} for n, r in runners.items()})
         except ValidationError as e:
             errors += [f"Harness › {'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()]
             cfg = None
@@ -174,17 +191,24 @@ class Settings:
                 Registry(specs)
             except ValueError as e:
                 errors.append(f"Models: {e}")
+            for spec in specs:
+                unknown = [n for n in spec.runner if n not in runners]
+                if unknown:
+                    errors.append(f"Model {spec.id} › runner: no runner called {', '.join(unknown)} "
+                                  f"(runners: {', '.join(runners) or 'none'})")
         if cfg and cfg.default_capability not in CAPABILITIES:
             errors.append(f"Harness › default_capability: must be one of {', '.join(CAPABILITIES)}")
         return errors
 
     # ---- saving ----------------------------------------------------------------------
 
-    def save(self, harness: dict, models: list[dict]) -> None:
-        errors = self.validate(harness, models)
+    def save(self, harness: dict, models: list[dict], runners: dict[str, dict] | None = None) -> None:
+        errors = self.validate(harness, models, runners)
         if errors:
             raise ValueError("\n".join(errors))
         self._apply_harness(harness)
+        if runners is not None:
+            self._apply_runners(runners)
         new_models_path = self._models_path(self.harness_path, self.harness_doc.get("registry", "models.yaml"))
         if new_models_path != self.models_path and new_models_path.is_file():
             # Pointed at another registry: edit that one from now on (its own comments kept).
@@ -197,6 +221,59 @@ class Settings:
             y.dump(doc, buf)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(buf.getvalue(), encoding="utf-8")
+
+    def save_harness_doc(self) -> None:
+        """Write harness.yaml as it is in memory (after a direct edit of harness_doc)."""
+        buf = io.StringIO()
+        _yaml().dump(self.harness_doc, buf)
+        self.harness_path.parent.mkdir(parents=True, exist_ok=True)
+        self.harness_path.write_text(buf.getvalue(), encoding="utf-8")
+
+    def _apply_runners(self, runners: dict[str, dict]) -> None:
+        doc = self.harness_doc
+        old = doc.get("runners") if isinstance(doc.get("runners"), CommentedMap) else CommentedMap()
+        if not runners and "runners" not in doc:
+            return
+        new = CommentedMap()
+        for name, r in runners.items():
+            entry = old.get(name) if isinstance(old.get(name), CommentedMap) else CommentedMap()
+            path = r.get("path") or None
+            if is_per_platform(entry.get("path")):
+                if path:
+                    entry["path"][PLATFORM] = _scalar(str(path))
+                else:
+                    entry["path"].pop(PLATFORM, None)
+            elif path:
+                p = CommentedMap()                 # new paths are this system's: the file may be shared
+                p[PLATFORM] = _scalar(str(path))
+                p.fa.set_flow_style()
+                entry["path"] = p
+            else:
+                entry.pop("path", None)
+            kind = r.get("kind") or "llama.cpp"
+            if kind != "llama.cpp" or "kind" in entry:     # llama.cpp is the default: not written for new entries
+                entry["kind"] = _scalar(kind)
+            if r.get("description"):
+                entry["description"] = _scalar(r["description"])
+            else:
+                entry.pop("description", None)
+            args = [arg_token(str(a)) for a in r.get("args") or []]
+            if args:
+                seq = entry.get("args") if isinstance(entry.get("args"), CommentedSeq) else CommentedSeq()
+                seq.fa.set_flow_style()
+                _set_seq(seq, args)
+                entry["args"] = seq
+            else:
+                entry.pop("args", None)
+            new[name] = entry
+        if "runners" in doc and isinstance(doc["runners"], CommentedMap):
+            for name in list(doc["runners"]):
+                if name not in new:
+                    del doc["runners"][name]
+            for name, entry in new.items():
+                doc["runners"][name] = entry
+        else:
+            doc["runners"] = new
 
     def _apply_harness(self, harness: dict) -> None:
         doc = self.harness_doc
@@ -258,6 +335,27 @@ class Settings:
                     for c, score in v.items():
                         caps[c] = score
                     v = caps
+                elif k == "runner_args":
+                    ra = entry.get(k) if isinstance(entry.get(k), CommentedMap) else CommentedMap()
+                    for name in list(ra):
+                        if name not in v:
+                            del ra[name]
+                    for name, args in v.items():
+                        seq = ra.get(name) if isinstance(ra.get(name), CommentedSeq) else CommentedSeq()
+                        seq.fa.set_flow_style()
+                        _set_seq(seq, [arg_token(str(a)) for a in args])
+                        ra[name] = seq
+                    v = ra
+                elif k == "runner" and not is_per_platform(v):
+                    names = [str(x) for x in (v if isinstance(v, list) else [v])]
+                    if is_per_platform(entry.get(k)):     # a per-system value: change only this system's
+                        entry[k][PLATFORM] = names[0] if len(names) == 1 else names
+                        continue
+                    if len(names) == 1:
+                        v = _scalar(names[0])
+                    else:
+                        v = CommentedSeq(names)
+                        v.fa.set_flow_style()
                 elif k == "args":
                     seq = entry.get(k)
                     if not isinstance(seq, CommentedSeq):

@@ -48,7 +48,9 @@ def serve(
     cfg, reg = _load(config)
     if dump_requests:
         cfg.dump_dir = dump_requests.resolve()
-    typer.echo(f"llama-server: {cfg.llama_server_command()[0]}")
+    default = cfg.default_runner_obj()
+    typer.echo(f"runner:       {default.name} ({default.program})" + (
+        f"; {len(cfg.runners)} runners defined" if cfg.runners else ""))
     typer.echo(f"models dir:   {cfg.models_path}")
     api = create_app(cfg, reg)
     server = uvicorn.Server(uvicorn.Config(api, host=host or cfg.host, port=port or cfg.port, log_level="warning"))
@@ -135,6 +137,130 @@ def status(config: Optional[Path] = ConfigOpt):
         typer.echo(f"harness not reachable on {cfg.host}:{cfg.port}: {e}", err=True)
         raise typer.Exit(1)
     typer.echo(json.dumps(r.json(), indent=2))
+
+
+runners_app = typer.Typer(no_args_is_help=True, add_completion=False,
+                          help="llama-server builds (runners): list, check, install, benchmark.")
+app.add_typer(runners_app, name="runners")
+
+
+def _probe(cfg):
+    from .runners import RunnerProbe
+    return RunnerProbe(cfg.log_path / "runners.json")
+
+
+@runners_app.command("list")
+def runners_list(config: Optional[Path] = ConfigOpt,
+                 refresh: bool = typer.Option(False, help="Ask each program for its version again.")):
+    """Runners, their version and backend, and the models that start on them."""
+    from .runner_tools import runner_rows
+    cfg, reg = _load(config)
+    default = cfg.default_runner or "default"
+    for r in runner_rows(cfg, reg, _probe(cfg), refresh):
+        mark = "*" if r.name == default else " "
+        state = f"{r.version or '?'} {r.backend}".strip() if r.available == "yes" else f"unavailable: {r.available}"
+        typer.echo(f"{mark} {r.name:<20} {r.kind:<13} {state}")
+        if r.program:
+            typer.echo(f"  {'':<20} {r.program}")
+        if r.models:
+            typer.echo(f"  {'':<20} models: {', '.join(r.models)}")
+    typer.echo("(* the default runner)")
+
+
+@runners_app.command("check")
+def runners_check(config: Optional[Path] = ConfigOpt):
+    """Which runner each model starts on, and flags of its args that runner doesn't know."""
+    from .runner_tools import check_models
+    cfg, reg = _load(config)
+    bad = False
+    for model, runner, dropped, problem in check_models(cfg, reg, _probe(cfg)):
+        line = f"{model:<24} {runner:<20}"
+        if problem:
+            bad = True
+            line += f" PROBLEM: {problem}"
+        elif dropped:
+            line += f" left out: {' '.join(dropped)}"
+        typer.echo(line)
+    raise typer.Exit(1 if bad else 0)
+
+
+@runners_app.command("install")
+def runners_install(
+    kind: str = typer.Argument(..., help="llama.cpp or ik_llama.cpp"),
+    tag: str = typer.Option("latest", help="Release tag, e.g. b13171 (llama.cpp) or main-b5849-7718388 (ik_llama.cpp)."),
+    build: Optional[str] = typer.Option(None, help="Which build, e.g. win-cuda-12.4-x64, win-vulkan-x64, "
+                                                    "win-cpu-haswell-avx2. Leave out to list them."),
+    name: Optional[str] = typer.Option(None, help="Runner name (default: from the tag and build)."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Download a release build from GitHub (SHA-256 checked) and add it to harness.yaml's runners."""
+    from .config import default_config_path
+    from .runner_tools import SOURCES, available_builds, find_release, install, register
+    if kind not in SOURCES:
+        raise typer.BadParameter(f"kind: one of {', '.join(SOURCES)}")
+    cfg = load_config(config)
+    if build is None:
+        with httpx.Client(timeout=30) as c:
+            rel = find_release(kind, tag, c)
+        typer.echo(f"{kind} {rel['tag_name']} ({SOURCES[kind]['repo']}, {rel.get('published_at', '')[:10]}) builds for this system:")
+        for b in available_builds(rel, kind):
+            typer.echo(f"  {b}")
+        typer.echo("Install one with --build <name>.")
+        return
+    if kind == "ik_llama.cpp":
+        typer.echo("Note: ik_llama.cpp's own repository publishes no binaries; these come from Thireus's fork, "
+                   "built by its GitHub Actions. Its GPU support targets NVIDIA Turing (RTX 20xx) or newer.")
+    try:
+        runner_name, exe = install(cfg, kind, tag, build, name, echo=typer.echo)
+    except (ValueError, FileExistsError, RuntimeError, httpx.HTTPError) as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    harness_yaml = Path(config) if config else default_config_path()
+    register(harness_yaml, runner_name, exe, kind, f"{kind} {tag if tag != 'latest' else ''} {build}".replace("  ", " "))
+    typer.echo(f"added runner {runner_name!r} to {harness_yaml}. Use it with `runner: {runner_name}` on a model, "
+               f"or compare: harness runners bench <model> --runner {runner_name}")
+
+
+@runners_app.command("bench")
+def runners_bench(
+    model: str = typer.Argument(..., help="Model id to measure."),
+    runner: list[str] = typer.Option(None, "--runner", "-r", help="Runner name (repeat to compare); default: the model's."),
+    prompt_chars: int = typer.Option(12000, help="Prompt size in characters (~4 per token)."),
+    rounds: int = typer.Option(1, help="Run every runner this many times."),
+    out: Optional[Path] = typer.Option(None, help="Also append the results (JSON lines) to this file."),
+    force: bool = typer.Option(False, help="Run even if the harness is serving (the two would share the GPU)."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Start the model on each runner in turn and measure load time, prompt and generation speed."""
+    from .config import PROJECT_ROOT
+    from .runner_tools import bench, bench_prompt
+    cfg, reg = _load(config)
+    if not force:
+        try:
+            st = httpx.get(f"http://{cfg.host}:{cfg.port}/harness/status", timeout=3).json()
+            if st.get("main") or st.get("router"):
+                typer.echo("The harness is serving models on this machine; stop it first (or pass --force).", err=True)
+                raise typer.Exit(1)
+        except httpx.HTTPError:
+            pass
+    spec = reg.get(model)
+    files = ensure_downloaded(spec, cfg.models_path, allow_download=False)
+    from .downloader import ModelFiles
+    files = ModelFiles(files.model, None)            # text only, as most requests are
+    runners = [cfg.runner(n) for n in runner] if runner else cfg.runners_for(spec)[:1]
+    if any(r is None for r in runners):
+        raise typer.BadParameter("a runner has no program for this system")
+    results = asyncio.run(bench(cfg, spec, files, runners, _probe(cfg), bench_prompt(PROJECT_ROOT, prompt_chars), rounds,
+                                echo=lambda line: None))
+    typer.echo(f"{'runner':<20} {'version':<20} {'backend':<7} {'load':>6} {'prompt t/s':>10} {'gen t/s':>8}  notes")
+    for r in results:
+        notes = r.get("error") or (f"left out: {' '.join(r['left_out'])}" if r["left_out"] else "")
+        typer.echo(f"{r['runner']:<20} {r['version'] or '?':<20} {r['backend']:<7} {r.get('load_s', '-'):>6} "
+                   f"{r.get('prompt_tps', '-'):>10} {r.get('gen_tps', '-'):>8}  {notes}")
+    if out:
+        with open(out, "a", encoding="utf-8") as f:
+            for r in results:
+                f.write(json.dumps(r) + "\n")
 
 
 if __name__ == "__main__":

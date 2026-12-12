@@ -34,6 +34,11 @@ class ModelSpec(BaseModel):
     # This model's own llama-server program (else harness.yaml's llama_server), e.g. a newer build
     # for a model the usual one can't run. May differ per system: {windows: ..., linux: ...}.
     llama_server: str | None = None
+    # Runner(s) from harness.yaml's runners, by name; a list is tried in order (the next one when a
+    # runner is missing here or the model fails to start on it). May differ per system.
+    runner: list[str] = Field(default_factory=list)
+    # Extra flags for one runner or runner kind only, e.g. {ik_llama.cpp: [-rtr], cuda-b13171: [-ub, 1024]}.
+    runner_args: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("llama_server", mode="before")
     @classmethod
@@ -41,6 +46,27 @@ class ModelSpec(BaseModel):
         from .config import for_platform
         v = for_platform(v)
         return str(v) if v not in (None, "") else None
+
+    @field_validator("runner", mode="before")
+    @classmethod
+    def _runner_list(cls, v):
+        from .config import for_platform
+        v = for_platform(v)
+        if v in (None, ""):
+            return []
+        return [str(x) for x in v] if isinstance(v, list) else [str(v)]
+
+    @field_validator("runner_args", mode="before")
+    @classmethod
+    def _runner_args(cls, v):
+        if not isinstance(v, dict):
+            return v
+        return {str(k): [str(x) for x in (a if isinstance(a, list) else str(a).split())] for k, a in v.items()}
+
+    def args_for(self, runner) -> list[str]:
+        """This model's args on a runner: the runner's own, the model's, then those for its kind and name."""
+        from .runners import merge_args
+        return merge_args(runner.args, self.args, self.runner_args.get(runner.kind, []), self.runner_args.get(runner.name, []))
 
     @field_validator("capabilities")
     @classmethod

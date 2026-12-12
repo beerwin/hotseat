@@ -8,8 +8,10 @@ import shutil
 import sys
 from pathlib import Path
 
+from typing import Literal
+
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,11 +53,34 @@ INSTALL_HINT = {
 }[PLATFORM]
 
 
+class RunnerSpec(BaseModel):
+    """A named llama-server program (see harness.runners)."""
+    model_config = ConfigDict(extra="forbid")
+
+    # A path (relative to this folder) or a name on PATH, or a command list; may differ per system.
+    # Not set for this system: the runner isn't available here.
+    path: str | list[str] | dict | None = None
+    kind: Literal["llama.cpp", "ik_llama.cpp"] = "llama.cpp"
+    args: list[str] = Field(default_factory=list)   # added to every model run on it
+    description: str = ""
+
+    @field_validator("args", mode="before")
+    @classmethod
+    def _stringify(cls, v):
+        return [str(x) for x in v] if isinstance(v, list) else v
+
+
 class HarnessConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # llama-server binary: a path/name, or a full command list (tests use a fake server).
     llama_server: str | list[str] = "llama-server"
+    # Named llama-server builds (llama.cpp versions, CUDA/Vulkan/CPU builds, ik_llama.cpp); models pick
+    # one with `runner:`. The default runner runs models that don't (else llama_server above does).
+    runners: dict[str, RunnerSpec] = Field(default_factory=dict)
+    default_runner: str | None = None
+    # Where `harness runners install` puts downloaded builds.
+    runners_dir: Path = Path("../runners")
     # Relative paths below are resolved against the directory holding harness.yaml.
     registry: Path = Path("models.yaml")
     models_dir: Path = Path("../models")
@@ -115,6 +140,66 @@ class HarnessConfig(BaseModel):
     @property
     def registry_path(self) -> Path:
         return self.resolve(self.registry)
+
+    @model_validator(mode="after")
+    def _known_default_runner(self) -> "HarnessConfig":
+        if self.default_runner and self.default_runner not in self.runners:
+            raise ValueError(f"default_runner {self.default_runner!r} is not one of the runners "
+                             f"({', '.join(self.runners) or 'none defined'})")
+        return self
+
+    @property
+    def runners_path(self) -> Path:
+        return self.resolve(self.runners_dir)
+
+    def runner(self, name: str):
+        """A named runner, or None if it has no program on this system (FileNotFoundError: missing)."""
+        from .runners import Runner, find_program
+        if name not in self.runners:
+            raise KeyError(f"unknown runner {name!r}; runners: {', '.join(self.runners) or 'none defined'}")
+        r = self.runners[name]
+        path = for_platform(r.path)
+        if path in (None, "", []):
+            return None
+        if isinstance(path, list):
+            command = [os.path.expandvars(str(x)) for x in path]
+        else:
+            found = find_program(str(path), self.resolve)
+            if not found:
+                raise FileNotFoundError(f"runner {name!r}: {path} not found")
+            command = [found]
+        return Runner(name, command, r.kind, list(r.args), r.description)
+
+    def default_runner_obj(self):
+        from .runners import Runner
+        if self.default_runner:
+            r = self.runner(self.default_runner)
+            if r is not None:
+                return r
+        return Runner("default", self.llama_server_command())
+
+    def runners_for(self, spec) -> list:
+        """The runners a model may start on, in the order to try: its llama_server, else its runner(s)
+        that exist on this system, else the default. FileNotFoundError if none is usable."""
+        from .runners import Runner
+        if spec.llama_server:
+            return [Runner(f"{spec.id}'s llama-server", self.llama_server_command(spec.llama_server))]
+        if not spec.runner:
+            return [self.default_runner_obj()]
+        out, missing = [], []
+        for name in spec.runner:
+            try:
+                r = self.runner(name)
+            except (KeyError, FileNotFoundError) as e:
+                missing.append(str(e))
+                continue
+            if r is None:
+                missing.append(f"runner {name!r} has no program for this system")
+            else:
+                out.append(r)
+        if not out:
+            raise FileNotFoundError(f"no runner for {spec.id} is usable here: " + "; ".join(missing))
+        return out
 
     def llama_server_command(self, override: str | None = None) -> list[str]:
         """The llama-server command line; `override` is a model's own program (a path or a name)."""

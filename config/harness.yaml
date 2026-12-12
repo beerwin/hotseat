@@ -5,6 +5,15 @@
 # llama-server binary. A bare name is looked up on PATH, then where installers put it (winget's
 # package folder, Homebrew, ~/.local/bin, ~/llama.cpp/build/bin).
 llama_server: llama-server
+# Named llama-server builds (llama.cpp versions, CUDA/Vulkan/CPU builds, ik_llama.cpp) that models can
+# pick with `runner:`. `harness runners list` shows them with their versions; `harness runners install`
+# downloads official builds; `harness runners bench <model> -r a -r b` compares them. Models without a
+# runner use llama_server above (the winget build). Paths are per system.
+runners:
+  b13159:
+    path: {windows: E:/SoftwareProjects/llm/llama.cpp/b13159/llama-server.exe}
+    description: llama.cpp b13159 (Vulkan), the first build here with Qwen3-Omni's audio encoder
+runners_dir: ../../runners
 registry: models.yaml
 models_dir:
   windows: E:/models/gguf

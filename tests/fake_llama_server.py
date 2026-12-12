@@ -10,6 +10,19 @@ Slots: two; each request's last user text becomes slot 0's "cache". GET /slots a
 (--fake-no-slot-save: refuse them, as llama-server does for multimodal models).
 """
 
+import sys
+
+# Answer the harness's runner probe at once (before the slow imports below), like llama-server does.
+FAKE_FLAGS = ["-m", "--host", "--port", "-c", "-ngl", "--alias", "--jinja", "--mmproj", "--slot-save-path", "-ub", "-t",
+              "--fake-fail", "--fake-startup-delay", "--fake-crash-on-request", "--fake-crash-mid-stream",
+              "--fake-slow-exit", "--fake-no-slot-save", "--fake-known"]
+if "--version" in sys.argv:
+    print("version: 4242 (fa4e0001)\nbuilt with fake-cc for testing")
+    sys.exit(0)
+if "--help" in sys.argv:
+    print("----- common params -----\n\n" + "\n".join(f"{f:<30} a flag" for f in FAKE_FLAGS))
+    sys.exit(0)
+
 import argparse
 import asyncio
 import json

@@ -38,10 +38,19 @@ class LlamaServer:
         port: int,
         log_dir: Path,
         slot_save_dir: Path | None = None,
+        *,
+        runner=None,
+        model_args: list[str] | None = None,
+        dropped: list[str] = (),
+        runner_info=None,
     ):
         self.spec = spec
         self.files = files
         self.command = command
+        self.runner = runner                  # harness.runners.Runner (None: a bare command)
+        self.runner_info = runner_info        # its version and backend, if known
+        self.model_args = list(spec.args) if model_args is None else list(model_args)
+        self.dropped = list(dropped)          # model flags this runner doesn't know, left out
         self.host = host
         self.port = port
         self.log_file = log_dir / f"{spec.id}.log"
@@ -73,13 +82,20 @@ class LlamaServer:
         if self.slot_save_dir is not None:
             self.slot_save_dir.mkdir(parents=True, exist_ok=True)
             a += ["--slot-save-path", str(self.slot_save_dir)]
-        return a + list(self.spec.args)
+        return a + self.model_args
 
     async def start(self, timeout: float) -> None:
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         self._log = open(self.log_file, "ab")
         args = self.args()
-        self._log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {subprocess.list2cmdline(args)}\n".encode())
+        head = f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {subprocess.list2cmdline(args)}\n"
+        if self.runner is not None:
+            info = self.runner_info
+            head += f"=== runner {self.runner.name} ({self.runner.kind}" + (
+                f", {info.version}, {info.backend}" if info is not None and info.version else "") + ")\n"
+        if self.dropped:
+            head += f"=== left out (this runner doesn't know them): {' '.join(self.dropped)}\n"
+        self._log.write(head.encode())
         self._log.flush()
         log.info("starting %s on port %d", self.spec.id, self.port)
         self.proc = subprocess.Popen(

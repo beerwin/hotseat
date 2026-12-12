@@ -11,10 +11,11 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .backend.kvcache import KVCache
-from .backend.llama_server import LlamaServer, free_port
+from .backend.llama_server import BackendStartError, LlamaServer, free_port
 from .config import HarnessConfig
 from .downloader import ModelFiles, ensure_downloaded
 from .registry import ModelSpec, Registry
+from .runners import RunnerProbe, filter_args
 
 log = logging.getLogger(__name__)
 
@@ -56,13 +57,22 @@ class ModelManager:
         self._reaper: asyncio.Task | None = None
         self.loads = 0
         self.kv = KVCache(cfg.kv_cache_path) if cfg.save_kv_cache else None
+        self.probe = RunnerProbe(cfg.log_path / "runners.json")   # versions and flags of runner builds
 
     # ---- lifecycle -------------------------------------------------------
 
-    def _default_factory(self, spec: ModelSpec, files: ModelFiles, port: int) -> LlamaServer:
+    def _default_factory(self, spec: ModelSpec, files: ModelFiles, port: int, runner=None) -> LlamaServer:
+        """A server for the model on `runner` (default: the first it may use), with the flags that runner
+        knows."""
+        runner = runner or self.cfg.runners_for(spec)[0]
+        info = self.probe.info(runner)
+        args, dropped = filter_args(spec.args_for(runner), info.flags)
+        if dropped:
+            log.info("%s on %s: leaving out flags it doesn't know: %s", spec.id, runner.name, " ".join(dropped))
         return LlamaServer(
-            spec, files, self.cfg.llama_server_command(spec.llama_server), self.cfg.backend_host, port, self.cfg.log_path,
+            spec, files, runner.command, self.cfg.backend_host, port, self.cfg.log_path,
             slot_save_dir=self.kv.dir_for(spec.id) if self.kv else None,
+            runner=runner, model_args=args, dropped=dropped, runner_info=info,
         )
 
     def _files(self, spec: ModelSpec) -> ModelFiles:
@@ -72,8 +82,21 @@ class ModelManager:
         files = await asyncio.to_thread(self._files, spec)
         if not vision and files.mmproj is not None:
             files = ModelFiles(files.model, None)  # text only: less VRAM, and the KV cache can be saved
-        srv = self._factory(spec, files, free_port(self.cfg.backend_host))
-        await srv.start(self.cfg.startup_timeout_s)
+        if self._factory != self._default_factory:      # tests: their own server factory
+            srv = self._factory(spec, files, free_port(self.cfg.backend_host))
+            await srv.start(self.cfg.startup_timeout_s)
+        else:
+            runners = await asyncio.to_thread(self.cfg.runners_for, spec)
+            for i, runner in enumerate(runners):
+                srv = await asyncio.to_thread(self._default_factory, spec, files, free_port(self.cfg.backend_host), runner)
+                try:
+                    await srv.start(self.cfg.startup_timeout_s)
+                    break
+                except BackendStartError as e:
+                    if i == len(runners) - 1:
+                        raise
+                    log.warning("%s failed to start on %s; trying %s next: %s", spec.id, runner.name,
+                                runners[i + 1].name, str(e).splitlines()[0])
         if self.kv:
             try:
                 await self.kv.restore(srv)
@@ -277,6 +300,10 @@ class ModelManager:
                 "alive": srv.alive,
                 "url": srv.base_url,
                 "uptime_s": round(time.monotonic() - srv.started_at, 1) if srv.started_at else None,
+                **({"runner": srv.runner.name, "runner_kind": srv.runner.kind,
+                    "runner_version": getattr(srv.runner_info, "version", ""),
+                    "runner_backend": getattr(srv.runner_info, "backend", ""),
+                    "flags_left_out": srv.dropped} if getattr(srv, "runner", None) is not None else {}),
             }
 
         return {

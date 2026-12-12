@@ -32,8 +32,11 @@ class KVCache:
 
     @staticmethod
     def signature(srv) -> str:
-        """Model file (path, size, mtime), context and flags."""
-        parts = {"ctx": srv.spec.ctx, "args": list(srv.spec.args)}
+        """Model file (path, size, mtime), context, flags and the runner build."""
+        parts = {"ctx": srv.spec.ctx, "args": list(getattr(srv, "model_args", srv.spec.args))}
+        runner = getattr(srv, "runner", None)
+        if runner is not None and runner.name != "default":
+            parts["runner"] = runner.identity()   # a cache written by another build isn't restored
         p = srv.files.model
         try:
             st = Path(p).stat()
