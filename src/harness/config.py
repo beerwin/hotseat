@@ -167,6 +167,10 @@ class HarnessConfig(BaseModel):
             command = [os.path.expandvars(str(x)) for x in path]
         else:
             found = find_program(str(path), self.resolve)
+            if not found and Path(str(path)).name in ("llama-server", "llama-server.exe") \
+                    and not any(c in str(path) for c in "/\\"):     # also where installers put it (winget…)
+                hits = llama_server_candidates()
+                found = hits[0] if hits else None
             if not found:
                 raise FileNotFoundError(f"runner {name!r}: {path} not found")
             command = [found]

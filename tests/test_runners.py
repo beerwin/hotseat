@@ -1,5 +1,6 @@
 """Runners: named llama-server builds, chosen per model, with flags filtered to what each knows."""
 
+import json
 import sys
 
 import pytest
@@ -205,6 +206,11 @@ def test_kv_cache_is_tied_to_the_build(tmp_path):
     s4.runner = None
     assert KVCache.signature(s1) != KVCache.signature(s2)                  # another build: not restored
     assert KVCache.signature(s3) == KVCache.signature(s4)                  # the default runner: as before
+    s5 = Srv()
+    s5.runner = Runner("renamed", [str(a)])
+    assert KVCache.signature(s5) == KVCache.signature(s1)                  # renaming a runner keeps its caches
+    plain = str(a)                                                         # a runner that is just llama_server
+    assert KVCache.signature(s1, plain) == KVCache.signature(s4, plain) != KVCache.signature(s2, plain)
 
 
 # ---- harness runners install / bench / list -------------------------------------------------------
@@ -228,10 +234,11 @@ def _zip(files: dict[str, bytes]) -> bytes:
 
 def fake_github(monkeypatch, tag="b9999", os_word="win", tamper=False):
     monkeypatch.setattr(runner_tools, "_OS_WORD", os_word)
+    monkeypatch.setattr(runner_tools, "_OTHER_ARCH", "arm64|aarch64")     # as on an x64 machine
     main = _zip({"llama-server.exe": b"MZ server", "ggml-cuda.dll": b"cuda"})
     cudart = _zip({"cudart64_12.dll": b"rt"})
     assets = {f"llama-{tag}-bin-{os_word}-cuda-12.4-x64.zip": main, f"llama-{tag}-bin-{os_word}-vulkan-x64.zip": main,
-              f"llama-{tag}-bin-macos-arm64.zip": main, f"cudart-llama-bin-{os_word}-cuda-12.4-x64.zip": cudart}
+              f"llama-{tag}-bin-macos-arm64.zip": main, f"llama-{tag}-bin-{os_word}-vulkan-arm64.zip": main, f"cudart-llama-bin-{os_word}-cuda-12.4-x64.zip": cudart}
     release = {"tag_name": tag, "published_at": "2026-12-11T00:00:00Z", "assets": [
         {"name": n, "browser_download_url": f"https://dl.example/{n}",
          "digest": "sha256:" + hashlib.sha256(b"x" if tamper and "cudart" in n else d).hexdigest()} for n, d in assets.items()]}
@@ -253,7 +260,7 @@ def test_install_and_register(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="no build 'win-rocm'"):
         runner_tools.install(cfg, "llama.cpp", "latest", "win-rocm", None, echo=lambda s: None, client=client)
     name, exe = runner_tools.install(cfg, "llama.cpp", "latest", "win-cuda-12.4-x64", None, echo=lambda s: None, client=client)
-    assert name == "b9999-cuda-12.4-x64" and exe == tmp_path / "runners" / name / "llama-server.exe"
+    assert name == "llama.cpp-b9999-cuda-12.4" and exe == tmp_path / "runners" / name / "llama-server.exe"
     assert (exe.parent / "cudart64_12.dll").is_file() and detect_backend(str(exe)) == "cuda"   # with its CUDA runtime
     assert not list((tmp_path / "runners" / ".downloads").iterdir())
     with pytest.raises(FileExistsError):
@@ -267,6 +274,213 @@ def test_install_and_register(tmp_path, monkeypatch):
     from harness.config import load_config
     cfg2 = load_config(yml)
     assert cfg2.runner(name).command == [str(exe)] and cfg2.runners[name].description == "official CUDA build"
+
+
+# ---- building from source ------------------------------------------------------------------------
+
+from harness import runner_build  # noqa: E402
+
+FAKE_CMAKE = r"""
+import os, sys, pathlib
+args = sys.argv[1:]
+if "-S" in args:
+    src, bdir = pathlib.Path(args[args.index("-S") + 1]), pathlib.Path(args[args.index("-B") + 1])
+    info = (src / "cmake" / "build-info.cmake").read_text()
+    assert "set(BUILD_NUMBER 5432)" in info and 'set(BUILD_COMMIT "abcdef123")' in info, info
+    bdir.mkdir(parents=True, exist_ok=True)
+    (bdir / "configure-args.txt").write_text(" ".join(args))
+    if (src / "fail").exists():
+        (bdir / "fail").write_text("")
+    print("-- Configuring done")
+elif "--build" in args:
+    bdir = pathlib.Path(args[args.index("--build") + 1])
+    if (bdir / "fail").exists():
+        print("FAILED: ggml.c error: boom"); sys.exit(1)
+    for i in (1, 2):
+        print(f"[{i}/2] Building CXX object")
+    (bdir / "bin").mkdir(exist_ok=True)
+    (bdir / "bin" / os.environ["FAKE_EXE"]).write_bytes(b"MZ built")
+"""
+
+
+def fake_cmake(tmp_path, monkeypatch) -> runner_build.Toolchain:
+    import os
+    import stat
+    script = tmp_path / "fake_cmake.py"
+    script.write_text(FAKE_CMAKE, encoding="utf-8")
+    if os.name == "nt":
+        cmake = tmp_path / "cmake.bat"
+        cmake.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    else:
+        cmake = tmp_path / "cmake"
+        cmake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        cmake.chmod(cmake.stat().st_mode | stat.S_IEXEC)
+    exe = "llama-server.exe" if runner_build.PLATFORM == "windows" else "llama-server"
+    tc = runner_build.Toolchain(str(cmake), "Ninja", dict(os.environ, FAKE_EXE=exe), ["-DCMAKE_C_COMPILER=clang"], "fake tools")
+    monkeypatch.setattr(runner_build, "toolchain", lambda *a, **k: tc)
+    monkeypatch.setattr(runner_build, "_version", lambda exe: ["version: 5432 (abcdef123)", "built with fake"])
+    return tc
+
+
+def ik_github(monkeypatch=None):
+    """ik_llama.cpp's repository: one release without builds, main at abcdef123…, 5432 commits."""
+    sha = "abcdef1234567890"
+    source = _zip({f"ikawrakow-ik_llama.cpp-{sha[:7]}/cmake/build-info.cmake":
+                   b'set(BUILD_NUMBER 0)\nset(BUILD_COMMIT "unknown")\n',
+                   f"ikawrakow-ik_llama.cpp-{sha[:7]}/CMakeLists.txt": b"project(llama)\n"})
+    seen = []
+
+    def handler(req):
+        u = str(req.url)
+        seen.append(u)
+        if "/releases/tags/" in u:
+            return httpx.Response(404, json={"message": "Not Found"})
+        if "/releases" in u:
+            return httpx.Response(200, json=[{"tag_name": "t0002", "assets": []}])
+        if "/zipball/" in u:
+            return httpx.Response(200, content=source)
+        if "/commits?" in u:
+            return httpx.Response(200, json=[{"sha": sha}], headers={"link": '<https://api.github.com/repositories/1/'
+                                  'commits?sha=x&per_page=1&page=2>; rel="next", <https://api.github.com/repositories/1/'
+                                  'commits?sha=x&per_page=1&page=5432>; rel="last"'})
+        if "/commits/" in u:
+            return httpx.Response(200, json={"sha": sha})
+        return httpx.Response(200, json={"default_branch": "main"})
+    return httpx.Client(transport=httpx.MockTransport(handler)), seen
+
+
+def test_plan_downloads_what_is_released_and_builds_the_rest(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    monkeypatch.setattr(runner_build, "toolchain", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("no tools")))
+    client, _ = fake_github(monkeypatch)
+    p = runner_tools.plan(cfg, "llama.cpp", "latest", client)
+    assert p.method == "download" and p.version == "b9999" and p.variants == ["win-cuda-12.4-x64", "win-vulkan-x64"]
+    client, _ = ik_github()
+    p = runner_tools.plan(cfg, "ik_llama.cpp", "latest", client)
+    assert p.method == "build" and p.version == "b5432 (abcdef123)" and p.variants == ["cpu"] and p.ref.startswith("abcdef")
+    assert "publishes no builds" in p.note
+    assert runner_tools.default_name("ik_llama.cpp", p.version, "cpu") == "ik_llama.cpp-b5432-cpu"
+
+
+def test_a_released_project_is_never_built(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    client, _ = fake_github(monkeypatch)
+    real = client._transport.handle_request
+
+    def handler(req):          # this tag is not one of its releases
+        if "/releases/tags/b1" in str(req.url):
+            return httpx.Response(404, json={})
+        return real(req)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(ValueError, match="publishes builds, so pick one of its releases"):
+        runner_tools.plan(cfg, "llama.cpp", "b1", client)
+
+
+def test_build_from_source(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    fake_cmake(tmp_path, monkeypatch)
+    client, seen = ik_github()
+    lines = []
+    name, exe, desc = runner_tools.get_runner(cfg, "ik_llama.cpp", "latest", "cpu", None, echo=lines.append, client=client)
+    assert name == "ik_llama.cpp-b5432-cpu" and exe.parent == tmp_path / "runners" / name and exe.read_bytes() == b"MZ built"
+    assert "b5432 (abcdef123)" in desc and "built here from source" in desc
+    info = json.loads((exe.parent / "build-info.json").read_text())
+    assert info["commit"].startswith("abcdef") and info["build"] == 5432 and "-DGGML_NATIVE=ON" in info["cmake"]
+    src = tmp_path / "runners" / ".src" / "ik_llama.cpp-abcdef1"
+    assert (src / ".ok").exists() and "-DGGML_NATIVE=ON" in (src / "build-cpu" / "configure-args.txt").read_text()
+    assert any("compiling 2/2" in s for s in lines)
+    assert (tmp_path / "runners" / ".builds" / f"{name}.log").exists()
+    assert any("/zipball/abcdef" in u for u in seen)
+    # The source is kept: a second build of the same commit doesn't download it again.
+    seen.clear()
+    runner_tools.get_runner(cfg, "ik_llama.cpp", "latest", "cpu", "again", echo=lambda s: None, client=client)
+    assert not any("/zipball/" in u for u in seen)
+    with pytest.raises(FileExistsError):
+        runner_tools.get_runner(cfg, "ik_llama.cpp", "latest", "cpu", "again", echo=lambda s: None, client=client)
+    with pytest.raises(ValueError, match="can't build 'cuda' here"):
+        runner_tools.get_runner(cfg, "ik_llama.cpp", "latest", "cuda", "x", echo=lambda s: None, client=client)
+
+
+def test_build_failure_and_cancel(tmp_path, monkeypatch):
+    import threading
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    fake_cmake(tmp_path, monkeypatch)
+    client, _ = ik_github()
+    src = tmp_path / "runners" / ".src" / "ik_llama.cpp-abcdef1"
+    runner_build.fetch_source(cfg, "ik_llama.cpp", runner_build.resolve_source("ikawrakow/ik_llama.cpp", "main", client),
+                              client, echo=lambda s: None)
+    (src / "fail").write_text("")
+    lines = []
+    with pytest.raises(RuntimeError, match="cmake --build failed"):
+        runner_tools.get_runner(cfg, "ik_llama.cpp", "latest", "cpu", "x", echo=lines.append, client=client)
+    assert any("error: boom" in s for s in lines) and not (tmp_path / "runners" / "x").exists()
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(runner_build.BuildCancelled):
+        runner_tools.get_runner(cfg, "ik_llama.cpp", "latest", "cpu", "y", echo=lambda s: None, client=client, cancel=stop)
+
+
+def test_portable_tools_are_fetched_once_and_checked(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_build, "PLATFORM", "windows")
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    gcc_zip = "winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip"
+    files = {gcc_zip: _zip({"mingw64/bin/gcc.exe": b"MZ"}),
+             "cmake-4.5.1-windows-x86_64.zip": _zip({"cmake-4.5.1-windows-x86_64/bin/cmake.exe": b"MZ"}),
+             "ninja-win.zip": _zip({"ninja.exe": b"MZ"})}
+    tamper = {"on": False}
+    seen = []
+
+    def handler(req):
+        u = str(req.url)
+        seen.append(u)
+        if req.url.host == "api.github.com":
+            repo = u.split("/repos/")[1].split("/releases")[0]
+            name = {"brechtsanders/winlibs_mingw": gcc_zip,
+                    "Kitware/CMake": "cmake-4.5.1-windows-x86_64.zip", "ninja-build/ninja": "ninja-win.zip"}[repo]
+            digest = hashlib.sha256(b"x" if tamper["on"] else files[name]).hexdigest()
+            return httpx.Response(200, json={"tag_name": "v1", "assets": [
+                {"name": "other.zip", "browser_download_url": "https://dl.example/other.zip", "digest": ""},
+                {"name": name, "browser_download_url": f"https://dl.example/{name}", "digest": "sha256:" + digest}]})
+        return httpx.Response(200, content=files[req.url.path.lstrip("/")])
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    tamper["on"] = True
+    with pytest.raises(RuntimeError, match="SHA-256 doesn't match"):
+        runner_build.toolchain(cfg, client, echo=lambda s: None)
+    tamper["on"] = False
+    tc = runner_build.toolchain(cfg, client, echo=lambda s: None)
+    assert tc.cmake.endswith("cmake.exe") and tc.generator == "Ninja" and "-DCMAKE_C_COMPILER=gcc" in tc.cmake_args
+    assert "gcc-v1" in tc.description and (tmp_path / "runners" / ".tools" / "cmake-v1" / ".ok").exists()
+    seen.clear()
+    runner_build.toolchain(cfg, client, echo=lambda s: None)           # already there: nothing downloaded
+    assert seen == []
+    assert runner_build.build_variants() == ["cpu"]                     # no CUDA with the portable GCC
+
+
+def test_github_rate_limit_is_explained(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    seen = []
+
+    def handler(req):
+        seen.append(req.headers.get("authorization"))
+        return httpx.Response(403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1797120000"},
+                              json={"message": "API rate limit exceeded"})
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(runner_build.GitHubLimit, match="60 an hour.*set GITHUB_TOKEN"):
+        runner_build.github("repos/x/y", client)
+    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
+    with pytest.raises(runner_build.GitHubLimit, match="this token"):
+        runner_build.github("repos/x/y", client)
+    assert seen == [None, "Bearer t0ken"]
+
+
+def test_a_bare_llama_server_runner_is_found_where_installers_put_it(tmp_path, monkeypatch):
+    from harness import config as config_mod
+    exe = _exe(tmp_path, "winget")
+    monkeypatch.setattr(config_mod, "llama_server_candidates", lambda: [str(exe)])
+    monkeypatch.setattr(config_mod.shutil, "which", lambda name: None)
+    cfg = make_config(tmp_path, runners={"llama.cpp-winget": {"path": "llama-server"}})
+    assert cfg.runner("llama.cpp-winget").command == [str(exe)]
 
 
 def test_install_refuses_a_tampered_download(tmp_path, monkeypatch):
@@ -356,6 +570,71 @@ def test_options_runners_tab_and_model_runner(tmp_path, qapp, monkeypatch):
     coder = load_registry(tmp_path / "models.yaml").get("coder")
     assert coder.runner == ["ik", "vulkan"] and coder.runner_args == {"ik_llama.cpp": ["-rtr", "-ger"], "vulkan": ["-ub", "256"]}
     assert "# gpu" in (tmp_path / "models.yaml").read_text(encoding="utf-8")
+    dlg.close()
+
+
+def _wait(qapp, cond, timeout=10.0):
+    import time as _t
+    end = _t.monotonic() + timeout
+    while not cond():
+        qapp.processEvents()
+        if _t.monotonic() > end:
+            raise AssertionError("timed out")
+        _t.sleep(0.01)
+
+
+def test_get_runner_dialog_builds_or_downloads(tmp_path, qapp, monkeypatch):
+    from harness.client import runner_dialog
+    from harness.client.runner_dialog import GetRunnerDialog
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    plans = {"llama.cpp": runner_tools.Plan("llama.cpp", "download", "b9999", ["win-cpu-x64", "win-cuda-12.4-x64",
+                                                                             "win-cuda-13.5-x64", "win-vulkan-x64"], "official"),
+             "ik_llama.cpp": runner_tools.Plan("ik_llama.cpp", "build", "b5432 (abcdef123)", ["cpu"],
+                                               "publishes no builds", ref="abcdef1234")}
+    monkeypatch.setattr(runner_dialog, "plan", lambda cfg, kind, tag, client: plans[kind])
+    calls = []
+
+    def fake_get(cfg, kind, tag, variant, name, echo, client, cancel):
+        calls.append((kind, tag, variant, name))
+        echo("compiling 1/1")
+        return name, tmp_path / "runners" / name / "llama-server.exe", "built here"
+    monkeypatch.setattr(runner_dialog, "get_runner", fake_get)
+    dlg = GetRunnerDialog(cfg, client=object())
+    _wait(qapp, lambda: dlg.variant.count() > 0)
+    assert dlg.go.text() == "Download" and dlg.variant.currentText() == "win-cuda-12.4-x64"   # CUDA 12 first
+    assert dlg.name.text() == "llama.cpp-b9999-cuda-12.4"
+    dlg.kind.setCurrentText("ik_llama.cpp")
+    _wait(qapp, lambda: dlg.go.text() == "Build" and dlg.variant.count() == 1)
+    assert dlg.name.text() == "ik_llama.cpp-b5432-cpu" and "publishes no builds" in dlg.note.text()
+    dlg.go.click()
+    _wait(qapp, lambda: dlg.result_runner is not None)
+    assert calls == [("ik_llama.cpp", "abcdef1234", "cpu", "ik_llama.cpp-b5432-cpu")]
+    assert dlg.result_runner[0] == "ik_llama.cpp-b5432-cpu" and dlg.result_runner[2] == "ik_llama.cpp"
+    assert "compiling 1/1" in dlg.log.toPlainText()
+
+
+def test_options_adds_a_runner_it_got(tmp_path, qapp, monkeypatch):
+    from harness.client import options, runner_dialog
+    from harness.client.options import OptionsDialog
+    from harness.client.settings import Settings
+    monkeypatch.setattr(options.QMessageBox, "warning", lambda *a, **k: (_ for _ in ()).throw(AssertionError(a[2])))
+    (tmp_path / "harness.yaml").write_text("registry: models.yaml\nrunners_dir: runners\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text("models:\n  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
+    exe = tmp_path / "runners" / "ik_llama.cpp-b5432-cpu" / "llama-server.exe"
+
+    class Stub:
+        def __init__(self, cfg, parent=None, client=None):
+            assert cfg.runners_path == (tmp_path / "runners").resolve()
+            self.result_runner = ("ik_llama.cpp-b5432-cpu", exe, "ik_llama.cpp", "built here")
+
+        def exec(self):
+            return options.QDialog.Accepted
+    monkeypatch.setattr(runner_dialog, "GetRunnerDialog", Stub)
+    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg._get_runner()
+    r = dlg.runner_values()["ik_llama.cpp-b5432-cpu"]
+    assert r["path"] == "runners/ik_llama.cpp-b5432-cpu/llama-server.exe" and r["kind"] == "ik_llama.cpp"
+    assert dlg.f_default_runner.findText("ik_llama.cpp-b5432-cpu") >= 0
     dlg.close()
 
 

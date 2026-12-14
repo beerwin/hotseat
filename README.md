@@ -318,7 +318,7 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `harness gui [folder]` | the desktop client |
 | `harness runners list [--refresh]` | runners (llama-server builds), their version and backend, which models use them |
 | `harness runners check` | per model: the runner it starts on and flags that runner doesn't know |
-| `harness runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B]` | download a release build (SHA-256 checked) and add it as a runner; without `--build` it lists the builds |
+| `harness runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B]` | get a runner and add it: the official release build when the project publishes them for this system (SHA-256 checked), else built here from its source; without `--build` it says which and lists the builds |
 | `harness runners bench <model> -r <runner> [-r <runner>…]` | start the model on each runner in turn: load time, prompt and generation speed |
 
 HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
@@ -345,24 +345,24 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 
 A runner is one llama-server program: a llama.cpp version, its CUDA, Vulkan or CPU build, or
 [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp), a fork with faster CPU and hybrid MoE kernels
-that takes mostly the same flags. Name them in `harness.yaml` and pick one per model (Options › **Runners**
-and Options › Models › Runner do the same):
+that takes mostly the same flags. Name them `<project>-<build>-<backend>` in `harness.yaml` and pick one
+per model (Options › **Runners** and Options › Models › Runner do the same):
 
 ```yaml
 # harness.yaml
 runners:
-  b13159:   {path: {windows: E:/llama.cpp/b13159/llama-server.exe}}
-  cuda:     {path: {windows: ../runners/b13171-cuda-12.4-x64/llama-server.exe}, args: [-fa, "on"]}
-  ik-cpu:   {path: {windows: ../runners/ik-b5849-cpu-haswell-avx2/llama-server.exe}, kind: ik_llama.cpp}
-default_runner: cuda          # optional: models without a runner use it (else llama_server)
+  llama.cpp-winget:           {path: llama-server}     # a bare name: PATH, then winget/Homebrew folders
+  llama.cpp-b13171-cuda-12.4: {path: {windows: ../runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
+  ik_llama.cpp-b5432-cpu:     {path: {windows: ../runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
+default_runner: llama.cpp-winget   # optional: models without a runner use it (else llama_server)
 
 # models.yaml
   - id: qwen3-coder-30b-a3b
-    runner: [ik-cpu, cuda]     # tried in order: missing on this system or fails to start -> the next
-    runner_args: {ik_llama.cpp: [-rtr], cuda: [-ub, 1024]}   # flags for one runner or kind only
+    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-winget]   # in order: missing here or fails to start -> the next
+    runner_args: {ik_llama.cpp: [-rtr], llama.cpp-b13171-cuda-12.4: [-ub, 1024]}   # for one runner or kind only
   - id: qwen3.5-35b-a3b
-    runner: ik-cpu
-    vision_runner: default     # requests with images start on another build ("default": llama_server)
+    runner: ik_llama.cpp-b5432-cpu
+    vision_runner: llama.cpp-winget    # requests with images start on another build
 ```
 
 - **Flags follow the runner.** The harness reads each runner's `--help` once (cached per build in
@@ -379,13 +379,27 @@ default_runner: cuda          # optional: models without a runner use it (else l
   the build may not support the request, with the end of its log; the GPU-watchdog hint is only given for
   GPU builds.
 - **KV caches** saved by one build are only restored into the same build (a runner's program is part of
-  the cache's signature); models on the default `llama_server` keep their existing caches.
-- **Installing.** `harness runners install llama.cpp --build win-cuda-12.4-x64` downloads an official
-  release from github.com/ggml-org/llama.cpp (with the CUDA runtime it needs), checks the SHA-256 GitHub
-  publishes for it, unpacks it into `runners_dir` and adds it to `harness.yaml`. ik_llama.cpp's own
-  repository has no binaries; `install ik_llama.cpp` uses Thireus's fork, whose releases its GitHub Actions
-  build. ik's GPU code targets NVIDIA Turing or newer; its CPU builds run anywhere with AVX2.
-- **Comparing.** `harness runners bench qwen3-coder-30b-a3b -r cuda -r ik-cpu --rounds 2` starts the model on
+  the cache's signature, its name isn't: renaming a runner keeps them). A runner that is the same program
+  as `llama_server` signs like it, so caches from before runners stay valid.
+- **Getting runners: download or build.** Options › Runners › **Download or build…** (or
+  `harness runners install <project>`) looks up the project's official repository first. If its releases
+  have builds for this system (llama.cpp, github.com/ggml-org/llama.cpp), it downloads the one you pick,
+  with the CUDA runtime it needs, checks the SHA-256 GitHub publishes for each file, unpacks it into
+  `runners_dir` and adds it as a runner; a released project is never built. If not (ik_llama.cpp,
+  github.com/ikawrakow/ik_llama.cpp, publishes none), it builds llama-server from the official source: the
+  commit (default: the main branch) is downloaded into `runners_dir/.src`, stamped with its build number
+  (commits up to it) and hash so `--version` reports them, compiled for this CPU (`GGML_NATIVE`) at low
+  priority, and written to `runners_dir/<name>` with a `build-info.json`; the full compiler output goes to
+  `runners_dir/.builds/<name>.log`. Building takes a few minutes and can be cancelled.
+- **Build tools.** On Windows the tools are portable and downloaded on the first build into
+  `runners_dir/.tools` (about 330 MB, 1.5 GB unpacked, SHA-256 checked, no administrator rights, nothing
+  on C:): GCC (WinLibs' MinGW-w64 build), CMake and Ninja. GCC rather than clang because these projects are
+  developed with GCC and their code relies on headers GCC's C++ library includes indirectly. Elsewhere the
+  system's `cmake` and compiler are used (`build-essential cmake`, or Xcode's tools and `brew install cmake`).
+  Only CPU builds are offered on Windows (on macOS they include Metal): NVIDIA's compiler there works only
+  with Microsoft's, whose Build Tools need several GB on C:. On Linux, CUDA and Vulkan builds are offered
+  when `nvcc` or `glslc` is found.
+- **Comparing.** `harness runners bench qwen3-coder-30b-a3b -r llama.cpp-winget -r ik_llama.cpp-b5432-cpu --rounds 2` starts the model on
   each runner in turn, with a short random pause between runs (the GPU stays warm, as in use), and prints
   load time, prompt and generation speed. Stop the harness first: both would share the GPU.
 
@@ -399,11 +413,13 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
 
 ## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
 
-- **Runners.** The coder and the 35B run on ik_llama.cpp's CPU build (`ik-cpu`, about twice as fast; table
-  below), the 35B's image requests and the 9B and router on the winget llama.cpp (b8575, Vulkan), and
-  Qwen3-Omni and Gemma on b13159 (Vulkan), the first build with Qwen3-Omni's audio encoder; b8575 runs
-  the rest 20-25% faster than b13159. Runners compared with `harness runners bench` (2026-12-12, tok/s,
-  prompt / generation, one run each, the GPU warm):
+- **Runners.** The coder and the 35B run on ik_llama.cpp's CPU build (`ik_llama.cpp-b5432-cpu`, built here
+  from source; about twice as fast, table below), the 35B's image requests and the 9B and router on the
+  winget llama.cpp (`llama.cpp-winget`, b8575, Vulkan), and Qwen3-Omni and Gemma on
+  `llama.cpp-b13159-vulkan`, the first build with Qwen3-Omni's audio encoder; b8575 runs the rest 20-25%
+  faster than b13159. Runners compared with `harness runners bench` (2026-12-12, tok/s, prompt /
+  generation, one run each, the GPU warm; the ik rows are Thireus's MSVC builds of ik b5849, which the
+  build from source replaced):
 
   | runner | coder 3k | coder 15k | 35B 3k | 35B 15k |
   |---|---|---|---|---|
@@ -413,7 +429,7 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   | ik_llama.cpp b5849, CUDA, experts on the CPU (`-op -1,0`) | 107 / 11.1 | 81 / 5.2 | **201 / 15.0** | **153** / 12.4 |
   | ik_llama.cpp b5849, CUDA, default offload | 76 / 10.9 | | | |
 
-  ik's CPU kernels for these quantizations beat the M4000 even for attention, and with `ik-cpu` the GPU
+  ik's CPU kernels for these quantizations beat the M4000 even for attention, and with the CPU build the GPU
   stays idle and cool (it reached 91 C during the GPU runs; generation then drops). `-rtr` made no
   difference. ik's vision crashes on Qwen3.5 ("Failed to sample token" after any image), hence
   `vision_runner: default`. Tool calls (OpenAI and Anthropic), KV cache save and restore and the coder's

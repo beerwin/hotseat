@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import platform
 import random
 import re
 import shutil
@@ -20,13 +21,14 @@ from .config import PLATFORM, HarnessConfig
 from .registry import ModelSpec, Registry
 from .runners import Runner, RunnerProbe, filter_args
 
-# Where `install` gets builds. ik_llama.cpp's own repository publishes no binaries; Thireus's fork
-# builds its releases with GitHub Actions (author github-actions[bot]).
+# Each kind's official repository. A runner is downloaded when that repository's releases have builds
+# for this system (llama.cpp), and built from its source when they don't (ik_llama.cpp publishes none).
 SOURCES = {
     "llama.cpp": {"repo": "ggml-org/llama.cpp", "prefix": "llama-", "cudart": "cudart-llama-bin-{build}.zip"},
-    "ik_llama.cpp": {"repo": "Thireus/ik_llama.cpp", "prefix": "ik_llama-", "cudart": "ik_llama-cudart-{tag}-bin-{build}.zip"},
+    "ik_llama.cpp": {"repo": "ikawrakow/ik_llama.cpp", "prefix": "ik_llama-", "cudart": ""},
 }
 _OS_WORD = {"windows": "win", "linux": "ubuntu", "macos": "macos"}[PLATFORM]
+_OTHER_ARCH = "x64|x86_64|amd64" if platform.machine().lower() in ("arm64", "aarch64") else "arm64|aarch64"
 
 
 # ---- list / check --------------------------------------------------------------------------------
@@ -101,9 +103,8 @@ def check_models(cfg: HarnessConfig, reg: Registry, probe: RunnerProbe) -> list[
 
 
 def _gh(path: str, client: httpx.Client) -> dict | list:
-    r = client.get("https://api.github.com/" + path, headers={"Accept": "application/vnd.github+json"})
-    r.raise_for_status()
-    return r.json()
+    from .runner_build import github
+    return github(path, client).json()
 
 
 def available_builds(release: dict, kind: str) -> list[str]:
@@ -115,7 +116,9 @@ def available_builds(release: dict, kind: str) -> list[str]:
     for a in release.get("assets", []):
         n = a["name"]
         if n.startswith(pre) and n.endswith(".zip") and n[len(pre):].startswith(_OS_WORD):
-            out.append(n[len(pre):-4])
+            build = n[len(pre):-4]
+            if not re.search(rf"-({_OTHER_ARCH})(\b|$)", build):      # builds for another kind of CPU
+                out.append(build)
     return sorted(out)
 
 
@@ -148,6 +151,68 @@ def _download(asset: dict, dest: Path, client: httpx.Client, echo) -> None:
         echo(f"  (the release gives no SHA-256 for {asset['name']}; not verified)")
 
 
+@dataclass
+class Plan:
+    """How to get a runner: "download" an official release's build, or "build" from the official source."""
+    kind: str
+    method: str              # "download" or "build"
+    version: str             # release tag, or "b<number> (<sha>)" of the commit to build
+    variants: list[str]      # builds to download, or what can be built here (cpu, cuda, vulkan)
+    note: str = ""
+    ref: str = ""            # build: the commit
+
+
+def _official_release(kind: str, tag: str, client: httpx.Client) -> dict | None:
+    """The official release (tag, or the newest with builds) with builds for this system, if any."""
+    try:
+        return find_release(kind, tag, client)
+    except RuntimeError:
+        return None
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 404:
+            return None
+        raise
+
+
+def plan(cfg: HarnessConfig, kind: str, tag: str, client: httpx.Client) -> Plan:
+    """Download when the official repository has release builds for this system; build from its source
+    only when it has none (never build what is released)."""
+    from . import runner_build
+    if kind not in SOURCES:
+        raise ValueError(f"kind: one of {', '.join(SOURCES)}")
+    repo = SOURCES[kind]["repo"]
+    rel = _official_release(kind, tag, client)
+    if rel is not None:
+        return Plan(kind, "download", rel["tag_name"], available_builds(rel, kind),
+                    f"official release {rel['tag_name']} of {repo} ({rel.get('published_at', '')[:10]})")
+    if tag not in ("", "latest") and any(available_builds(r, kind) for r in _gh(f"repos/{repo}/releases?per_page=15", client)):
+        raise ValueError(f"{repo} has no release {tag!r}; it publishes builds, so pick one of its releases "
+                         "(source builds are only for projects without them)")
+    src = runner_build.resolve_source(repo, tag, client)
+    try:
+        tc = runner_build.toolchain(cfg, client, fetch=False)
+        tools = f"build tools: {tc.description}"
+    except FileNotFoundError as e:
+        tc = None
+        tools = ("build tools: GCC (WinLibs), CMake and Ninja are downloaded first (about 330 MB, into "
+                 f"{cfg.runners_path / '.tools'})" if PLATFORM == "windows" else str(e))
+    return Plan(kind, "build", f"b{src.number} ({src.sha[:9]})", runner_build.build_variants(tc),
+                f"{repo} publishes no builds for {PLATFORM}: built here from its source at {src.ref}; {tools}",
+                ref=src.sha)
+
+
+def get_runner(cfg: HarnessConfig, kind: str, tag: str, variant: str, name: str | None, echo=print,
+               client: httpx.Client | None = None, cancel=None) -> tuple[str, Path, str]:
+    """Download or build a runner, as `plan` decides. Returns (name, path of llama-server, description)."""
+    from . import runner_build
+    client = client or httpx.Client(timeout=httpx.Timeout(30, read=300))
+    p = plan(cfg, kind, tag, client)
+    if p.method == "download":
+        name, exe = install(cfg, kind, p.version, variant, name, echo, client)
+        return name, exe, f"{kind} {p.version}, official {variant} build"
+    return runner_build.build(cfg, kind, SOURCES[kind]["repo"], p.ref, variant, name, echo, client, cancel)
+
+
 def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | None, echo=print,
             client: httpx.Client | None = None) -> tuple[str, Path]:
     """Download a release build into runners_dir/<name>; returns (name, path of llama-server)."""
@@ -161,10 +226,9 @@ def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | Non
     assets = {a["name"]: a for a in rel["assets"]}
     wanted = [f"{src['prefix']}{tag}-bin-{build}.zip"]
     cudart = src["cudart"].format(tag=tag, build=build)
-    if "cuda" in build and cudart in assets:
+    if "cuda" in build and cudart and cudart in assets:
         wanted.append(cudart)           # the CUDA runtime DLLs the build needs
-    short = re.sub(r"^main-", "", tag).split("-")[0]
-    name = name or f"{'ik-' if kind == 'ik_llama.cpp' else ''}{short}-{build.removeprefix(_OS_WORD + '-')}"
+    name = name or default_name(kind, tag, build)
     folder = cfg.runners_path / name
     if folder.exists():
         raise FileExistsError(f"{folder} already exists; pick another --name or delete it")
@@ -188,6 +252,13 @@ def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | Non
     if PLATFORM != "windows":
         exe.chmod(0o755)
     return name, exe
+
+
+def default_name(kind: str, version: str, variant: str) -> str:
+    """e.g. llama.cpp-b13171-cuda-12.4, ik_llama.cpp-b5432-cpu."""
+    short = re.sub(r"^main-", "", version).split("-")[0].split(" ")[0]
+    v = re.sub(r"-(x64|x86_64|arm64|amd64)$", "", re.sub(r"^(win|ubuntu|macos|linux)-", "", variant))
+    return f"{kind}-{short}-{v}"
 
 
 def register(harness_yaml: Path, name: str, exe: Path, kind: str, description: str = "") -> None:

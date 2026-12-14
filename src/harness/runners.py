@@ -5,7 +5,7 @@ harness.yaml names them:
     runners:
       vulkan:      {path: {windows: C:/…/llama-server.exe}, kind: llama.cpp}
       cuda-b13171: {path: ../runners/llama.cpp-b13171-cuda-12.4/llama-server.exe, args: [-fa, "on"]}
-      ik-cpu:      {path: ../runners/ik_llama-b5849-cpu/llama-server.exe, kind: ik_llama.cpp}
+      ik_llama.cpp-b5432-cpu: {path: ../runners/ik_llama.cpp-b5432-cpu/llama-server.exe, kind: ik_llama.cpp}
     default_runner: vulkan
 
 and a model picks one (or several, tried in order) with `runner:`; `runner_args:` adds flags for one
@@ -60,9 +60,9 @@ class Runner:
         p = Path(self.program)
         try:
             st = p.stat()
-            return f"{self.name}:{p}:{st.st_size}:{int(st.st_mtime)}"
+            return f"{p}:{st.st_size}:{int(st.st_mtime)}"      # not the name: renaming a runner keeps its caches
         except OSError:
-            return f"{self.name}:{p}"
+            return str(p)
 
 
 @dataclass

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import time
 from pathlib import Path
@@ -24,18 +25,22 @@ MANIFEST = "manifest.json"
 
 
 class KVCache:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, plain_program: str | None = None):
         self.root = root
+        self.plain_program = plain_program
 
     def dir_for(self, model_id: str) -> Path:
         return self.root / model_id
 
     @staticmethod
-    def signature(srv) -> str:
-        """Model file (path, size, mtime), context, flags and the runner build."""
+    def signature(srv, plain_program: str | None = None) -> str:
+        """Model file (path, size, mtime), context, flags and the runner build. `plain_program`: the
+        harness's llama_server; a runner that is just that program signs like it (caches from before
+        runners stay valid, under any runner name)."""
         parts = {"ctx": srv.spec.ctx, "args": list(getattr(srv, "model_args", srv.spec.args))}
         runner = getattr(srv, "runner", None)
-        if runner is not None and runner.name != "default":
+        if runner is not None and runner.name != "default" and not (
+                plain_program and os.path.normcase(str(runner.program)) == os.path.normcase(str(plain_program))):
             parts["runner"] = runner.identity()   # a cache written by another build isn't restored
         p = srv.files.model
         try:
@@ -77,7 +82,7 @@ class KVCache:
         for f in d.glob("slot*.bin"):
             if f.stem[4:] not in saved:
                 f.unlink(missing_ok=True)
-        manifest = {"model": srv.spec.id, "signature": self.signature(srv), "slots": saved,
+        manifest = {"model": srv.spec.id, "signature": self.signature(srv, self.plain_program), "slots": saved,
                     "saved_at": time.strftime("%Y-%m-%d %H:%M:%S")}
         (d / MANIFEST).write_text(json.dumps(manifest, indent=1), encoding="utf-8")
         if saved:
@@ -92,7 +97,7 @@ class KVCache:
         manifest = self._manifest(srv.spec.id)
         if not manifest.get("slots") or srv.files.mmproj is not None:
             return {}
-        if manifest.get("signature") != self.signature(srv):
+        if manifest.get("signature") != self.signature(srv, self.plain_program):
             log.info("%s: settings changed since its KV cache was saved; discarding it", srv.spec.id)
             shutil.rmtree(d, ignore_errors=True)
             return {}

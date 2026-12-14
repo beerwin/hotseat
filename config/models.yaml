@@ -14,7 +14,7 @@
 #   prefers one thread per core; prompts like every logical core).
 # runner: which llama-server build (harness.yaml's runners) runs it; a list is tried in order. Flags a
 #   runner doesn't know are left out. runner_args: {<runner or kind>: [flags]} for one runner only.
-#   vision_runner: the build for requests with images, if not the same. "default" is llama_server.
+#   vision_runner: the build for requests with images, if not the same.
 # llama_server: this model's own llama-server program instead (the older way), per system if needed.
 # Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have.
 
@@ -45,7 +45,7 @@ models:
     args: [-ngl, 99, -ub, 128, --no-mmproj-offload]
 
   - id: qwen3-coder-30b-a3b
-    runner: [ik-cpu, default]   # ik_llama.cpp CPU: ~2x b8575 here; default if ik is missing or fails
+    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-winget]   # ik CPU: ~2x b8575 here; winget if ik is missing or fails
     description: MoE coding model. Attention and KV cache on the GPU, experts in system RAM.
     repo: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
     file: Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
@@ -65,8 +65,8 @@ models:
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, -fa, "on", -ctk, q8_0, -ctv, q8_0, --temp, 0.7, --top-p, 0.8, --top-k, 20, --repeat-penalty, 1.05, --spec-type, ngram-mod]
 
   - id: qwen3.5-35b-a3b
-    runner: [ik-cpu, default]   # ik_llama.cpp CPU: ~2x b8575 here; default if ik is missing or fails
-    vision_runner: default   # ik's vision crashes on Qwen3.5 (b5849)
+    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-winget]   # ik CPU: ~2x b8575 here; winget if ik is missing or fails
+    vision_runner: llama.cpp-winget   # ik's vision crashes on Qwen3.5
     description: Largest general model (MoE, experts in RAM). Best reasoning; sees images.
     repo: unsloth/Qwen3.5-35B-A3B-GGUF
     file: Qwen3.5-35B-A3B-Q4_K_M.gguf
@@ -95,7 +95,7 @@ models:
     capabilities: {audio: 9, vision: 6, chat: 6, tools: 6, reasoning: 5, code: 4}
     # Its audio encoder needs a newer llama.cpp than the other models use: b13159 ran them 20-25%
     # slower on this machine (2026-12-11), so only this model uses it.
-    runner: {windows: b13159}
+    runner: {windows: llama.cpp-b13159-vulkan}
     # --load-mode none: with experts in RAM, mmap made prompts ~10% slower on b13159 (it says so).
     # Measured on the M4000: 53 tok/s prompts, 11-13 tok/s generation, an 11 s clip in ~9 s.
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload, --load-mode, none, -fa, "on", -ctk, q8_0, -ctv, q8_0]
@@ -111,7 +111,7 @@ models:
     # Below Qwen3-Omni everywhere: chosen only by name, or when Qwen3-Omni is missing. It hears speech
     # well but missed a quiet alarm under an announcement, and it thinks before answering.
     capabilities: {audio: 6, vision: 5, chat: 5, tools: 5, reasoning: 4, code: 3}
-    runner: {windows: b13159}
+    runner: {windows: llama.cpp-b13159-vulkan}
     # Measured on the M4000 (2026-12-11): 86 tok/s prompts with -ub 512 (30 with 256), 19 tok/s generation,
     # ~3.4 GB of VRAM. Fully on the GPU it heats the card: at 97 C it slowed to 4-5 tok/s.
     # ctx 16384 keeps a 512-token step's attention well below what tripped the watchdog on the MoE models.

@@ -156,14 +156,16 @@ def runners_list(config: Optional[Path] = ConfigOpt,
     from .runner_tools import runner_rows
     cfg, reg = _load(config)
     default = cfg.default_runner or "default"
-    for r in runner_rows(cfg, reg, _probe(cfg), refresh):
+    rows = runner_rows(cfg, reg, _probe(cfg), refresh)
+    w = max([20, *(len(r.name) for r in rows)])
+    for r in rows:
         mark = "*" if r.name == default else " "
         state = f"{r.version or '?'} {r.backend}".strip() if r.available == "yes" else f"unavailable: {r.available}"
-        typer.echo(f"{mark} {r.name:<20} {r.kind:<13} {state}")
+        typer.echo(f"{mark} {r.name:<{w}} {r.kind:<13} {state}")
         if r.program:
-            typer.echo(f"  {'':<20} {r.program}")
+            typer.echo(f"  {'':<{w}} {r.program}")
         if r.models:
-            typer.echo(f"  {'':<20} models: {', '.join(r.models)}")
+            typer.echo(f"  {'':<{w}} models: {', '.join(r.models)}")
     typer.echo("(* the default runner)")
 
 
@@ -173,8 +175,10 @@ def runners_check(config: Optional[Path] = ConfigOpt):
     from .runner_tools import check_models
     cfg, reg = _load(config)
     bad = False
-    for model, runner, dropped, problem in check_models(cfg, reg, _probe(cfg)):
-        line = f"{model:<24} {runner:<20}"
+    rows = check_models(cfg, reg, _probe(cfg))
+    wm, wr = max([24, *(len(r[0]) for r in rows)]), max([20, *(len(r[1]) for r in rows)])
+    for model, runner, dropped, problem in rows:
+        line = f"{model:<{wm}} {runner:<{wr}}"
         if problem:
             bad = True
             line += f" PROBLEM: {problem}"
@@ -187,36 +191,40 @@ def runners_check(config: Optional[Path] = ConfigOpt):
 @runners_app.command("install")
 def runners_install(
     kind: str = typer.Argument(..., help="llama.cpp or ik_llama.cpp"),
-    tag: str = typer.Option("latest", help="Release tag, e.g. b13171 (llama.cpp) or main-b5849-7718388 (ik_llama.cpp)."),
-    build: Optional[str] = typer.Option(None, help="Which build, e.g. win-cuda-12.4-x64, win-vulkan-x64, "
-                                                    "win-cpu-haswell-avx2. Leave out to list them."),
-    name: Optional[str] = typer.Option(None, help="Runner name (default: from the tag and build)."),
+    tag: str = typer.Option("latest", help="A release tag (e.g. b13171) for projects that publish builds; "
+                                           "a branch, tag or commit for ones built from source."),
+    build: Optional[str] = typer.Option(None, help="Which build: a release's (e.g. win-cuda-12.4-x64, win-vulkan-x64) "
+                                                    "or, from source, cpu / cuda / vulkan. Leave out to list them."),
+    name: Optional[str] = typer.Option(None, help="Runner name (default e.g. llama.cpp-b13171-cuda-12.4)."),
     config: Optional[Path] = ConfigOpt,
 ):
-    """Download a release build from GitHub (SHA-256 checked) and add it to harness.yaml's runners."""
+    """Get a runner and add it to harness.yaml: an official release build when the project publishes
+    them for this system (SHA-256 checked), otherwise built here from the project's source."""
     from .config import default_config_path
-    from .runner_tools import SOURCES, available_builds, find_release, install, register
+    from .runner_tools import SOURCES, get_runner, plan, register
     if kind not in SOURCES:
         raise typer.BadParameter(f"kind: one of {', '.join(SOURCES)}")
     cfg = load_config(config)
-    if build is None:
-        with httpx.Client(timeout=30) as c:
-            rel = find_release(kind, tag, c)
-        typer.echo(f"{kind} {rel['tag_name']} ({SOURCES[kind]['repo']}, {rel.get('published_at', '')[:10]}) builds for this system:")
-        for b in available_builds(rel, kind):
-            typer.echo(f"  {b}")
-        typer.echo("Install one with --build <name>.")
-        return
-    if kind == "ik_llama.cpp":
-        typer.echo("Note: ik_llama.cpp's own repository publishes no binaries; these come from Thireus's fork, "
-                   "built by its GitHub Actions. Its GPU support targets NVIDIA Turing (RTX 20xx) or newer.")
     try:
-        runner_name, exe = install(cfg, kind, tag, build, name, echo=typer.echo)
-    except (ValueError, FileExistsError, RuntimeError, httpx.HTTPError) as e:
+        with httpx.Client(timeout=30) as c:
+            p = plan(cfg, kind, tag, c)
+    except (ValueError, RuntimeError, httpx.HTTPError) as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    if build is None:
+        typer.echo(f"{kind}: {p.note}")
+        typer.echo(f"{'download' if p.method == 'download' else 'build'} {p.version}, one of:")
+        for b in p.variants:
+            typer.echo(f"  {b}")
+        typer.echo("Get one with --build <name>.")
+        return
+    try:
+        runner_name, exe, desc = get_runner(cfg, kind, tag, build, name, echo=typer.echo)
+    except (ValueError, FileExistsError, FileNotFoundError, RuntimeError, httpx.HTTPError) as e:
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1)
     harness_yaml = Path(config) if config else default_config_path()
-    register(harness_yaml, runner_name, exe, kind, f"{kind} {tag if tag != 'latest' else ''} {build}".replace("  ", " "))
+    register(harness_yaml, runner_name, exe, kind, desc)
     typer.echo(f"added runner {runner_name!r} to {harness_yaml}. Use it with `runner: {runner_name}` on a model, "
                f"or compare: harness runners bench <model> --runner {runner_name}")
 
@@ -252,10 +260,11 @@ def runners_bench(
         raise typer.BadParameter("a runner has no program for this system")
     results = asyncio.run(bench(cfg, spec, files, runners, _probe(cfg), bench_prompt(PROJECT_ROOT, prompt_chars), rounds,
                                 echo=lambda line: None))
-    typer.echo(f"{'runner':<20} {'version':<20} {'backend':<7} {'load':>6} {'prompt t/s':>10} {'gen t/s':>8}  notes")
+    w = max([20, *(len(r["runner"]) for r in results)])
+    typer.echo(f"{'runner':<{w}} {'version':<20} {'backend':<7} {'load':>6} {'prompt t/s':>10} {'gen t/s':>8}  notes")
     for r in results:
         notes = r.get("error") or (f"left out: {' '.join(r['left_out'])}" if r["left_out"] else "")
-        typer.echo(f"{r['runner']:<20} {r['version'] or '?':<20} {r['backend']:<7} {r.get('load_s', '-'):>6} "
+        typer.echo(f"{r['runner']:<{w}} {r['version'] or '?':<20} {r['backend']:<7} {r.get('load_s', '-'):>6} "
                    f"{r.get('prompt_tps', '-'):>10} {r.get('gen_tps', '-'):>8}  {notes}")
     if out:
         with open(out, "a", encoding="utf-8") as f:

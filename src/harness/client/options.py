@@ -1298,9 +1298,9 @@ class OptionsDialog(QDialog):
             "Runners are llama-server builds: llama.cpp versions, its CUDA, Vulkan or CPU builds, or ik_llama.cpp "
             "(faster CPU and MoE kernels). A model picks one in its Runner field; models that don't use the default "
             "runner (Harness › Models). Flags a runner doesn't know are left out when a model starts on it. "
-            "Program paths are this system's. To download an official build: "
-            "harness runners install llama.cpp --build win-cuda-12.4-x64 (leave out --build to list them); "
-            "to compare: harness runners bench <model> --runner a --runner b."))
+            "Program paths are this system's. Download or build… gets one: an official release build when the "
+            "project publishes them for this system, otherwise built here from the project's source. "
+            "To compare runners: harness runners bench <model> --runner a --runner b."))
         self.r_table = QTableWidget(0, 6)
         self.r_table.setHorizontalHeaderLabels(["Name", "Kind", "Program", "Extra args", "Description", "Detected"])
         hdr = self.r_table.horizontalHeader()
@@ -1313,6 +1313,7 @@ class OptionsDialog(QDialog):
         self.r_table.itemChanged.connect(self._runners_changed)
         lay.addWidget(self.r_table, 1)
         row = QHBoxLayout()
+        row.addWidget(QPushButton("Download or build…", clicked=self._get_runner))
         row.addWidget(QPushButton("Add", clicked=self._new_runner))
         row.addWidget(QPushButton("Remove", clicked=self._remove_runner))
         row.addWidget(QPushButton("Choose program…", clicked=self._choose_runner_program))
@@ -1367,6 +1368,37 @@ class OptionsDialog(QDialog):
         self.r_table.setCurrentCell(self.r_table.rowCount() - 1, self.R_NAME)
         self._runners_changed()
 
+    def _runner_config(self):
+        """A HarnessConfig from the dialog's current values (for runners_dir and finding programs)."""
+        from ..config import HarnessConfig
+        harness = self.harness_values()
+        runners = {n: {k: v for k, v in r.items() if v not in (None, "", [])} for n, r in self.runner_values().items()}
+        cfg = HarnessConfig(**{k: v for k, v in harness.items() if k != "default_runner"}, runners=runners)
+        cfg.config_dir = self.settings.harness_path.parent
+        return cfg
+
+    def _get_runner(self, *, client=None) -> None:
+        import os
+
+        from .runner_dialog import GetRunnerDialog
+        try:
+            cfg = self._runner_config()
+        except Exception as e:
+            QMessageBox.warning(self, "Can't get a runner", str(e))
+            return
+        dlg = GetRunnerDialog(cfg, self, client=client)
+        self._runner_dialog = dlg            # tests drive it
+        if dlg.exec() != QDialog.Accepted or dlg.result_runner is None:
+            return
+        name, exe, kind, desc = dlg.result_runner
+        try:
+            path = Path(os.path.relpath(Path(exe).resolve(), self.settings.harness_path.parent.resolve())).as_posix()
+        except ValueError:                   # another drive (Windows)
+            path = Path(exe).resolve().as_posix()
+        self._add_runner_row(name, {"path": path, "kind": kind, "description": desc})
+        self.r_table.setCurrentCell(self.r_table.rowCount() - 1, self.R_NAME)
+        self._runners_changed()
+
     def _remove_runner(self) -> None:
         row = self.r_table.currentRow()
         if row >= 0:
@@ -1401,16 +1433,13 @@ class OptionsDialog(QDialog):
         a few seconds to start)."""
         import threading
 
-        from ..config import HarnessConfig
         from ..runners import RunnerProbe
-        harness = self.harness_values()
-        runners = {n: {k: v for k, v in r.items() if v not in (None, "", [])} for n, r in self.runner_values().items()}
         try:
-            cfg = HarnessConfig(**{k: v for k, v in harness.items() if k != "default_runner"}, runners=runners)
+            cfg = self._runner_config()
         except Exception as e:
             QMessageBox.warning(self, "Can't detect", str(e))
             return
-        cfg.config_dir = self.settings.harness_path.parent
+        runners = self.runner_values()
         probe = RunnerProbe(cfg.log_path / "runners.json")
         self.r_detect.setEnabled(False)
 

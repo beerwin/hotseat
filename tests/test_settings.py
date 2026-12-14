@@ -92,14 +92,23 @@ def test_field_kinds():
     assert field_kind("llama_server") == "command" and field_kind("host") == "str"
 
 
+def _runners_models_yaml_names() -> str:
+    """A runners: block with every runner config/models.yaml names, on any system."""
+    import re
+    text = (PROJECT_ROOT / "config" / "models.yaml").read_text(encoding="utf-8")
+    names = set()
+    for line in re.findall(r"^\s*(?:vision_)?runner:\s*(.+?)\s*(?:#.*)?$", text, re.M):
+        names.update(n for n in re.split(r"[\[\]{},:\s]+", line) if n and n not in ("windows", "linux", "macos", "default"))
+    return "runners:\n" + "".join(f"  {n}: {{path: x}}\n" for n in sorted(names))
+
+
 def test_per_platform_values(tmp_path):
     from harness.config import PLATFORM, load_config
     other = "linux" if PLATFORM != "linux" else "windows"
     shutil.copy(PROJECT_ROOT / "config" / "models.yaml", tmp_path / "models.yaml")
     (tmp_path / "harness.yaml").write_text(
         "# top\nmodels_dir:\n  %s: /elsewhere/gguf\n  default: ./gguf   # the rest\nport:\n  %s: 9000\n"
-        "runners:\n  b13159: {path: x}\n  ik-cpu: {path: x}\n"          # the runners config/models.yaml names
-        % (other, other), encoding="utf-8")
+        % (other, other) + _runners_models_yaml_names(), encoding="utf-8")
     cfg = load_config(tmp_path / "harness.yaml")
     assert cfg.models_path == (tmp_path / "gguf").resolve() and cfg.port == 8642   # default, then the field default
     s = Settings.load(tmp_path / "harness.yaml")
@@ -163,3 +172,15 @@ async def test_manager_uses_the_models_own_server(tmp_path):
     from harness.downloader import ModelFiles
     assert mgr._default_factory(reg.get("omni"), ModelFiles(gguf, None), 1).command[0] == str(exe)
     assert mgr._default_factory(reg.get("coder"), ModelFiles(gguf, None), 1).command[0] == str(gguf)
+
+
+def test_saving_keeps_line_endings_and_plain_runner_paths(tmp_path):
+    lf = "registry: models.yaml\nrunners:\n  winget:\n    path: llama-server   # every system\n"
+    (tmp_path / "harness.yaml").write_bytes(lf.encode())
+    (tmp_path / "models.yaml").write_bytes(b"models:\r\n  - {id: router, role: router, path: r.gguf}\r\n  - {id: m, path: m.gguf}\r\n")
+    s = Settings.load(tmp_path / "harness.yaml")
+    s.save(dict(s.harness_values(), port=8650), s.models(), s.runners())
+    h = (tmp_path / "harness.yaml").read_bytes()
+    assert b"\r\n" not in h and b"path: llama-server   # every system" in h and b"port: 8650" in h
+    m = (tmp_path / "models.yaml").read_bytes()
+    assert m.count(b"\r\n") == m.count(b"\n")                     # a CRLF file stays CRLF

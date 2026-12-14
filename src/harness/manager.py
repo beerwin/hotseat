@@ -30,6 +30,14 @@ class Lease:
     released: bool = False
 
 
+def _plain_program(cfg: HarnessConfig) -> str | None:
+    """The llama_server program (models on a runner that is just it keep their caches' signatures)."""
+    try:
+        return cfg.llama_server_command()[-1]
+    except FileNotFoundError:
+        return None
+
+
 class ModelManager:
     """Requests take a lease on a model. The main slot only swaps when no lease on it is held;
     a request for another model makes new requests for the loaded one queue behind it."""
@@ -56,7 +64,7 @@ class ModelManager:
         self._last_used = time.monotonic()
         self._reaper: asyncio.Task | None = None
         self.loads = 0
-        self.kv = KVCache(cfg.kv_cache_path) if cfg.save_kv_cache else None
+        self.kv = KVCache(cfg.kv_cache_path, _plain_program(cfg)) if cfg.save_kv_cache else None
         self.probe = RunnerProbe(cfg.log_path / "runners.json")   # versions and flags of runner builds
 
     # ---- lifecycle -------------------------------------------------------

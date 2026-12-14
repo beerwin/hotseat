@@ -104,6 +104,19 @@ def field_kind(key: str) -> str:
     return "str"
 
 
+def _write_keeping_newlines(path: Path, text: str) -> None:
+    """Write a settings file with the line endings it has (LF for a new one): on Windows, text mode
+    would turn a shared LF file into CRLF."""
+    newline = "\n"
+    try:
+        if b"\r\n" in path.read_bytes():
+            newline = "\r\n"
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline=newline)
+
+
 @dataclass
 class Settings:
     harness_path: Path
@@ -221,15 +234,13 @@ class Settings:
         for path, doc in ((self.harness_path, self.harness_doc), (self.models_path, self.models_doc)):
             buf = io.StringIO()
             y.dump(doc, buf)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(buf.getvalue(), encoding="utf-8")
+            _write_keeping_newlines(path, buf.getvalue())
 
     def save_harness_doc(self) -> None:
         """Write harness.yaml as it is in memory (after a direct edit of harness_doc)."""
         buf = io.StringIO()
         _yaml().dump(self.harness_doc, buf)
-        self.harness_path.parent.mkdir(parents=True, exist_ok=True)
-        self.harness_path.write_text(buf.getvalue(), encoding="utf-8")
+        _write_keeping_newlines(self.harness_path, buf.getvalue())
 
     def _apply_runners(self, runners: dict[str, dict]) -> None:
         doc = self.harness_doc
@@ -245,6 +256,8 @@ class Settings:
                     entry["path"][PLATFORM] = _scalar(str(path))
                 else:
                     entry["path"].pop(PLATFORM, None)
+            elif path and isinstance(entry.get("path"), str) and str(entry["path"]) == str(path):
+                pass                               # unchanged: stays a path for every system
             elif path:
                 p = CommentedMap()                 # new paths are this system's: the file may be shared
                 p[PLATFORM] = _scalar(str(path))
