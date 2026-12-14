@@ -26,6 +26,8 @@ runners:
   ik_llama.cpp-b5432-cpu:
     path: {windows: ../../runners/ik_llama.cpp-b5432-cpu/llama-server.exe, linux: ~/llm/runners/ik_llama.cpp-b5432-cpu/llama-server}
     kind: ik_llama.cpp
+    # WSL reads models from /mnt/e slowly through mmap (coder load 229 s; read whole: 57 s).
+    args: {linux: [--no-mmap]}
     description: ik_llama.cpp b5432 (1052042db), CPU, built here from source for this CPU
   llama.cpp-b13263-cpu:
     path: {windows: ../../runners/llama.cpp-b13263-cpu/llama-server.exe, linux: ~/llm/runners/llama.cpp-b13263-cpu/llama-b13263/llama-server}
@@ -33,10 +35,13 @@ runners:
   llama.cpp-b13263-openvino-2026.5.1:
     path: {windows: ../../runners/llama.cpp-b13263-openvino-2026.5.1/llama-server.exe}
     description: llama.cpp b13263, official win-openvino-2026.5.1-x64 build
+  # llamafile: Mozilla's one-file llama.cpp with its own CPU kernels. Its CUDA library needs compute
+  # capability 7.5+ (the M4000 is 5.2: it aborts), so it runs on the CPU here.
   llamafile-0.10.7-full:
     path: {windows: ../../runners/llamafile-0.10.7-full/llamafile.exe, linux: ~/llm/runners/llamafile-0.10.7-full/llamafile}
     kind: llamafile
-    description: llamafile 0.10.7, official full build
+    args: [--device, none]
+    description: llamafile 0.10.7, official full build, CPU only here
   llama.cpp-b13263-cuda-12.8:
     path: {linux: ~/llm/runners/llama.cpp-b13263-cuda-12.8/llama-b13263/llama-server}
     description: llama.cpp b13263, official ubuntu-cuda-12.8-x64 build

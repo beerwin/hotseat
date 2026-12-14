@@ -1,6 +1,7 @@
 """Runners: named llama-server builds, chosen per model, with flags filtered to what each knows."""
 
 import json
+from pathlib import Path
 import sys
 
 import pytest
@@ -502,7 +503,8 @@ def test_llamafile_is_one_program_run_in_server_mode(tmp_path, monkeypatch):
     assert exe.name == ("llamafile.exe" if runner_tools.PLATFORM == "windows" else "llamafile")
     cfg2 = make_config(tmp_path, runners={"lf": {"path": str(exe), "kind": "llamafile"}})
     r = cfg2.runner("lf")
-    assert r.command == [str(exe), "--server"] and r.program == str(exe)
+    lead = [] if runner_tools.PLATFORM == "windows" else ["sh"]     # WSL would run an MZ file on Windows
+    assert r.command == [*lead, str(exe), "--server"] and r.program == str(exe)
     assert parse_version("llamafile v0.10.7\nversion: 13100 (abc1234)") == ("llamafile 0.10.7, llama.cpp b13100 (abc1234)", "")
 
 
@@ -577,7 +579,7 @@ def test_portable_linux_tools(tmp_path, monkeypatch):
                  "digest": "sha256:" + hashlib.sha256(files[name]).hexdigest()}]})
         return httpx.Response(200, content=files[req.url.path.lstrip("/")])
     tc = runner_build.toolchain(cfg, httpx.Client(transport=httpx.MockTransport(handler)), echo=lambda s: None)
-    assert tc.cmake.endswith("bin/cmake") and tc.generator == "Ninja" and "g++" in tc.description
+    assert Path(tc.cmake).parts[-2:] == ("bin", "cmake") and tc.generator == "Ninja" and "g++" in tc.description
     assert (tmp_path / "runners" / ".tools" / "cmake-linux-v1" / ".ok").exists()
     if runner_build.os.name != "nt":
         import os as _os

@@ -159,7 +159,8 @@ class Settings:
         for name, r in (doc.items() if isinstance(doc, dict) else []):
             r = _plain(r) if isinstance(r, dict) else {}
             out[str(name)] = {"path": for_platform(r.get("path")), "kind": r.get("kind", "llama.cpp"),
-                              "args": [str(a) for a in r.get("args") or []], "description": r.get("description", "")}
+                              "args": [str(a) for a in for_platform(r.get("args")) or []],
+                              "description": r.get("description", "")}
         return out
 
     def models(self) -> list[dict]:
@@ -273,7 +274,16 @@ class Settings:
             else:
                 entry.pop("description", None)
             args = [arg_token(str(a)) for a in r.get("args") or []]
-            if args:
+            if is_per_platform(entry.get("args")):     # per-system flags: change only this system's
+                if args:
+                    seq = entry["args"].get(PLATFORM) if isinstance(entry["args"].get(PLATFORM), CommentedSeq) \
+                        else CommentedSeq()
+                    seq.fa.set_flow_style()
+                    _set_seq(seq, args)
+                    entry["args"][PLATFORM] = seq
+                else:
+                    entry["args"].pop(PLATFORM, None)
+            elif args:
                 seq = entry.get("args") if isinstance(entry.get("args"), CommentedSeq) else CommentedSeq()
                 seq.fa.set_flow_style()
                 _set_seq(seq, args)

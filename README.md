@@ -445,8 +445,24 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   | ik_llama.cpp b5849, CUDA, experts on the CPU (`-op -1,0`) | 107 / 11.1 | 81 / 5.2 | **201 / 15.0** | **153** / 12.4 |
   | ik_llama.cpp b5849, CUDA, default offload | 76 / 10.9 | | | |
 
+  Measured in WSL (2026-12-14; 24 of the 48 logical CPUs, prompt of ~3k tokens, tok/s prompt / generation,
+  load in s):
+
+  | runner (Linux build) | coder | 35B |
+  |---|---|---|
+  | ik_llama.cpp b5432, CPU (`--no-mmap`) | 52 / 17.1, load 57 | 50 / 14.4, load 61 |
+  | llama.cpp b13263, CPU | 31 / 9.0 | |
+  | llama.cpp b13263, CUDA 12.8 (attention on the M4000) | 45 / 8.9 | 72 / 6.6 |
+  | llamafile 0.10.7, CPU (`--device none`) | 18 / 6.7 | |
+
+  ik's CPU kernels win again, and in WSL it generates faster than any Windows runner did (13 tok/s). With
+  mmap, reading the models from `/mnt/e` took about 4 minutes per load (ik: 229 s; llama.cpp's
+  `--load-mode none` didn't help it), so ik runs with `--no-mmap` there. llamafile's CUDA library needs
+  compute capability 7.5+ and aborts on the M4000; in WSL it must be started through `sh`, or WSL hands
+  the file (which also starts like a Windows program) to Windows, where Linux paths don't exist.
+
   Other runners considered (2026-12-14): llama.cpp's official CPU-only and OpenVINO builds and llamafile
-  0.10.7 fit (llama-server's flags and API) and are downloaded but not measured yet; OpenVINO's llama.cpp
+  0.10.7 fit (llama-server's flags and API); the Windows builds are downloaded but not measured yet. OpenVINO's llama.cpp
   backend is validated mainly on Intel Core Ultra laptops, not Xeons. KoboldCpp (and its fork croco.cpp)
   runs the same llama.cpp engine behind its own command line, so it would add no speed; mistral.rs has
   only a CPU build for Windows; KTransformers, fastllm, vLLM, SGLang and ExLlama need Linux, a newer GPU or

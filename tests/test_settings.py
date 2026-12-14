@@ -184,3 +184,25 @@ def test_saving_keeps_line_endings_and_plain_runner_paths(tmp_path):
     assert b"\r\n" not in h and b"path: llama-server   # every system" in h and b"port: 8650" in h
     m = (tmp_path / "models.yaml").read_bytes()
     assert m.count(b"\r\n") == m.count(b"\n")                     # a CRLF file stays CRLF
+
+
+def test_per_system_runner_args_are_kept_and_edited_only_here(tmp_path):
+    from harness.client.settings import Settings
+    from harness.config import PLATFORM, load_config
+    other = next(k for k in ("windows", "linux", "macos") if k != PLATFORM)
+    cfg = tmp_path / "harness.yaml"
+    cfg.write_text(f"""runners:
+  r:
+    path: llama-server
+    args: {{{PLATFORM}: [--no-mmap], {other}: [-x]}}
+registry: models.yaml
+""")
+    (tmp_path / "models.yaml").write_text("models: []\n")
+    assert load_config(cfg).runners["r"].args == {PLATFORM: ["--no-mmap"], other: ["-x"]}
+    s = Settings.load(cfg)
+    rs = s.runners()
+    assert rs["r"]["args"] == ["--no-mmap"]
+    rs["r"]["args"] = ["--mlock"]
+    s._apply_runners(rs); s.save_harness_doc()
+    import yaml
+    assert yaml.safe_load(cfg.read_text())["runners"]["r"]["args"] == {PLATFORM: ["--mlock"], other: ["-x"]}

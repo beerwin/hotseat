@@ -64,12 +64,14 @@ class RunnerSpec(BaseModel):
     # Not set for this system: the runner isn't available here.
     path: str | list[str] | dict | None = None
     kind: Literal["llama.cpp", "ik_llama.cpp", "llamafile"] = "llama.cpp"
-    args: list[str] = Field(default_factory=list)   # added to every model run on it
+    args: list[str] | dict = Field(default_factory=list)   # added to every model run on it; may differ per system
     description: str = ""
 
     @field_validator("args", mode="before")
     @classmethod
     def _stringify(cls, v):
+        if isinstance(v, dict):
+            return {k: [str(x) for x in (a or [])] for k, a in v.items()}
         return [str(x) for x in v] if isinstance(v, list) else v
 
 
@@ -177,9 +179,14 @@ class HarnessConfig(BaseModel):
             if not found:
                 raise FileNotFoundError(f"runner {name!r}: {path} not found")
             command = [found]
-        if r.kind == "llamafile" and "--server" not in command:
-            command.append("--server")            # llamafile runs llama-server in its server mode
-        return Runner(name, command, r.kind, list(r.args), r.description)
+        if r.kind == "llamafile":
+            if PLATFORM != "windows" and len(command) == 1:
+                # A llamafile also starts like a Windows program (MZ), so WSL would hand it to Windows,
+                # where Linux paths don't exist; through sh it runs as itself, on any Unix.
+                command = ["sh", *command]
+            if "--server" not in command:
+                command.append("--server")        # llamafile runs llama-server in its server mode
+        return Runner(name, command, r.kind, list(for_platform(r.args) or []), r.description)
 
     def default_runner_obj(self):
         from .runners import Runner
