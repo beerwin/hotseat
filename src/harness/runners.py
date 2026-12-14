@@ -31,6 +31,8 @@ log = logging.getLogger(__name__)
 KINDS = {
     "llama.cpp": "llama.cpp (github.com/ggml-org/llama.cpp)",
     "ik_llama.cpp": "ik_llama.cpp: faster CPU and hybrid MoE kernels (github.com/ikawrakow/ik_llama.cpp)",
+    "llamafile": "llamafile: Mozilla's single-file llama.cpp with its own CPU kernels, run as "
+                 "`llamafile --server` (github.com/mozilla-ai/llamafile)",
 }
 # Flags every llama-server has had for a long time; if a --help parse misses one of these it is
 # incomplete, and nothing is filtered (better to pass an unknown flag than to drop -ngl).
@@ -51,8 +53,10 @@ class Runner:
 
     @property
     def program(self) -> str:
-        """The program file: the command itself, or its script when run by an interpreter (tests)."""
-        return self.command[-1] if len(self.command) > 1 else self.command[0]
+        """The program file: the command itself, or its script when run by an interpreter (tests);
+        mode flags after it (llamafile's --server) don't count."""
+        files = [c for c in self.command if not c.startswith("-")]
+        return files[-1] if files else self.command[0]
 
     def identity(self) -> str:
         """Changes when the program changes (another build): a saved KV cache is only restored into
@@ -103,6 +107,9 @@ def parse_version(text: str) -> tuple[str, str]:
     m = re.search(r"version:\s*(\d+)\s*\(([0-9a-f]+)\)", text)                  # "version: 8575 (65097181e)"
     n = re.search(r"version:\s*([\w.+-]+)\s*\(build (\d+), commit ([0-9a-f]+)\)", text)   # "version: 1.1.1-dev (build 13159, commit fad91a8ee)"
     version = f"b{m.group(1)} ({m.group(2)})" if m else f"b{n.group(2)} ({n.group(3)}, v{n.group(1)})" if n else ""
+    lf = re.search(r"llamafile v?(\d+\.\d+\.\d+)", text)
+    if lf:                                                            # "llamafile v0.10.7" (+ its llama.cpp's)
+        version = f"llamafile {lf.group(1)}" + (f", llama.cpp {version}" if version else "")
     b = re.search(r"built with (.+)", text)
     return version, (b.group(1).strip() if b else "")
 

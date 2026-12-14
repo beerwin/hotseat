@@ -27,6 +27,16 @@ runners:
     path: {windows: ../../runners/ik_llama.cpp-b5432-cpu/llama-server.exe}
     kind: ik_llama.cpp
     description: ik_llama.cpp b5432 (1052042db), CPU, built here from source for this CPU
+  llama.cpp-b13263-cpu:
+    path: {windows: ../../runners/llama.cpp-b13263-cpu/llama-server.exe}
+    description: llama.cpp b13263, official win-cpu-x64 build
+  llama.cpp-b13263-openvino-2026.5.1:
+    path: {windows: ../../runners/llama.cpp-b13263-openvino-2026.5.1/llama-server.exe}
+    description: llama.cpp b13263, official win-openvino-2026.5.1-x64 build
+  llamafile-0.10.7-full:
+    path: {windows: ../../runners/llamafile-0.10.7-full/llamafile.exe}
+    kind: llamafile
+    description: llamafile 0.10.7, official full build
 default_runner: llama.cpp-winget
 runners_dir: ../../runners
 registry: models.yaml

@@ -1332,7 +1332,8 @@ class OptionsDialog(QDialog):
         t.insertRow(i)
         t.setItem(i, self.R_NAME, QTableWidgetItem(name))
         kind = QComboBox()
-        kind.addItems(["llama.cpp", "ik_llama.cpp"])
+        from ..runners import KINDS
+        kind.addItems(list(KINDS))
         kind.setCurrentText(r.get("kind") or "llama.cpp")
         kind.currentTextChanged.connect(self._runners_changed)
         t.setCellWidget(i, self.R_KIND, kind)

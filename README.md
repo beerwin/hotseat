@@ -343,9 +343,11 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 
 ### Runners (llama-server builds)
 
-A runner is one llama-server program: a llama.cpp version, its CUDA, Vulkan or CPU build, or
+A runner is one llama-server program: a llama.cpp version, its CUDA, Vulkan, CPU or OpenVINO build,
 [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp), a fork with faster CPU and hybrid MoE kernels
-that takes mostly the same flags. Name them `<project>-<build>-<backend>` in `harness.yaml` and pick one
+that takes mostly the same flags, or [llamafile](https://github.com/mozilla-ai/llamafile) (kind
+`llamafile`), Mozilla's single-file llama.cpp with its own CPU kernels, which the harness runs as
+`llamafile --server`; its bundled GPU libraries are Vulkan and CUDA for compute capability 7.5+. Name them `<project>-<build>-<backend>` in `harness.yaml` and pick one
 per model (Options › **Runners** and Options › Models › Runner do the same):
 
 ```yaml
@@ -385,7 +387,8 @@ default_runner: llama.cpp-winget   # optional: models without a runner use it (e
   `harness runners install <project>`) looks up the project's official repository first. If its releases
   have builds for this system (llama.cpp, github.com/ggml-org/llama.cpp), it downloads the one you pick,
   with the CUDA runtime it needs, checks the SHA-256 GitHub publishes for each file, unpacks it into
-  `runners_dir` and adds it as a runner; a released project is never built. If not (ik_llama.cpp,
+  `runners_dir` and adds it as a runner; a released project is never built. llamafile releases are one
+  program, `full` (with its GPU libraries) or `thin` (CPU only). If not (ik_llama.cpp,
   github.com/ikawrakow/ik_llama.cpp, publishes none), it builds llama-server from the official source: the
   commit (default: the main branch) is downloaded into `runners_dir/.src`, stamped with its build number
   (commits up to it) and hash so `--version` reports them, compiled for this CPU (`GGML_NATIVE`) at low
@@ -428,6 +431,13 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   | ik_llama.cpp b5849, CPU only | **166 / 20.6** | **86 / 13.6** | 168 / 14.7 | 125 / **15.8** |
   | ik_llama.cpp b5849, CUDA, experts on the CPU (`-op -1,0`) | 107 / 11.1 | 81 / 5.2 | **201 / 15.0** | **153** / 12.4 |
   | ik_llama.cpp b5849, CUDA, default offload | 76 / 10.9 | | | |
+
+  Other runners considered (2026-12-14): llama.cpp's official CPU-only and OpenVINO builds and llamafile
+  0.10.7 fit (llama-server's flags and API) and are downloaded but not measured yet; OpenVINO's llama.cpp
+  backend is validated mainly on Intel Core Ultra laptops, not Xeons. KoboldCpp (and its fork croco.cpp)
+  runs the same llama.cpp engine behind its own command line, so it would add no speed; mistral.rs has
+  only a CPU build for Windows; KTransformers, fastllm, vLLM, SGLang and ExLlama need Linux, a newer GPU or
+  AVX-512/AMX.
 
   ik's CPU kernels for these quantizations beat the M4000 even for attention, and with the CPU build the GPU
   stays idle and cool (it reached 91 C during the GPU runs; generation then drops). `-rtr` made no

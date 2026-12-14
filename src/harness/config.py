@@ -60,7 +60,7 @@ class RunnerSpec(BaseModel):
     # A path (relative to this folder) or a name on PATH, or a command list; may differ per system.
     # Not set for this system: the runner isn't available here.
     path: str | list[str] | dict | None = None
-    kind: Literal["llama.cpp", "ik_llama.cpp"] = "llama.cpp"
+    kind: Literal["llama.cpp", "ik_llama.cpp", "llamafile"] = "llama.cpp"
     args: list[str] = Field(default_factory=list)   # added to every model run on it
     description: str = ""
 
@@ -174,6 +174,8 @@ class HarnessConfig(BaseModel):
             if not found:
                 raise FileNotFoundError(f"runner {name!r}: {path} not found")
             command = [found]
+        if r.kind == "llamafile" and "--server" not in command:
+            command.append("--server")            # llamafile runs llama-server in its server mode
         return Runner(name, command, r.kind, list(r.args), r.description)
 
     def default_runner_obj(self):

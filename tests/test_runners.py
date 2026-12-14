@@ -483,6 +483,29 @@ def test_a_bare_llama_server_runner_is_found_where_installers_put_it(tmp_path, m
     assert cfg.runner("llama.cpp-winget").command == [str(exe)]
 
 
+def test_llamafile_is_one_program_run_in_server_mode(tmp_path, monkeypatch):
+    prog = b"MZ llamafile"
+    release = {"tag_name": "0.10.7", "assets": [
+        {"name": n, "browser_download_url": f"https://dl.example/{n}", "digest": "sha256:" + hashlib.sha256(prog).hexdigest()}
+        for n in ("llamafile-0.10.7", "llamafile-0.10.7-thin", "whisperfile-0.10.7")]}
+
+    def handler(req):
+        if req.url.host == "api.github.com":
+            return httpx.Response(200, json=[release] if "releases?" in str(req.url) else release)
+        return httpx.Response(200, content=prog)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    p = runner_tools.plan(cfg, "llamafile", "latest", client)
+    assert p.method == "download" and p.variants == ["full", "thin"]
+    name, exe, desc = runner_tools.get_runner(cfg, "llamafile", "latest", "full", None, echo=lambda s: None, client=client)
+    assert name == "llamafile-0.10.7-full" and exe.read_bytes() == prog
+    assert exe.name == ("llamafile.exe" if runner_tools.PLATFORM == "windows" else "llamafile")
+    cfg2 = make_config(tmp_path, runners={"lf": {"path": str(exe), "kind": "llamafile"}})
+    r = cfg2.runner("lf")
+    assert r.command == [str(exe), "--server"] and r.program == str(exe)
+    assert parse_version("llamafile v0.10.7\nversion: 13100 (abc1234)") == ("llamafile 0.10.7, llama.cpp b13100 (abc1234)", "")
+
+
 def test_install_refuses_a_tampered_download(tmp_path, monkeypatch):
     client, _ = fake_github(monkeypatch, tamper=True)
     cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")

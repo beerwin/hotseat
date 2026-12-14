@@ -26,6 +26,10 @@ from .runners import Runner, RunnerProbe, filter_args
 SOURCES = {
     "llama.cpp": {"repo": "ggml-org/llama.cpp", "prefix": "llama-", "cudart": "cudart-llama-bin-{build}.zip"},
     "ik_llama.cpp": {"repo": "ikawrakow/ik_llama.cpp", "prefix": "ik_llama-", "cudart": ""},
+    # One portable program for every system: "full" bundles its GPU libraries (Vulkan; its CUDA library
+    # needs compute capability 7.5+), "thin" is CPU only.
+    "llamafile": {"repo": "mozilla-ai/llamafile", "prefix": "llamafile-", "cudart": "",
+                  "single": {"full": "llamafile-{tag}", "thin": "llamafile-{tag}-thin"}},
 }
 _OS_WORD = {"windows": "win", "linux": "ubuntu", "macos": "macos"}[PLATFORM]
 _OTHER_ARCH = "x64|x86_64|amd64" if platform.machine().lower() in ("arm64", "aarch64") else "arm64|aarch64"
@@ -111,6 +115,9 @@ def available_builds(release: dict, kind: str) -> list[str]:
     """Builds in a release for this system, e.g. win-cuda-12.4-x64, win-cpu-haswell-avx2."""
     src = SOURCES[kind]
     tag = release["tag_name"]
+    if src.get("single"):
+        names = {a["name"] for a in release.get("assets", [])}
+        return [b for b, pattern in src["single"].items() if pattern.format(tag=tag) in names]
     pre = f"{src['prefix']}{tag}-bin-"
     out = []
     for a in release.get("assets", []):
@@ -224,6 +231,8 @@ def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | Non
         raise ValueError(f"{kind} {tag} has no build {build!r} for {PLATFORM}; builds: {', '.join(builds)}")
     src = SOURCES[kind]
     assets = {a["name"]: a for a in rel["assets"]}
+    if src.get("single"):
+        return _install_single(cfg, kind, tag, build, name, assets[src["single"][build].format(tag=tag)], echo, client)
     wanted = [f"{src['prefix']}{tag}-bin-{build}.zip"]
     cudart = src["cudart"].format(tag=tag, build=build)
     if "cuda" in build and cudart and cudart in assets:
@@ -249,6 +258,25 @@ def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | Non
     if exe is None:
         shutil.rmtree(folder, ignore_errors=True)
         raise RuntimeError(f"{wanted[0]} has no llama-server")
+    if PLATFORM != "windows":
+        exe.chmod(0o755)
+    return name, exe
+
+
+def _install_single(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | None, asset: dict, echo,
+                    client: httpx.Client) -> tuple[str, Path]:
+    """A release that is one program (llamafile): runners_dir/<name>/<kind>[.exe]."""
+    name = name or default_name(kind, tag, build)
+    folder = cfg.runners_path / name
+    if folder.exists():
+        raise FileExistsError(f"{folder} already exists; pick another --name or delete it")
+    dl = cfg.runners_path / ".downloads"
+    dl.mkdir(parents=True, exist_ok=True)
+    echo(f"{kind} {tag} ({SOURCES[kind]['repo']}), {build} -> {folder}")
+    _download(asset, dl / asset["name"], client, echo)
+    folder.mkdir(parents=True)
+    exe = folder / (kind + (".exe" if PLATFORM == "windows" else ""))   # Windows runs it only as .exe
+    shutil.move(str(dl / asset["name"]), exe)
     if PLATFORM != "windows":
         exe.chmod(0o755)
     return name, exe
