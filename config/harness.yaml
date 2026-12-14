@@ -12,7 +12,7 @@ llama_server: llama-server
 # source. Paths are per system.
 runners:
   llama.cpp-winget:
-    path: llama-server
+    path: {windows: llama-server}
     description: llama.cpp from winget (ggml.llamacpp; Vulkan here), the same program as llama_server
   llama.cpp-b13159-vulkan:
     path: {windows: E:/SoftwareProjects/llm/llama.cpp/b13159/llama-server.exe}
@@ -24,24 +24,33 @@ runners:
   # build ran the coder and the 35B about twice as fast as b8575 (2026-12-12, README) and leaves the GPU
   # free; its vision crashes on Qwen3.5.
   ik_llama.cpp-b5432-cpu:
-    path: {windows: ../../runners/ik_llama.cpp-b5432-cpu/llama-server.exe}
+    path: {windows: ../../runners/ik_llama.cpp-b5432-cpu/llama-server.exe, linux: ~/llm/runners/ik_llama.cpp-b5432-cpu/llama-server}
     kind: ik_llama.cpp
     description: ik_llama.cpp b5432 (1052042db), CPU, built here from source for this CPU
   llama.cpp-b13263-cpu:
-    path: {windows: ../../runners/llama.cpp-b13263-cpu/llama-server.exe}
-    description: llama.cpp b13263, official win-cpu-x64 build
+    path: {windows: ../../runners/llama.cpp-b13263-cpu/llama-server.exe, linux: ~/llm/runners/llama.cpp-b13263-cpu/llama-b13263/llama-server}
+    description: llama.cpp b13263, official CPU-only builds (win-cpu-x64, ubuntu-x64)
   llama.cpp-b13263-openvino-2026.5.1:
     path: {windows: ../../runners/llama.cpp-b13263-openvino-2026.5.1/llama-server.exe}
     description: llama.cpp b13263, official win-openvino-2026.5.1-x64 build
   llamafile-0.10.7-full:
-    path: {windows: ../../runners/llamafile-0.10.7-full/llamafile.exe}
+    path: {windows: ../../runners/llamafile-0.10.7-full/llamafile.exe, linux: ~/llm/runners/llamafile-0.10.7-full/llamafile}
     kind: llamafile
     description: llamafile 0.10.7, official full build
-default_runner: llama.cpp-winget
-runners_dir: ../../runners
+  llama.cpp-b13263-cuda-12.8:
+    path: {linux: ~/llm/runners/llama.cpp-b13263-cuda-12.8/llama-b13263/llama-server}
+    description: llama.cpp b13263, official ubuntu-cuda-12.8-x64 build
+default_runner:                # used by models that name no runner, or none set up on this system
+  windows: llama.cpp-winget
+  linux: llama.cpp-b13263-cuda-12.8
+# Each system keeps its own runners, build tools, sources and KV caches (Linux here is WSL).
+runners_dir:
+  windows: ../../runners
+  linux: ~/llm/runners           # WSL's own disk: builds there are much faster than on /mnt/e
 registry: models.yaml
 models_dir:
   windows: E:/models/gguf
+  linux: /mnt/e/models/gguf     # WSL: the same folder
   default: ~/models/gguf
 log_dir: ../logs
 
@@ -63,7 +72,9 @@ stream_keepalive_s: 10       # ping streaming clients while the model loads / re
 preload_router: true
 # Save a model's KV cache to disk when it is unloaded and restore it when it loads again.
 save_kv_cache: true
-kv_cache_dir: ../cache/kv
+kv_cache_dir:                  # per system: each saves caches for its own builds
+  windows: ../cache/kv
+  linux: ../cache/kv-linux       # on E:, not WSL's disk: that image lives on C:, which is nearly full
 # Load a model's vision file only for requests with images (then its KV cache can be saved too).
 load_vision_on_demand: true
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import shutil
 import sys
@@ -12,6 +13,8 @@ from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+log = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -207,6 +210,16 @@ class HarnessConfig(BaseModel):
                 missing.append(f"runner {name!r} has no program for this system")
             else:
                 out.append(r)
+        if not out and len(missing) == len(names) and all("has no program for this system" in m for m in missing):
+            # None of them is set up for this system (one config shared by several): the default runner.
+            # A runner whose program is missing, or an unknown name, is a mistake and stays an error.
+            try:
+                default = self.default_runner_obj()
+            except FileNotFoundError as e:
+                missing.append(str(e))
+                raise FileNotFoundError(f"no runner for {spec.id} is usable here: " + "; ".join(missing))
+            log.info("%s: none of its runners (%s) is on this system; using %s", spec.id, ", ".join(names), default.name)
+            out = [default]
         if not out:
             raise FileNotFoundError(f"no runner for {spec.id} is usable here: " + "; ".join(missing))
         return out

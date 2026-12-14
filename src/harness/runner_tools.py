@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import platform
 import random
 import re
@@ -24,7 +25,9 @@ from .runners import Runner, RunnerProbe, filter_args
 # Each kind's official repository. A runner is downloaded when that repository's releases have builds
 # for this system (llama.cpp), and built from its source when they don't (ik_llama.cpp publishes none).
 SOURCES = {
-    "llama.cpp": {"repo": "ggml-org/llama.cpp", "prefix": "llama-", "cudart": "cudart-llama-bin-{build}.zip"},
+    "llama.cpp": {"repo": "ggml-org/llama.cpp", "prefix": "llama-",
+                  # Windows: cudart-llama-bin-<build>.zip; Linux: cudart-llama-<tag>-bin-<build>.tar.gz
+                  "cudart": ["cudart-llama-bin-{build}.zip", "cudart-llama-{tag}-bin-{build}.tar.gz"]},
     "ik_llama.cpp": {"repo": "ikawrakow/ik_llama.cpp", "prefix": "ik_llama-", "cudart": ""},
     # One portable program for every system: "full" bundles its GPU libraries (Vulkan; its CUDA library
     # needs compute capability 7.5+), "thin" is CPU only.
@@ -32,7 +35,8 @@ SOURCES = {
                   "single": {"full": "llamafile-{tag}", "thin": "llamafile-{tag}-thin"}},
 }
 _OS_WORD = {"windows": "win", "linux": "ubuntu", "macos": "macos"}[PLATFORM]
-_OTHER_ARCH = "x64|x86_64|amd64" if platform.machine().lower() in ("arm64", "aarch64") else "arm64|aarch64"
+_OTHER_ARCH = ("x64|x86_64|amd64" if platform.machine().lower() in ("arm64", "aarch64") else "arm64|aarch64") + "|s390x"
+_ARCHIVES = (".zip", ".tar.gz")     # Windows and macOS builds are zips, Linux ones tarballs
 
 
 # ---- list / check --------------------------------------------------------------------------------
@@ -122,8 +126,9 @@ def available_builds(release: dict, kind: str) -> list[str]:
     out = []
     for a in release.get("assets", []):
         n = a["name"]
-        if n.startswith(pre) and n.endswith(".zip") and n[len(pre):].startswith(_OS_WORD):
-            build = n[len(pre):-4]
+        ext = next((e for e in _ARCHIVES if n.endswith(e)), None)
+        if n.startswith(pre) and ext and n[len(pre):].startswith(_OS_WORD):
+            build = n[: -len(ext)][len(pre):]
             if not re.search(rf"-({_OTHER_ARCH})(\b|$)", build):      # builds for another kind of CPU
                 out.append(build)
     return sorted(out)
@@ -201,8 +206,14 @@ def plan(cfg: HarnessConfig, kind: str, tag: str, client: httpx.Client) -> Plan:
         tools = f"build tools: {tc.description}"
     except FileNotFoundError as e:
         tc = None
-        tools = ("build tools: GCC (WinLibs), CMake and Ninja are downloaded first (about 330 MB, into "
-                 f"{cfg.runners_path / '.tools'})" if PLATFORM == "windows" else str(e))
+        if PLATFORM == "windows":
+            tools = ("build tools: GCC (WinLibs), CMake and Ninja are downloaded first (about 330 MB, into "
+                     f"{cfg.runners_path / '.tools'})")
+        elif "is not in" in str(e):
+            tools = f"build tools: the system's compiler; CMake and Ninja are downloaded first (about 60 MB, into " \
+                    f"{cfg.runners_path / '.tools'})"
+        else:
+            tools = str(e)
     return Plan(kind, "build", f"b{src.number} ({src.sha[:9]})", runner_build.build_variants(tc),
                 f"{repo} publishes no builds for {PLATFORM}: built here from its source at {src.ref}; {tools}",
                 ref=src.sha)
@@ -233,10 +244,11 @@ def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | Non
     assets = {a["name"]: a for a in rel["assets"]}
     if src.get("single"):
         return _install_single(cfg, kind, tag, build, name, assets[src["single"][build].format(tag=tag)], echo, client)
-    wanted = [f"{src['prefix']}{tag}-bin-{build}.zip"]
-    cudart = src["cudart"].format(tag=tag, build=build)
-    if "cuda" in build and cudart and cudart in assets:
-        wanted.append(cudart)           # the CUDA runtime DLLs the build needs
+    wanted = [next(n for n in (f"{src['prefix']}{tag}-bin-{build}{e}" for e in _ARCHIVES) if n in assets)]
+    for pattern in (src["cudart"] if isinstance(src["cudart"], list) else [src["cudart"]]):
+        cudart = pattern.format(tag=tag, build=build) if pattern else ""
+        if "cuda" in build and cudart in assets:
+            wanted.append(cudart)       # the CUDA runtime libraries the build needs
     name = name or default_name(kind, tag, build)
     folder = cfg.runners_path / name
     if folder.exists():
@@ -247,20 +259,48 @@ def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | Non
     for n in wanted:
         _download(assets[n], dl / n, client, echo)
     folder.mkdir(parents=True)
-    for n in wanted:
-        with zipfile.ZipFile(dl / n) as z:
-            for member in z.namelist():           # no absolute paths or .. in the archive
-                if member.startswith(("/", "\\")) or ".." in Path(member).parts:
-                    raise RuntimeError(f"{n}: unsafe path in the archive: {member}")
-            z.extractall(folder)
-        (dl / n).unlink(missing_ok=True)
-    exe = next((p for p in sorted(folder.rglob("llama-server*")) if p.suffix in ("", ".exe") and p.is_file()), None)
-    if exe is None:
+    try:
+        _extract(dl / wanted[0], folder)
+        exe = next((p for p in sorted(folder.rglob("llama-server*"), key=lambda p: len(p.parts))
+                    if p.suffix in ("", ".exe") and p.is_file()), None)
+        if exe is None:
+            raise RuntimeError(f"{wanted[0]} has no llama-server")
+        for n in wanted[1:]:            # the CUDA runtime goes next to llama-server, whatever its folders
+            tmp = folder / ".unpack"
+            _extract(dl / n, tmp)
+            for f in tmp.rglob("*"):
+                if f.is_file() or f.is_symlink():
+                    os.replace(f, exe.parent / f.name)
+            shutil.rmtree(tmp)
+    except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
-        raise RuntimeError(f"{wanted[0]} has no llama-server")
+        raise
+    finally:
+        for n in wanted:
+            (dl / n).unlink(missing_ok=True)
     if PLATFORM != "windows":
         exe.chmod(0o755)
     return name, exe
+
+
+def _extract(archive: Path, dest: Path) -> None:
+    """Unpack a .zip or .tar.gz, refusing absolute paths, .. and links that point outside."""
+    import tarfile
+    if archive.name.endswith(".tar.gz"):
+        with tarfile.open(archive) as t:
+            for m in t.getmembers():
+                if m.name.startswith(("/", "\\")) or ".." in Path(m.name).parts or (
+                        (m.issym() or m.islnk()) and (m.linkname.startswith("/") or ".." in Path(m.linkname).parts)):
+                    raise RuntimeError(f"{archive.name}: unsafe path in the archive: {m.name}")
+                if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+                    raise RuntimeError(f"{archive.name}: unexpected entry {m.name}")
+            t.extractall(dest, filter="tar" if hasattr(tarfile, "data_filter") else None)
+        return
+    with zipfile.ZipFile(archive) as z:
+        for member in z.namelist():               # no absolute paths or .. in the archive
+            if member.startswith(("/", "\\")) or ".." in Path(member).parts:
+                raise RuntimeError(f"{archive.name}: unsafe path in the archive: {member}")
+        z.extractall(dest)
 
 
 def _install_single(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | None, asset: dict, echo,
@@ -285,21 +325,30 @@ def _install_single(cfg: HarnessConfig, kind: str, tag: str, build: str, name: s
 def default_name(kind: str, version: str, variant: str) -> str:
     """e.g. llama.cpp-b13171-cuda-12.4, ik_llama.cpp-b5432-cpu."""
     short = re.sub(r"^main-", "", version).split("-")[0].split(" ")[0]
-    v = re.sub(r"-(x64|x86_64|arm64|amd64)$", "", re.sub(r"^(win|ubuntu|macos|linux)-", "", variant))
+    v = re.sub(r"-?(x64|x86_64|arm64|amd64)$", "", re.sub(r"^(win|ubuntu|macos|linux)-", "", variant)) or "cpu"
     return f"{kind}-{short}-{v}"
 
 
-def register(harness_yaml: Path, name: str, exe: Path, kind: str, description: str = "") -> None:
-    """Add a runner to harness.yaml (as this system's path, relative to its folder when it can be),
-    keeping the file's comments."""
-    import os
+def config_path(exe: Path, folder: Path) -> str:
+    """How harness.yaml (in `folder`) should name a program: ~/... when it is in the home folder and the
+    config isn't, relative when it is nearby (up to two levels up), otherwise absolute."""
+    exe, folder, home = Path(exe).resolve(), Path(folder).resolve(), Path.home().resolve()
+    if exe.is_relative_to(home) and not folder.is_relative_to(home):
+        return "~/" + exe.relative_to(home).as_posix()
+    try:
+        rel = Path(os.path.relpath(exe, folder))
+        if rel.parts[:3].count("..") <= 2 and ".." not in rel.parts[3:]:
+            return rel.as_posix()
+    except ValueError:                               # another drive (Windows)
+        pass
+    return exe.as_posix()
 
+
+def register(harness_yaml: Path, name: str, exe: Path, kind: str, description: str = "") -> None:
+    """Add a runner to harness.yaml (as this system's path, see config_path), keeping the file's comments."""
     from .client.settings import Settings
     s = Settings.load(harness_yaml)
-    try:
-        path = Path(os.path.relpath(Path(exe).resolve(), harness_yaml.parent.resolve())).as_posix()
-    except ValueError:                               # another drive (Windows)
-        path = Path(exe).resolve().as_posix()
+    path = config_path(exe, harness_yaml.parent)
     runners = s.runners()
     runners[name] = {"path": path, "kind": kind, "args": [], "description": description}
     s._apply_runners(runners)

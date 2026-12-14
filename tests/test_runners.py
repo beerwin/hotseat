@@ -387,7 +387,7 @@ def test_build_from_source(tmp_path, monkeypatch):
     info = json.loads((exe.parent / "build-info.json").read_text())
     assert info["commit"].startswith("abcdef") and info["build"] == 5432 and "-DGGML_NATIVE=ON" in info["cmake"]
     src = tmp_path / "runners" / ".src" / "ik_llama.cpp-abcdef1"
-    assert (src / ".ok").exists() and "-DGGML_NATIVE=ON" in (src / "build-cpu" / "configure-args.txt").read_text()
+    assert (src / ".ok").exists() and "-DGGML_NATIVE=ON" in (src / f"build-{runner_build.PLATFORM}-cpu" / "configure-args.txt").read_text()
     assert any("compiling 2/2" in s for s in lines)
     assert (tmp_path / "runners" / ".builds" / f"{name}.log").exists()
     assert any("/zipball/abcdef" in u for u in seen)
@@ -449,7 +449,7 @@ def test_portable_tools_are_fetched_once_and_checked(tmp_path, monkeypatch):
     tamper["on"] = False
     tc = runner_build.toolchain(cfg, client, echo=lambda s: None)
     assert tc.cmake.endswith("cmake.exe") and tc.generator == "Ninja" and "-DCMAKE_C_COMPILER=gcc" in tc.cmake_args
-    assert "gcc-v1" in tc.description and (tmp_path / "runners" / ".tools" / "cmake-v1" / ".ok").exists()
+    assert "gcc-windows-v1" in tc.description and (tmp_path / "runners" / ".tools" / "cmake-windows-v1" / ".ok").exists()
     seen.clear()
     runner_build.toolchain(cfg, client, echo=lambda s: None)           # already there: nothing downloaded
     assert seen == []
@@ -504,6 +504,84 @@ def test_llamafile_is_one_program_run_in_server_mode(tmp_path, monkeypatch):
     r = cfg2.runner("lf")
     assert r.command == [str(exe), "--server"] and r.program == str(exe)
     assert parse_version("llamafile v0.10.7\nversion: 13100 (abc1234)") == ("llamafile 0.10.7, llama.cpp b13100 (abc1234)", "")
+
+
+def _tgz(files: dict[str, bytes], links: dict[str, str] | None = None) -> bytes:
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        for n, d in files.items():
+            info = tarfile.TarInfo(n)
+            info.size, info.mode = len(d), 0o755
+            t.addfile(info, io.BytesIO(d))
+        for n, target in (links or {}).items():
+            info = tarfile.TarInfo(n)
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            t.addfile(info)
+    return buf.getvalue()
+
+
+def test_linux_tarballs_install_with_their_cuda_runtime(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_tools, "_OS_WORD", "ubuntu")
+    monkeypatch.setattr(runner_tools, "_OTHER_ARCH", "arm64|aarch64|s390x")
+    tag = "b9999"
+    main = _tgz({f"llama-{tag}/llama-server": b"ELF", f"llama-{tag}/libggml-cuda.so.0": b"so"},
+                {f"llama-{tag}/libggml-cuda.so": "libggml-cuda.so.0"})
+    assets = {f"llama-{tag}-bin-ubuntu-x64.tar.gz": main, f"llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz": main,
+              f"llama-{tag}-bin-ubuntu-26.04-s390x.tar.gz": main, f"llama-{tag}-bin-ubuntu-arm64.tar.gz": main,
+              f"cudart-llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz": _tgz({f"cudart-llama-{tag}/libcudart.so.12": b"rt"}),
+              f"llama-{tag}-bin-ubuntu-vulkan-x64.tar.gz": _tgz({"../evil": b"x"})}
+    release = {"tag_name": tag, "assets": [{"name": n, "browser_download_url": f"https://dl.example/{n}",
+                                            "digest": "sha256:" + hashlib.sha256(d).hexdigest()} for n, d in assets.items()]}
+
+    def handler(req):
+        if req.url.host == "api.github.com":
+            return httpx.Response(200, json=[release] if "releases?" in str(req.url) else release)
+        return httpx.Response(200, content=assets[req.url.path.lstrip("/")])
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    assert runner_tools.available_builds(release, "llama.cpp") == ["ubuntu-cuda-12.8-x64", "ubuntu-vulkan-x64", "ubuntu-x64"]
+    assert runner_tools.default_name("llama.cpp", tag, "ubuntu-x64") == "llama.cpp-b9999-cpu"
+    name, exe = runner_tools.install(cfg, "llama.cpp", tag, "ubuntu-cuda-12.8-x64", None, echo=lambda s: None, client=client)
+    assert name == "llama.cpp-b9999-cuda-12.8" and exe.name == "llama-server" and exe.read_bytes() == b"ELF"
+    assert (exe.parent / "libcudart.so.12").read_bytes() == b"rt"
+    with pytest.raises(RuntimeError, match="unsafe path"):
+        runner_tools.install(cfg, "llama.cpp", tag, "ubuntu-vulkan-x64", "v", echo=lambda s: None, client=client)
+
+
+def test_a_model_whose_runners_are_all_elsewhere_uses_the_default(tmp_path):
+    a = _exe(tmp_path, "a")
+    from harness.config import PLATFORM
+    elsewhere = {k: "x" for k in ("windows", "linux", "macos") if k != PLATFORM}
+    cfg = make_config(tmp_path, runners={"here": {"path": str(a)}, "win-only": {"path": elsewhere}},
+                      default_runner="here")
+    spec = ModelSpec(id="m", path=tmp_path / "x.gguf", runner=["win-only"], vision_runner=["win-only"])
+    assert [r.name for r in cfg.runners_for(spec)] == ["here"]
+    assert [r.name for r in cfg.runners_for(spec, vision=True)] == ["here"]
+
+
+def test_portable_linux_tools(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_build, "PLATFORM", "linux")
+    monkeypatch.setattr(runner_build.shutil, "which", lambda n: "/usr/bin/g++" if n in ("c++", "g++") else None)
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    files = {"cmake-4.5.1-linux-x86_64.tar.gz": _tgz({"cmake-4.5.1-linux-x86_64/bin/cmake": b"ELF",
+                                                     "cmake-4.5.1-linux-x86_64/share/cmake-4.5/x": b""}),
+             "ninja-linux.zip": _zip({"ninja": b"ELF"})}
+
+    def handler(req):
+        u = str(req.url)
+        if req.url.host == "api.github.com":
+            name = "cmake-4.5.1-linux-x86_64.tar.gz" if "Kitware" in u else "ninja-linux.zip"
+            return httpx.Response(200, json={"tag_name": "v1", "assets": [
+                {"name": name, "browser_download_url": f"https://dl.example/{name}",
+                 "digest": "sha256:" + hashlib.sha256(files[name]).hexdigest()}]})
+        return httpx.Response(200, content=files[req.url.path.lstrip("/")])
+    tc = runner_build.toolchain(cfg, httpx.Client(transport=httpx.MockTransport(handler)), echo=lambda s: None)
+    assert tc.cmake.endswith("bin/cmake") and tc.generator == "Ninja" and "g++" in tc.description
+    assert (tmp_path / "runners" / ".tools" / "cmake-linux-v1" / ".ok").exists()
+    if runner_build.os.name != "nt":
+        import os as _os
+        assert _os.access(tc.cmake, _os.X_OK)
 
 
 def test_install_refuses_a_tampered_download(tmp_path, monkeypatch):
@@ -662,3 +740,26 @@ def test_options_adds_a_runner_it_got(tmp_path, qapp, monkeypatch):
 
 
 from test_gui import qapp  # noqa: E402,F401  (the shared QApplication fixture)
+
+
+def test_config_paths_stay_readable(tmp_path, monkeypatch):
+    cfg_dir = tmp_path / "proj" / "config"; cfg_dir.mkdir(parents=True)
+    home = tmp_path / "home"; (home / "llm").mkdir(parents=True)
+    monkeypatch.setattr(runner_tools.Path, "home", classmethod(lambda cls: home))
+    assert runner_tools.config_path(tmp_path / "runners" / "a" / "llama-server", cfg_dir) == "../../runners/a/llama-server"
+    assert runner_tools.config_path(home / "llm" / "x", cfg_dir) == "~/llm/x"
+    far = tmp_path.parent / "elsewhere" / "x"
+    assert runner_tools.config_path(far, cfg_dir) == far.resolve().as_posix()
+
+
+def test_cpu_only_help_without_gpu_flags_is_still_a_full_list():
+    from harness.runners import parse_flags
+    help_text = """  -m,    --model FNAME        model path
+         --port PORT          port
+  -c,    --ctx-size N         size of the prompt context
+  -op,   --offload-policy a,b ops to offload
+  -fa,   --flash-attn [on|off|auto]
+"""
+    flags = parse_flags(help_text)
+    assert flags is not None and "-ngl" not in flags and "--offload-policy" in flags
+    assert filter_args(["-ngl", "99", "--no-op-offload", "-fa", "on"], flags) == (["-fa", "on"], ["-ngl", "--no-op-offload"])

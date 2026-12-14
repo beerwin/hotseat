@@ -91,6 +91,17 @@ your package manager or from its website, then `uv sync` and the same commands a
 Qt's usual system libraries (on Ubuntu: `libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3
 libxcb-cursor0`).
 
+**WSL** (Windows Subsystem for Linux) is Linux: install uv inside it, `uv sync` from the same checkout
+(`/mnt/e/...`), and get runners with `harness runners install` (Linux builds of llama.cpp, ik_llama.cpp
+built from source). `config/harness.yaml` here is shared by both sides: per-system values give WSL its
+own `runners_dir`, `kv_cache_dir` and the models folder as `/mnt/e/models/gguf`, and a model whose
+runners are all Windows-only starts on the `default_runner` instead. The client opens through WSLg. The
+GPU is reached through CUDA only (WSL has no GPU Vulkan or OpenGL; llama.cpp's official CUDA 12.8 build
+runs on the M4000). Here the Linux runners live on WSL's own disk (`~/llm/runners`: compiling on `/mnt/e`
+is several times slower), the KV caches on E: (WSL's disk image is on C:, which is nearly full), and models
+are read from `/mnt/e`, so loading the coder takes about 4 minutes the first time. WSL also gets only
+the processors `.wslconfig` gives it (24 here, half of Windows' 48).
+
 Routing only picks models that are already downloaded, so pull the ones you want. With
 `auto_download: true`, a request that needs a missing model downloads it first instead, which can take many
 minutes for the large ones. Files go to `models_dir` (here `E:\models\gguf` on Windows and
@@ -398,7 +409,9 @@ default_runner: llama.cpp-winget   # optional: models without a runner use it (e
   `runners_dir/.tools` (about 330 MB, 1.5 GB unpacked, SHA-256 checked, no administrator rights, nothing
   on C:): GCC (WinLibs' MinGW-w64 build), CMake and Ninja. GCC rather than clang because these projects are
   developed with GCC and their code relies on headers GCC's C++ library includes indirectly. Elsewhere the
-  system's `cmake` and compiler are used (`build-essential cmake`, or Xcode's tools and `brew install cmake`).
+  system's compiler is used (`build-essential`, or Xcode's tools), with the system's `cmake` if it has one;
+  on Linux without it, portable CMake and Ninja are downloaded the same way (about 60 MB, no root needed).
+  Tool folders are named per system, so one `runners_dir` can't mix Windows and Linux tools.
   Only CPU builds are offered on Windows (on macOS they include Metal): NVIDIA's compiler there works only
   with Microsoft's, whose Build Tools need several GB on C:. On Linux, CUDA and Vulkan builds are offered
   when `nvcc` or `glslc` is found.

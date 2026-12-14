@@ -25,7 +25,12 @@ import httpx
 
 from .config import PLATFORM, HarnessConfig
 
-# Portable build tools for Windows: (name, GitHub repo, release asset pattern).
+# Portable build tools (name, GitHub repo, release asset pattern). Linux uses the system's compiler and
+# these CMake and Ninja only when it has none of its own (installing them needs root).
+LINUX_TOOLS = [
+    ("cmake", "Kitware/CMake", r"^cmake-[\d.]+-linux-x86_64\.tar\.gz$"),
+    ("ninja", "ninja-build/ninja", r"^ninja-linux\.zip$"),
+]
 WINDOWS_TOOLS = [
     ("gcc", "brechtsanders/winlibs_mingw", r"^winlibs-x86_64-posix-seh-gcc-[\d.]+-mingw-w64ucrt-[\d.]+-r\d+\.zip$"),
     ("cmake", "Kitware/CMake", r"^cmake-[\d.]+-windows-x86_64\.zip$"),
@@ -95,6 +100,10 @@ def resolve_source(repo: str, ref: str, client: httpx.Client) -> SourceRef:
 
 
 def _safe_extract(archive: Path, dest: Path) -> None:
+    if archive.name.endswith(".tar.gz"):
+        from .runner_tools import _extract
+        _extract(archive, dest)
+        return
     with zipfile.ZipFile(archive) as z:
         for member in z.namelist():               # no absolute paths or .. in the archive
             if member.startswith(("/", "\\")) or ".." in Path(member).parts or ":" in member:
@@ -126,8 +135,8 @@ def _fetch(url: str, dest: Path, client: httpx.Client, echo, sha256: str = "") -
 
 
 def _tool_dir(tools: Path, name: str) -> Path | None:
-    """The newest complete copy of a tool in .tools (a folder <name>-<release> with a .ok marker)."""
-    found = sorted((p for p in tools.glob(f"{name}-*") if (p / ".ok").exists()), key=lambda p: p.stat().st_mtime)
+    """The newest complete copy of a tool in .tools (a folder <name>-<system>-<release> with a .ok marker)."""
+    found = sorted((p for p in tools.glob(f"{name}-{PLATFORM}-*") if (p / ".ok").exists()), key=lambda p: p.stat().st_mtime)
     return found[-1] if found else None
 
 
@@ -139,7 +148,7 @@ def _get_tool(tools: Path, name: str, repo: str, pattern: str, client: httpx.Cli
     asset = next((a for a in rel["assets"] if re.match(pattern, a["name"])), None)
     if asset is None:
         raise RuntimeError(f"{repo} {rel['tag_name']} has no file matching {pattern}")
-    folder = tools / f"{name}-{rel['tag_name']}"
+    folder = tools / f"{name}-{PLATFORM}-{rel['tag_name']}"
     echo(f"getting {name} {rel['tag_name']} ({repo})")
     tools.mkdir(parents=True, exist_ok=True)
     archive = tools / asset["name"]
@@ -147,13 +156,18 @@ def _get_tool(tools: Path, name: str, repo: str, pattern: str, client: httpx.Cli
     shutil.rmtree(folder, ignore_errors=True)
     _safe_extract(archive, folder)
     archive.unlink(missing_ok=True)
+    if PLATFORM != "windows":                     # zip files don't keep the executable bit
+        for p in folder.rglob("*"):
+            if p.is_file() and (p.parent.name == "bin" or p.name == name):
+                p.chmod(p.stat().st_mode | 0o755)
     (folder / ".ok").write_text(json.dumps({"repo": repo, "release": rel["tag_name"], "file": asset["name"],
                                             "sha256": asset.get("digest", "")}))
     return folder
 
 
 def _find(folder: Path, exe: str) -> Path:
-    hit = next(iter(sorted(folder.rglob(exe), key=lambda p: len(p.parts))), None)
+    hit = next(iter(sorted((p for p in folder.rglob(exe) if p.is_file()),
+                           key=lambda p: (p.parent.name != "bin", len(p.parts)))), None)
     if hit is None:
         raise RuntimeError(f"{exe} not found in {folder}")
     return hit
@@ -187,15 +201,31 @@ def toolchain(cfg: HarnessConfig, client: httpx.Client, echo=print, *, fetch: bo
                           "-DCMAKE_EXE_LINKER_FLAGS=-static"],
                          " + ".join(d.name for d in dirs.values()), gcc.parent,
                          str(gcc.parent / "objdump.exe") if (gcc.parent / "objdump.exe").exists() else None)
-    cmake = shutil.which("cmake")
     cxx = shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
-    if not cmake or not cxx:
-        hint = ("sudo apt install build-essential cmake (or your distribution's packages)" if PLATFORM == "linux"
-                else "xcode-select --install, then brew install cmake")
-        raise FileNotFoundError(f"building needs cmake and a C++ compiler; install them: {hint}")
-    ninja = shutil.which("ninja")
-    return Toolchain(cmake, "Ninja" if ninja else "Unix Makefiles", dict(os.environ), [],
-                     f"system cmake, {Path(cxx).name}")
+    if not cxx:
+        hint = ("sudo apt install build-essential (or your distribution's compiler packages)" if PLATFORM == "linux"
+                else "xcode-select --install")
+        raise FileNotFoundError(f"building needs a C++ compiler; install one: {hint}")
+    cmake, ninja = shutil.which("cmake"), shutil.which("ninja")
+    if cmake:
+        return Toolchain(cmake, "Ninja" if ninja else "Unix Makefiles", dict(os.environ), [],
+                         f"system cmake, {Path(cxx).name}")
+    if PLATFORM != "linux":
+        raise FileNotFoundError("building needs cmake: brew install cmake")
+    tools = cfg.runners_path / ".tools"          # no cmake: portable CMake and Ninja (no root needed)
+    dirs = {}
+    for name, repo, pattern in LINUX_TOOLS:
+        d = _tool_dir(tools, name)
+        if d is None:
+            if not fetch:
+                raise FileNotFoundError(f"{name} is not in {tools} yet")
+            d = _get_tool(tools, name, repo, pattern, client, echo)
+        dirs[name] = d
+    cmake_p, ninja_p = _find(dirs["cmake"], "cmake"), _find(dirs["ninja"], "ninja")
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(cmake_p.parent), str(ninja_p.parent), env.get("PATH", "")])
+    return Toolchain(str(cmake_p), "Ninja", env, [f"-DCMAKE_MAKE_PROGRAM={ninja_p}"],
+                     f"{Path(cxx).name} + " + " + ".join(d.name for d in dirs.values()))
 
 
 def build_variants(tc: Toolchain | None = None) -> list[str]:
@@ -358,7 +388,7 @@ def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name
     source = fetch_source(cfg, kind, src, client, echo)
     if cancel is not None and cancel.is_set():
         raise BuildCancelled("cancelled")
-    build_dir = source / f"build-{variant}"
+    build_dir = source / f"build-{PLATFORM}-{variant}"
     logs = cfg.runners_path / ".builds"
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"{name}.log"
@@ -398,5 +428,5 @@ def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name
         "tools": tc.description, "built": time.strftime("%Y-%m-%d %H:%M"), "version": version[:2],
         "cmake": cmake_configure_args(tc, Path("<source>"), Path("<build>"), variant)[1:]}, indent=2), encoding="utf-8")
     echo(f"built {exe}: {' / '.join(version[:2])}")
-    desc = f"{kind} b{src.number} ({src.sha[:9]}), {variant}, built here from source for this CPU"
+    desc = f"{kind} b{src.number} ({src.sha[:9]}), {variant.upper() if variant == 'cpu' else variant}, built here from source for this CPU"
     return name, exe, desc

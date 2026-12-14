@@ -1392,10 +1392,8 @@ class OptionsDialog(QDialog):
         if dlg.exec() != QDialog.Accepted or dlg.result_runner is None:
             return
         name, exe, kind, desc = dlg.result_runner
-        try:
-            path = Path(os.path.relpath(Path(exe).resolve(), self.settings.harness_path.parent.resolve())).as_posix()
-        except ValueError:                   # another drive (Windows)
-            path = Path(exe).resolve().as_posix()
+        from ..runner_tools import config_path
+        path = config_path(exe, self.settings.harness_path.parent)
         self._add_runner_row(name, {"path": path, "kind": kind, "description": desc})
         self.r_table.setCurrentCell(self.r_table.rowCount() - 1, self.R_NAME)
         self._runners_changed()

@@ -36,7 +36,8 @@ KINDS = {
 }
 # Flags every llama-server has had for a long time; if a --help parse misses one of these it is
 # incomplete, and nothing is filtered (better to pass an unknown flag than to drop -ngl).
-_CORE_FLAGS = {"-m", "--port", "-c", "-ngl"}
+_PROBE_FORMAT = "2"     # change when parsing changes, so cached runner info is read again
+_CORE_FLAGS = {"-m", "--port", "-c"}     # not -ngl: CPU-only builds (ik_llama.cpp) leave it out
 _FLAG_TOKEN = re.compile(r"--?[A-Za-z][\w.-]*")
 _PLACEHOLDER = re.compile(r"[A-Z][A-Z0-9_]*|[\[<{(].*|.*\|.*|\.\.\.")
 _NEG_NUMBER = re.compile(r"-[\d.]")    # a value such as -1, -0.5 or ik's "-op -1,0", not a flag
@@ -139,7 +140,8 @@ class RunnerProbe:
             return {}
 
     def info(self, runner: Runner, refresh: bool = False) -> RunnerInfo:
-        key = hashlib.sha256((" ".join(runner.command) + "|" + runner.identity()).encode()).hexdigest()[:20]
+        key = hashlib.sha256((" ".join(runner.command) + "|" + runner.identity() + "|" + _PROBE_FORMAT)
+                             .encode()).hexdigest()[:20]
         if not refresh and key in self._mem:
             return self._mem[key]
         disk = self._load()
