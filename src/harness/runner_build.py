@@ -31,6 +31,7 @@ LINUX_TOOLS = [
     ("cmake", "Kitware/CMake", r"^cmake-[\d.]+-linux-x86_64\.tar\.gz$"),
     ("ninja", "ninja-build/ninja", r"^ninja-linux\.zip$"),
 ]
+WINDOWS_CFLAGS = "-D_WIN32_WINNT=0x0A00 -Wa,-muse-unaligned-vector-move"
 WINDOWS_TOOLS = [
     ("gcc", "brechtsanders/winlibs_mingw", r"^winlibs-x86_64-posix-seh-gcc-[\d.]+-mingw-w64ucrt-[\d.]+-r\d+\.zip$"),
     ("cmake", "Kitware/CMake", r"^cmake-[\d.]+-windows-x86_64\.zip$"),
@@ -195,10 +196,17 @@ def toolchain(cfg: HarnessConfig, client: httpx.Client, echo=print, *, fetch: bo
                          ["-DCMAKE_C_COMPILER=gcc", "-DCMAKE_CXX_COMPILER=g++",
                           f"-DCMAKE_MAKE_PROGRAM={ninja.as_posix()}",
                           # Windows 10 APIs everywhere (MinGW assumes an older Windows; the projects set it
-                          # for their own code but not for all vendored libraries, e.g. cpp-httplib)
-                          "-DCMAKE_C_FLAGS=-D_WIN32_WINNT=0x0A00", "-DCMAKE_CXX_FLAGS=-D_WIN32_WINNT=0x0A00",
+                          # for their own code but not for all vendored libraries, e.g. cpp-httplib).
+                          # -muse-unaligned-vector-move: GCC on Windows can't keep the stack 32-byte aligned
+                          # (GCC bug 54412), so its aligned AVX stores to stack slots (vmovaps ymm, [rsp+..])
+                          # crash at random; the assembler makes them unaligned moves, as fast on aligned data.
+                          f"-DCMAKE_C_FLAGS={WINDOWS_CFLAGS}", f"-DCMAKE_CXX_FLAGS={WINDOWS_CFLAGS}",
                           # one llama-server.exe, without the toolchain's runtime DLLs beside it
-                          "-DCMAKE_EXE_LINKER_FLAGS=-static"],
+                          "-DCMAKE_EXE_LINKER_FLAGS=-static",
+                          # ggml's own thread pool, not OpenMP: GCC's libgomp wakes its threads slowly on
+                          # Windows, and generation syncs them hundreds of times per token (ik coder:
+                          # 2.4 tok/s with it, 14.8 without; prompts the same)
+                          "-DGGML_OPENMP=OFF"],
                          " + ".join(d.name for d in dirs.values()), gcc.parent,
                          str(gcc.parent / "objdump.exe") if (gcc.parent / "objdump.exe").exists() else None)
     cxx = shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")

@@ -20,9 +20,9 @@ runners:
   llama.cpp-b13171-cuda-12.4:
     path: {windows: ../../runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}
     description: llama.cpp b13171, official CUDA 12.4 build; slower than Vulkan on this card
-  # ik_llama.cpp publishes no builds, so it is built here from its source (GCC, for this CPU). Its CPU
-  # build ran the coder and the 35B about twice as fast as b8575 (2026-12-12, README) and leaves the GPU
-  # free; its vision crashes on Qwen3.5.
+  # ik_llama.cpp publishes no builds, so it is built here from its source (GCC, for this CPU). On the CPU
+  # alone it reads prompts about twice as fast as b8575 and generates as fast or faster (2026-12-14,
+  # README), and leaves the GPU free; its vision crashes on Qwen3.5.
   ik_llama.cpp-b5432-cpu:
     path: {windows: ../../runners/ik_llama.cpp-b5432-cpu/llama-server.exe, linux: ~/llm/runners/ik_llama.cpp-b5432-cpu/llama-server}
     kind: ik_llama.cpp

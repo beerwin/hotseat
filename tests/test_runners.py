@@ -450,7 +450,9 @@ def test_portable_tools_are_fetched_once_and_checked(tmp_path, monkeypatch):
     tamper["on"] = False
     tc = runner_build.toolchain(cfg, client, echo=lambda s: None)
     assert tc.cmake.endswith("cmake.exe") and tc.generator == "Ninja" and "-DCMAKE_C_COMPILER=gcc" in tc.cmake_args
-    assert "gcc-windows-v1" in tc.description and (tmp_path / "runners" / ".tools" / "cmake-windows-v1" / ".ok").exists()
+    assert "gcc-windows-v1" in tc.description
+    assert "-DCMAKE_CXX_FLAGS=-D_WIN32_WINNT=0x0A00 -Wa,-muse-unaligned-vector-move" in tc.cmake_args
+    assert "-DGGML_OPENMP=OFF" in tc.cmake_args and (tmp_path / "runners" / ".tools" / "cmake-windows-v1" / ".ok").exists()
     seen.clear()
     runner_build.toolchain(cfg, client, echo=lambda s: None)           # already there: nothing downloaded
     assert seen == []

@@ -408,7 +408,11 @@ default_runner: llama.cpp-winget   # optional: models without a runner use it (e
 - **Build tools.** On Windows the tools are portable and downloaded on the first build into
   `runners_dir/.tools` (about 330 MB, 1.5 GB unpacked, SHA-256 checked, no administrator rights, nothing
   on C:): GCC (WinLibs' MinGW-w64 build), CMake and Ninja. GCC rather than clang because these projects are
-  developed with GCC and their code relies on headers GCC's C++ library includes indirectly. Elsewhere the
+  developed with GCC and their code relies on headers GCC's C++ library includes indirectly. Two settings
+  make GCC's Windows builds work: the assembler turns aligned AVX moves into unaligned ones
+  (`-Wa,-muse-unaligned-vector-move`; GCC can't keep the stack 32-byte aligned on Windows, GCC bug 54412,
+  and the ik build crashed on its first prompt), and ggml uses its own thread pool instead of OpenMP
+  (GCC's libgomp wakes threads so slowly on Windows that ik generated 2.4 instead of 15 tok/s). Elsewhere the
   system's compiler is used (`build-essential`, or Xcode's tools), with the system's `cmake` if it has one;
   on Linux without it, portable CMake and Ninja are downloaded the same way (about 60 MB, no root needed).
   Tool folders are named per system, so one `runners_dir` can't mix Windows and Linux tools.
@@ -430,7 +434,7 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
 ## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
 
 - **Runners.** The coder and the 35B run on ik_llama.cpp's CPU build (`ik_llama.cpp-b5432-cpu`, built here
-  from source; about twice as fast, table below), the 35B's image requests and the 9B and router on the
+  from source; about twice winget's prompt speed, tables below), the 35B's image requests and the 9B and router on the
   winget llama.cpp (`llama.cpp-winget`, b8575, Vulkan), and Qwen3-Omni and Gemma on
   `llama.cpp-b13159-vulkan`, the first build with Qwen3-Omni's audio encoder; b8575 runs the rest 20-25%
   faster than b13159. Runners compared with `harness runners bench` (2026-12-12, tok/s, prompt /
@@ -444,6 +448,21 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   | ik_llama.cpp b5849, CPU only | **166 / 20.6** | **86 / 13.6** | 168 / 14.7 | 125 / **15.8** |
   | ik_llama.cpp b5849, CUDA, experts on the CPU (`-op -1,0`) | 107 / 11.1 | 81 / 5.2 | **201 / 15.0** | **153** / 12.4 |
   | ik_llama.cpp b5849, CUDA, default offload | 76 / 10.9 | | | |
+
+  Again on 2026-12-14 (3k prompts), with the build from source and the other official builds:
+
+  | runner | coder | 35B |
+  |---|---|---|
+  | b8575 Vulkan (winget) | 76-82 / 10.9-13.4 | 82 / 13.4 |
+  | ik_llama.cpp b5432 (1052042db), CPU, built here | **165 / 15.8** | **150 / 12.1** |
+  | ik_llama.cpp b5849, CPU (Thireus's build) | 163-173 / 20.5-21.2 | 165 / 17.5 |
+  | llama.cpp b13263, CPU only (official) | 57 / 11.3 | 90 / 12.0 |
+  | llama.cpp b13263, OpenVINO (official) | 51 / 0.9, load 235 s | |
+  | llamafile 0.10.7, CPU (`--device none`) | 56 / 9.3 | 69 / 8.8 |
+
+  The build from source reads prompts as fast as Thireus's but generates about a quarter slower. Thireus's
+  build comes from Thireus's fork (467 commits not in ik's main branch, 50 of main's missing) and is
+  compiled with MSVC and LLVM's OpenMP, so it is a different program; only official sources are used here.
 
   Measured in WSL (2026-12-14; 24 of the 48 logical CPUs, prompt of ~3k tokens, tok/s prompt / generation,
   load in s):

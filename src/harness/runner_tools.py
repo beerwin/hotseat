@@ -402,7 +402,8 @@ async def bench_one(cfg: HarnessConfig, spec: ModelSpec, files, runner: Runner, 
         res.update(prompt_tokens=tm.get("prompt_n"), prompt_tps=round(tm.get("prompt_per_second", 0), 1),
                    gen_tokens=tm.get("predicted_n"), gen_tps=round(tm.get("predicted_per_second", 0), 1))
     except Exception as e:
-        res["error"] = str(e).splitlines()[0][:300]
+        msg = (str(e).splitlines() or [""])[0][:300]
+        res["error"] = msg or f"{type(e).__name__} (the server closed the connection: did it crash? see its log)"
     finally:
         await srv.stop()
     return res
