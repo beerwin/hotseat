@@ -471,7 +471,8 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
 
   | runner | prompt / generation |
   |---|---|
-  | ik_llama.cpp b5451, CPU | **142** / 10.0 |
+  | ik_llama.cpp b5451, CPU, `-t 12` (the entry) | 125 / **12.0** |
+  | same, `-t 24` | 114-142 / 8.4-10.0 |
   | same, MTP depth 2 + `-mtprot iq4_ks` | 124 / 10.6 |
   | same, MTP depth 1 / 2 / 3 | 103-113 / 3.9-7.7 |
   | llama.cpp CUDA b13171 (b13361 the same), attention on the GPU | 73 / 12.0 |

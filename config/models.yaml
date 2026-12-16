@@ -99,8 +99,9 @@ models:
     # Qwen3.5 35B: 150-190 / 12); with MTP (depth 1-3, -mtprot iq4_ks) 103-124 / 3.9-10.6, so none
     # here: on the CPU each guessed token reads another 8 experts. llama.cpp CUDA (attention on
     # the GPU): 73 / 12, with MTP depth 2 68 / 16; its CPU build 59 / 9.9, Vulkan b13159 37 / 7.8.
+    # -t 12: generation 12.0 tok/s, at -t 24 8.4-10.0 (more threads to sync per token).
     # Thinking-mode sampling from Qwen (a request's own values win).
-    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload, --temp, 1.0, --top-p, 0.95, --top-k, 20, --min-p, 0.0]
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 12, -tb, 46, --no-mmproj-offload, --temp, 1.0, --top-p, 0.95, --top-k, 20, --min-p, 0.0]
     runner_args:
       llama.cpp: [--spec-type, draft-mtp, --spec-draft-n-max, 2]   # MTP pays off with the GPU
 
