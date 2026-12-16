@@ -464,6 +464,27 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   build comes from Thireus's fork (467 commits not in ik's main branch, 50 of main's missing) and is
   compiled with MSVC and LLVM's OpenMP, so it is a different program; only official sources are used here.
 
+  **Qwen4-35B-A3B** (trial, 2026-12-16; `qwen4-35b-a3b`, picked by name only): unsloth's UD-Q4_K_M is two
+  files (36 GB, the second an 11.5 GB n-gram table; `harness pull` fetches every part of a split GGUF). It
+  runs on ik_llama.cpp b5451 (built from main the same day, with its Qwen4 kernels) on the CPU, and on
+  llama.cpp CUDA b13171 for images (ik's vision fails an assert on its image tokens). 3k prompt, tok/s:
+
+  | runner | prompt / generation |
+  |---|---|
+  | ik_llama.cpp b5451, CPU | **142** / 10.0 |
+  | same, MTP depth 2 + `-mtprot iq4_ks` | 124 / 10.6 |
+  | same, MTP depth 1 / 2 / 3 | 103-113 / 3.9-7.7 |
+  | llama.cpp CUDA b13171 (b13361 the same), attention on the GPU | 73 / 12.0 |
+  | same, MTP depth 2 (`--spec-type draft-mtp --spec-draft-n-max 2`) | 68 / **16.3** |
+  | llama.cpp b13263, CPU, MTP depth 2 | 59 / 9.9 |
+  | llama.cpp b13159, Vulkan, MTP depth 2 | 37 / 7.8 |
+
+  Multi-token prediction (built into every Qwen4 GGUF) is accepted 50-75% of the time, but on the CPU each
+  guessed token wakes another 8 of the 256 experts, so checking guesses costs as much as it saves; with
+  the GPU it gains a third. ik without it has the shortest turns (a 3k prompt and 300 tokens: 51 s, CUDA
+  with MTP 62 s), but the Qwen3.5 35B is still faster here (45 s). ik b5451 runs the coder and the 35B
+  as fast as b5432 (170 / 16 and 189 / 12).
+
   Measured in WSL (2026-12-14; 24 of the 48 logical CPUs, prompt of ~3k tokens, tok/s prompt / generation,
   load in s):
 

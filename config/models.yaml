@@ -83,6 +83,27 @@ models:
     # (59 vs 83 tok/s), which costs more on every step; the client edits with small replacements.
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload]
 
+  - id: qwen4-35b-a3b
+    runner: [ik_llama.cpp-b5451-cpu, llama.cpp-b13171-cuda-12.4]
+    vision_runner: llama.cpp-b13171-cuda-12.4   # ik's vision fails an assert on Qwen4's image tokens (b5451)
+    description: "Trial (2026-12-16): Qwen4 MoE (35B, 3B active), experts in RAM; sees images. Pick it by name."
+    repo: unsloth/Qwen4-35B-A3B-GGUF
+    file: UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf     # part 2 is the 11.5 GB n-gram table
+    mmproj: mmproj-F16.gguf
+    size_mb: 36100
+    ctx: 65536
+    vram_mb: 0
+    # Below the 35B until it has been used for real work: chosen only by name.
+    capabilities: {reasoning: 7, chat: 7, code: 6, vision: 6, tools: 7}
+    # Measured 2026-12-16 (3k prompt, tok/s prompt / generation): ik b5451 CPU 142 / 10.0 (the
+    # Qwen3.5 35B: 150-190 / 12); with MTP (depth 1-3, -mtprot iq4_ks) 103-124 / 3.9-10.6, so none
+    # here: on the CPU each guessed token reads another 8 experts. llama.cpp CUDA (attention on
+    # the GPU): 73 / 12, with MTP depth 2 68 / 16; its CPU build 59 / 9.9, Vulkan b13159 37 / 7.8.
+    # Thinking-mode sampling from Qwen (a request's own values win).
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload, --temp, 1.0, --top-p, 0.95, --top-k, 20, --min-p, 0.0]
+    runner_args:
+      llama.cpp: [--spec-type, draft-mtp, --spec-draft-n-max, 2]   # MTP pays off with the GPU
+
   - id: qwen3-omni-30b-a3b
     description: Hears speech and sounds, and sees (MoE, experts in RAM). Serves requests with audio or video.
     repo: ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF

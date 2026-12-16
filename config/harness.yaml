@@ -45,6 +45,13 @@ runners:
   llama.cpp-b13263-cuda-12.8:
     path: {linux: ~/llm/runners/llama.cpp-b13263-cuda-12.8/llama-b13263/llama-server}
     description: llama.cpp b13263, official ubuntu-cuda-12.8-x64 build
+  ik_llama.cpp-b5451-cpu:
+    path: {windows: ../../runners/ik_llama.cpp-b5451-cpu/llama-server.exe}
+    kind: ik_llama.cpp
+    description: ik_llama.cpp b5451 (30df28a3f), CPU, built here from source for this CPU
+  llama.cpp-b13361-cuda-12.4:
+    path: {windows: ../../runners/llama.cpp-b13361-cuda-12.4/llama-server.exe}
+    description: llama.cpp b13361, official win-cuda-12.4-x64 build
 default_runner:                # used by models that name no runner, or none set up on this system
   windows: llama.cpp-winget
   linux: llama.cpp-b13263-cuda-12.8
