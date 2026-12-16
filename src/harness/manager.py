@@ -13,7 +13,7 @@ from typing import Callable
 from .backend.kvcache import KVCache
 from .backend.llama_server import BackendStartError, LlamaServer, free_port
 from .config import HarnessConfig
-from .downloader import ModelFiles, ensure_downloaded
+from .downloader import ModelFiles, ModelNotDownloaded, ensure_downloaded
 from .registry import ModelSpec, Registry
 from .runners import RunnerProbe, filter_args
 
@@ -125,6 +125,8 @@ class ModelManager:
         if self.cfg.preload_router:
             try:
                 await self.ensure_router()
+            except ModelNotDownloaded as e:     # a new workspace: nothing downloaded yet
+                log.warning("%s; until then, classification falls back to rules", e)
             except Exception:
                 log.exception("router model failed to start; classification falls back to rules")
         self._reaper = asyncio.create_task(self._reap_loop())

@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ..config import HarnessConfig
+from ..downloader import ModelNotDownloaded
 from ..manager import Lease, ModelManager
 from ..registry import CAPABILITIES, Registry
 from ..router import (
@@ -216,7 +217,10 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
             try:
                 lease = await mgr.acquire(decision.model_id, vision=features.has_media)
             except Exception as e:
-                log.exception("could not load %s", decision.model_id)
+                if isinstance(e, (ModelNotDownloaded, FileNotFoundError)):   # what's missing is in the message
+                    log.warning("could not load %s: %s", decision.model_id, e)
+                else:
+                    log.exception("could not load %s", decision.model_id)
                 raise UpstreamError(503, f"could not load {decision.model_id}: {e}", "overloaded_error") from e
             wait_s = time.monotonic() - t0
             if wait_s > 1:

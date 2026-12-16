@@ -2009,7 +2009,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("Harness")
     try:                                  # a fresh install: make the workspace's folders
         from ..config import load_config
-        load_config(None).ensure_dirs()
+        load_config(None).ensure_workspace()
     except Exception:
         pass
     win = MainWindow(args.url, args.workspace, auto_start=not args.no_start)

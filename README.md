@@ -108,7 +108,13 @@ Routing only picks models that are already downloaded, so pull the ones you want
 minutes for the large ones. Files go to `models_dir` (`models/` in the workspace).
 
 **The workspace.** Everything the harness keeps is in folders beside `config/`, created when missing (a
-fresh checkout makes them on its first start):
+fresh checkout makes them on its first start). The settings are found in this order: `$HARNESS_CONFIG`,
+`config/harness.yaml` in the current folder, the source checkout's `config/harness.yaml`. With none of
+them (an installed harness started in an empty folder), the current folder becomes a new workspace: a
+starting `config/harness.yaml` and `config/models.yaml` (no runners, a general model list; nothing
+downloaded) and the folders below. A missing `models.yaml` is written the same way. Then
+`harness runners install llama.cpp` (or an installed llama.cpp on PATH) and `harness pull router` make it
+usable; until then requests say what's missing.
 
 | folder | setting | what |
 |---|---|---|

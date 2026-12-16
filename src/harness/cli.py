@@ -20,9 +20,15 @@ app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 ConfigOpt = typer.Option(None, "--config", "-c", help="Path to harness.yaml (default: config/harness.yaml).")
 
 
-def _load(config: Optional[Path]):
+def _config(config: Optional[Path]):
+    """The settings; a new workspace (settings, model list, folders) is set up where none exists yet."""
     cfg = load_config(config)
-    cfg.ensure_dirs()
+    cfg.ensure_workspace()
+    return cfg
+
+
+def _load(config: Optional[Path]):
+    cfg = _config(config)
     return cfg, load_registry(cfg.registry_path)
 
 
@@ -49,9 +55,13 @@ def serve(
     cfg, reg = _load(config)
     if dump_requests:
         cfg.dump_dir = dump_requests.resolve()
-    default = cfg.default_runner_obj()
-    typer.echo(f"runner:       {default.name} ({default.program})" + (
-        f"; {len(cfg.runners)} runners defined" if cfg.runners else ""))
+    try:
+        default = cfg.default_runner_obj()
+        typer.echo(f"runner:       {default.name} ({default.program})" + (
+            f"; {len(cfg.runners)} runners defined" if cfg.runners else ""))
+    except FileNotFoundError as e:          # models can still name a runner; requests say what's missing
+        typer.echo(f"runner:       none ({e})")
+    typer.echo(f"settings:     {cfg._config_file}")
     typer.echo(f"models dir:   {cfg.models_path}")
     api = create_app(cfg, reg)
     server = uvicorn.Server(uvicorn.Config(api, host=host or cfg.host, port=port or cfg.port, log_level="warning"))
@@ -131,7 +141,7 @@ def route(
 @app.command()
 def status(config: Optional[Path] = ConfigOpt):
     """Show what the running proxy has loaded."""
-    cfg = load_config(config)
+    cfg = _config(config)
     try:
         r = httpx.get(f"http://{cfg.host}:{cfg.port}/harness/status", timeout=5)
     except httpx.HTTPError as e:
@@ -164,7 +174,8 @@ def runners_list(config: Optional[Path] = ConfigOpt,
         state = f"{r.version or '?'} {r.backend}".strip() if r.available == "yes" else f"unavailable: {r.available}"
         typer.echo(f"{mark} {r.name:<{w}} {r.kind:<13} {state}")
         if r.program:
-            away = "" if in_runners_dir(cfg, r.program) else "   (outside the runners folder: harness runners tidy)"
+            away = "" if r.name not in cfg.runners or in_runners_dir(cfg, r.program) \
+                else "   (outside the runners folder: harness runners tidy)"
             typer.echo(f"  {'':<{w}} {r.program}{away}")
         if r.models:
             typer.echo(f"  {'':<{w}} models: {', '.join(r.models)}")
@@ -208,7 +219,7 @@ def runners_install(
     from .runner_tools import SOURCES, get_runner, plan, register
     if kind not in SOURCES:
         raise typer.BadParameter(f"kind: one of {', '.join(SOURCES)}")
-    cfg = load_config(config)
+    cfg = _config(config)
     try:
         with httpx.Client(timeout=30) as c:
             p = plan(cfg, kind, tag, c)
@@ -250,7 +261,7 @@ def runners_rebuild(
     from .config import default_config_path
     from .runner_build import PatchError, rebuild
     from .runner_tools import register, switch_models
-    cfg = load_config(config)
+    cfg = _config(config)
     try:
         r = cfg.runner(runner)
     except (KeyError, FileNotFoundError) as e:
@@ -282,8 +293,7 @@ def runners_tidy(config: Optional[Path] = ConfigOpt):
     runner that lives elsewhere (e.g. one installed by winget) is copied in; the original stays."""
     from .config import default_config_path
     from .runner_tools import tidy
-    cfg = load_config(config)
-    cfg.ensure_dirs()
+    cfg = _config(config)
     try:
         done = tidy(cfg, Path(config) if config else default_config_path(), echo=typer.echo)
     except (ValueError, FileExistsError, OSError) as e:
@@ -302,7 +312,7 @@ def runners_rename(old: str = typer.Argument(..., help="The runner's name."),
     runner_args) and its folder in the runners folder."""
     from .config import default_config_path
     from .runner_tools import rename_runner
-    cfg = load_config(config)
+    cfg = _config(config)
     try:
         done = rename_runner(cfg, Path(config) if config else default_config_path(), old, new)
     except (KeyError, ValueError, FileExistsError, RuntimeError) as e:

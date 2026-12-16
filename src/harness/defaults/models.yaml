@@ -1,0 +1,80 @@
+# Model registry, written for a new workspace. Download models with `harness pull <id>` (or Options ›
+# Models); routing only picks downloaded ones.
+#
+# capabilities: score 0-10 per kind of task (chat, code, reasoning, vision, audio, tools). For each
+#   request the router works out the capability the task needs, then picks the highest-scoring model
+#   that also has every *required* capability (tools, vision, audio) and enough context.
+# vram_mb: rough GPU memory the model needs, checked against vram_budget_mb.
+# args: extra llama-server arguments. -ngl = layers on the GPU (0 = CPU only); --n-cpu-moe N keeps the
+#   expert weights of the first N layers in system RAM (MoE models on a small GPU); --no-op-offload
+#   computes those on the CPU for prompts too, instead of copying them to the GPU for every batch.
+#   -t / -tb: threads for generation / prompts (llama-server picks them if left out).
+# runner: which llama-server build (harness.yaml's runners) runs it; a list is tried in order.
+# Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have.
+
+models:
+  - id: router
+    role: router
+    description: Qwen3.5 2B on the CPU. Classifies tasks and answers background calls.
+    repo: unsloth/Qwen3.5-2B-GGUF
+    file: Qwen3.5-2B-Q4_K_M.gguf
+    size_mb: 1222
+    ctx: 16384
+    vram_mb: 0
+    capabilities: {chat: 3, tools: 2}
+    args: [-ngl, 0, --reasoning, "off"]   # no thinking: short, fast answers
+
+  - id: qwen3.5-9b
+    description: General model, entirely on the GPU; sees images.
+    repo: unsloth/Qwen3.5-9B-GGUF
+    file: Qwen3.5-9B-Q4_K_M.gguf
+    mmproj: mmproj-F16.gguf
+    size_mb: 6293
+    ctx: 32768
+    vram_mb: 7200
+    capabilities: {chat: 7, reasoning: 6, code: 5, vision: 6, tools: 6}
+    args: [-ngl, 99]
+
+  - id: qwen3-coder-30b-a3b
+    description: MoE coding model. Attention and KV cache on the GPU, experts in system RAM (needs ~20 GB).
+    repo: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
+    file: Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
+    size_mb: 17697
+    ctx: 65536
+    vram_mb: 5000
+    capabilities: {code: 9, tools: 8, chat: 5, reasoning: 5}
+    # q8_0 KV cache: 64k tokens in f16 would take 6 GB. Sampling: Qwen's recommended values.
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -fa, "on", -ctk, q8_0, -ctv, q8_0, --temp, 0.7, --top-p, 0.8, --top-k, 20, --repeat-penalty, 1.05]
+
+  - id: qwen3.5-35b-a3b
+    description: Largest general model (MoE, experts in RAM; needs ~24 GB). Best reasoning; sees images.
+    repo: unsloth/Qwen3.5-35B-A3B-GGUF
+    file: Qwen3.5-35B-A3B-Q4_K_M.gguf
+    mmproj: mmproj-F16.gguf
+    size_mb: 21854
+    ctx: 65536
+    vram_mb: 5500
+    capabilities: {reasoning: 9, chat: 8, code: 7, vision: 8, tools: 8}
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload]
+
+  - id: qwen3-omni-30b-a3b
+    description: Hears speech and sounds, and sees (MoE, experts in RAM). Serves requests with audio or video.
+    repo: ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF
+    file: Qwen3-Omni-30B-A3B-Instruct-Q4_K_M.gguf
+    mmproj: mmproj-Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf
+    size_mb: 19021
+    ctx: 32768
+    vram_mb: 5000
+    capabilities: {audio: 9, vision: 6, chat: 6, tools: 6, reasoning: 5, code: 4}
+    args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -fa, "on", -ctk, q8_0, -ctv, q8_0]
+
+  - id: gemma-4-e4b
+    description: Small model that hears and sees, entirely on the GPU. Pick it by name; Qwen3-Omni is the default for audio.
+    repo: ggml-org/gemma-4-E4B-it-GGUF
+    file: gemma-4-E4B-it-Q4_0.gguf
+    mmproj: mmproj-gemma-4-E4B-it-Q8_0.gguf
+    size_mb: 5150
+    ctx: 16384
+    vram_mb: 4000
+    capabilities: {audio: 6, vision: 5, chat: 5, tools: 5, reasoning: 4, code: 3}
+    args: [-ngl, 99]

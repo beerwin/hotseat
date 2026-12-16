@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 log = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# Starting settings and model list for a new workspace (shipped with the package).
+DEFAULTS_DIR = Path(__file__).resolve().parent / "defaults"
 
 # A setting may differ per system: {windows: ..., macos: ..., linux: ..., default: ...}.
 PLATFORM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
@@ -141,6 +143,7 @@ class HarnessConfig(BaseModel):
     dump_dir: Path | None = None
 
     config_dir: Path = Field(default=Path("."), exclude=True)
+    _config_file: Path | None = PrivateAttr(default=None)   # the harness.yaml it was loaded from
 
     def resolve(self, p: Path) -> Path:
         p = Path(os.path.expandvars(os.path.expanduser(str(p))))
@@ -189,6 +192,22 @@ class HarnessConfig(BaseModel):
     def runner_info_file(self) -> Path:
         """Where what each runner supports (version, flags) is cached, per system."""
         return self.cache_path / f"runners-{PLATFORM}.json"
+
+    def ensure_workspace(self) -> list[str]:
+        """Set up what's missing of the workspace (a fresh install or an empty folder): harness.yaml and
+        the model list from the starting ones, and the folders (ensure_dirs). Returns what can't be made."""
+        failed = []
+        for path, name in ((self._config_file, "harness.yaml"), (self.registry_path, "models.yaml")):
+            if path is None or path.exists():
+                continue
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(DEFAULTS_DIR / name, path)
+                log.info("new workspace: wrote %s", path)
+            except OSError as e:
+                log.warning("can't create %s: %s", path, e)
+                failed.append(str(path))
+        return failed + self.ensure_dirs()
 
     def ensure_dirs(self) -> list[str]:
         """Create the workspace's folders that don't exist yet (a fresh install): runners, models, build,
@@ -301,19 +320,26 @@ class HarnessConfig(BaseModel):
             if hits:
                 return [hits[0]]
         raise FileNotFoundError(
-            f"llama-server not found ({self.llama_server!r}). Install llama.cpp ({INSTALL_HINT}) "
+            f"llama-server not found ({self.llama_server!r}). Get one into the runners folder with "
+            f"`harness runners install llama.cpp`, install llama.cpp ({INSTALL_HINT}), "
             "or set llama_server in harness.yaml."
         )
 
 
 def default_config_path() -> Path:
+    """$HARNESS_CONFIG; else config/harness.yaml in the current folder; else the source checkout's (when
+    running from one). With none of them, the current folder becomes a new workspace: its
+    config/harness.yaml (ensure_workspace writes it)."""
     env = os.environ.get("HARNESS_CONFIG")
     if env:
         return Path(env)
     local = Path.cwd() / "config" / "harness.yaml"
     if local.is_file():
         return local
-    return PROJECT_ROOT / "config" / "harness.yaml"
+    checkout = PROJECT_ROOT / "config" / "harness.yaml"
+    if checkout.is_file():
+        return checkout
+    return local
 
 
 def load_config(path: str | Path | None = None) -> HarnessConfig:
@@ -324,4 +350,5 @@ def load_config(path: str | Path | None = None) -> HarnessConfig:
     data = {k: for_platform(v) for k, v in data.items()}
     cfg = HarnessConfig(**{k: v for k, v in data.items() if v is not None})
     cfg.config_dir = path.resolve().parent
+    cfg._config_file = path.resolve()
     return cfg
