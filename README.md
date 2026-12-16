@@ -362,6 +362,25 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
 `POST /harness/shutdown` (stops the harness and its models; only from this machine).
 
+## Image models
+
+Pictures are made with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (official
+release builds in `runners/stable-diffusion.cpp-b1248-vulkan` and `-cpu`), separately from the harness for
+now. `config/images.yaml` lists the models and their settings; `scripts/sd.py` runs them:
+
+```
+uv run python scripts/sd.py sd-turbo "a red fox in fresh snow, photo"        # -> images/sd-turbo-<time>.png
+uv run python scripts/sd.py sdxl-1.0 "a lighthouse at dusk" --fast -- --seed 7
+```
+
+| model | size | here (2026-12-16) |
+|---|---|---|
+| `sd-turbo` | 512×512, 1 step | GPU 9 s (6 s `--fast`), CPU 19 s (8 s `--fast`) |
+| `sdxl-1.0` (with the fp16-fixed VAE) | 1024×1024, 20 steps | GPU ~10 min (28 s a step, card at 97-100 C), CPU 41-49 s a step |
+
+`--fast` decodes with the tiny decoder (TAESD; nearly the same picture). `--runner` picks the CPU or Vulkan
+build; flags after `--` go to `sd-cli` and win over the model's.
+
 ## Configuration
 
 - `config/harness.yaml`: binary path, ports, models dir, VRAM budget, idle TTL, routing switches.
