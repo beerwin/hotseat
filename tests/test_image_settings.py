@@ -117,7 +117,7 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
     dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
     tab = dlg.images
     titles = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
-    assert titles[:4] == ["Harness", "Models", "Runners", "Images"]
+    assert titles[:4] == ["Harness", "Models", "Runners", "Image generators"]
     assert tab.table.rowCount() == 2 and tab.table.item(0, 0).text() == "stable-diffusion.cpp-b1248-vulkan"
     steps = load_images(cfg / "images.yaml").models["sd-turbo"].steps       # whatever the file has now
     assert tab.list.count() == 2 and tab.list.item(0).text().startswith(f"sd-turbo  —  512×512, {steps} steps")

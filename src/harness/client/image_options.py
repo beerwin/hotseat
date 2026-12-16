@@ -20,6 +20,21 @@ from .options import _CellEditorDelegate, _EditorRow, _hint, _parse_env, _PathEd
 from .value_editors import edit_args, edit_list, edit_pairs, join_list, split_list
 from .widgets import Hint, TwoLineDelegate
 
+
+def _panel(title: str, hint: str = "") -> tuple[QWidget, QGroupBox]:
+    """A section as on the other tabs (a heading in a larger font, then the bordered box), as one
+    widget so the splitter can size it."""
+    panel = QWidget()
+    lay = QVBoxLayout(panel)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    lay.addWidget(QLabel(title, objectName="section"))
+    if hint:
+        lay.addWidget(Hint(hint))
+    box = QGroupBox()
+    lay.addWidget(box, 1)
+    return panel, box
+
 NAME, PROGRAM, ARGS, ENV, DESC = range(5)
 
 
@@ -64,7 +79,7 @@ class ImagesTab(QWidget):
         rrow.addWidget(QPushButton("Remove", clicked=self._remove_runner))
         rrow.addWidget(QPushButton("Choose program…", clicked=self._choose_program))
         rrow.addStretch(1)
-        rbox = QGroupBox("Image runners (stable-diffusion.cpp builds; program paths are this system's)")
+        rpanel, rbox = _panel("Image runners", "stable-diffusion.cpp builds; the program paths are this system's.")
         rl = QVBoxLayout(rbox)
         rl.addWidget(t, 1)
         rl.addLayout(rrow)
@@ -160,13 +175,13 @@ class ImagesTab(QWidget):
         msplit.addWidget(left)
         msplit.addWidget(scroll)
         msplit.setSizes([260, 700])
-        mbox = QGroupBox("Image models")
+        mpanel, mbox = _panel("Image models")
         ml = QVBoxLayout(mbox)
         ml.addWidget(msplit)
 
         split = QSplitter(Qt.Vertical)
-        split.addWidget(rbox)
-        split.addWidget(mbox)
+        split.addWidget(rpanel)
+        split.addWidget(mpanel)
         split.setSizes([230, 430])
         lay.addWidget(split, 1)
         self._runners_changed()

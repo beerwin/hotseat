@@ -367,7 +367,7 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 
 The harness also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 (official release builds in `runners/stable-diffusion.cpp-b1248-vulkan` and `-cpu`). `config/images.yaml`
-lists the builds and the models with their settings (size, steps, guidance, sampler); Options › Images
+lists the builds and the models with their settings (size, steps, guidance, sampler); Options › Image generators
 edits it. It is read for every picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
 
 - **Desktop client:** pick an image model in the model box; each message is then a picture prompt, and
@@ -380,7 +380,7 @@ edits it. It is read for every picture, so edits apply without a restart. Pictur
 - **Negative prompts** (what the picture should not show) work with models run at guidance (`cfg_scale`)
   above 1, such as `sdxl-1.0`; at 1 (`sd-turbo`) sd-cli skips the pass they steer, so the harness leaves
   them out and says so in the answer's `notes`. Each model may have a default (`negative_prompt` in
-  images.yaml, Options › Images), used when a request gives none. In the chat, the Avoid field under the
+  images.yaml, Options › Image generators), used when a request gives none. In the chat, the Avoid field under the
   message (shown for such models, kept per model); `harness image --negative "..."`; the API's
   `negative_prompt`.
 - **Command line:** `harness images` lists them; `harness image sd-turbo "a red fox in fresh snow"`

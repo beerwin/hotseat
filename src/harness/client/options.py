@@ -287,7 +287,7 @@ class OptionsDialog(QDialog):
         tabs.addTab(self._harness_tab(), "Harness")
         tabs.addTab(self._models_tab(), "Models")
         tabs.addTab(self._runners_tab(), "Runners")
-        tabs.addTab(self._images_tab(), "Images")
+        tabs.addTab(self._images_tab(), "Image generators")
         if client is not None:
             tabs.addTab(self._client_tab(), "Client")
             tabs.addTab(self._tools_tab(), "Tools")

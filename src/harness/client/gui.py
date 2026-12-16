@@ -520,7 +520,7 @@ class MainWindow(QMainWindow):
         nlabel.setEnabled(False)
         self.negative_edit = QLineEdit(objectName="negative")
         self.negative_edit.setToolTip("Negative prompt: what the picture should not show, e.g. blurry, text, "
-                                      "watermark. Kept for this model. Empty: the model's default (Options › Images).")
+                                      "watermark. Kept for this model. Empty: the model's default (Options › Image generators).")
         self.negative_edit.textEdited.connect(self._negative_edited)
         nl.addWidget(nlabel)
         nl.addWidget(self.negative_edit, 1)
