@@ -158,10 +158,15 @@ MAX_SHOWN = 12_000  # characters of a tool argument or result shown when expande
 THUMBS: dict[str, str] = {}  # thumb:<key> -> base64 PNG, for the chat view's loadResource
 
 
+SAVE_PICTURE = "savepicture"   # link scheme: savepicture:<percent-encoded path of the made picture>
+
+
 def _pictures_html(atts: list[dict]) -> str:
-    """Pictures an image model made: shown larger, each a link to its file."""
+    """Pictures an image model made: shown larger, each a link to its file, and Save to… (a copy in a
+    folder of the user's choosing)."""
     import hashlib
     from pathlib import Path
+    from urllib.parse import quote
     t = theme.current()
     out = []
     for a in atts:
@@ -173,9 +178,11 @@ def _pictures_html(atts: list[dict]) -> str:
         path = a.get("path", "")
         url = html.escape(Path(path).as_uri(), quote=True) if path and Path(path).is_absolute() else ""
         name = html.escape(a.get("name") or path)
+        save = ""
         if url:
             thumb, name = f'<a href="{url}">{thumb}</a>', f'<a href="{url}">{name}</a>'
-        out.append(f'<p>{thumb}<br><span style="color:{t.muted}">{name}</span></p>')
+            save = f' · <a href="{SAVE_PICTURE}:{quote(path, safe="")}">Save to…</a>'
+        out.append(f'<p>{thumb}<br><span style="color:{t.muted}">{name}{save}</span></p>')
     return "".join(out)
 
 

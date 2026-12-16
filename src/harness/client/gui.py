@@ -14,6 +14,7 @@ import base64
 import functools
 import json
 import re
+import shutil
 import os
 import subprocess
 import sys
@@ -52,7 +53,7 @@ from .history import ChatStore, new_chat_id, title_for
 from .mcp_client import McpCall, McpManager, load_servers
 from .skills import SkillSet, discover
 from .pictures import PictureJob, PictureMade
-from .transcript import FAILED, WORKING, Entry, Transcript, chat_markdown, render
+from .transcript import FAILED, SAVE_PICTURE, WORKING, Entry, Transcript, chat_markdown, render
 from . import theme, viewers
 from .viewers import FileView, kind_for
 from .icons import icon
@@ -871,6 +872,9 @@ class MainWindow(QMainWindow):
             e.expanded.remove(section) if section in e.expanded else e.expanded.append(section)
             self._keep_scroll = True  # stay where the user clicked
             self._dirty = True
+        elif url.scheme() == SAVE_PICTURE:
+            from urllib.parse import unquote
+            self.save_picture(Path(unquote(url.toString(QUrl.FullyEncoded).split(":", 1)[1])))
         elif url.scheme() in ("http", "https", "mailto", "file"):   # file: a picture an image model made
             QDesktopServices.openUrl(url)
 
@@ -2030,6 +2034,45 @@ class MainWindow(QMainWindow):
         self._poll()
 
     # ---- files ---------------------------------------------------------------------
+
+    def selected_folder(self) -> Path | None:
+        """The folder selected in the Files panel (a selected file's folder); the project folder if
+        nothing is selected; None without one."""
+        if not self.workspace:
+            return None
+        idx = self.tree.currentIndex()
+        if idx.isValid():
+            path = Path(self.fs_model.filePath(idx))
+            folder = path if path.is_dir() else path.parent
+            if folder.is_dir():
+                return folder
+        return self.workspace.root
+
+    def save_picture(self, src: Path) -> None:
+        """Save to…: a copy of a made picture in a folder chosen in a dialog that opens in the folder
+        selected in the Files panel."""
+        if not src.is_file():
+            self.status.showMessage(f"The picture's file isn't on this computer (any more): {src}", 8000)
+            return
+        start = self.selected_folder() or src.parent
+        folder = QFileDialog.getExistingDirectory(self, f"Save {src.name} to", str(start))
+        if not folder:
+            return
+        dest = Path(folder) / src.name
+        if dest.exists() and QMessageBox.question(
+                self, "Save picture", f"{dest.name} is already in {folder}. Replace it?") != QMessageBox.Yes:
+            return
+        try:
+            shutil.copyfile(src, dest)
+        except OSError as e:
+            QMessageBox.warning(self, "Save picture", f"Can't save it there: {e}")
+            return
+        where = self.workspace.rel(dest) if self.workspace and dest.resolve().is_relative_to(self.workspace.root) \
+            else str(dest)
+        self.status.showMessage(f"Saved {where}", 6000)
+        idx = self.fs_model.index(str(dest))
+        if idx.isValid():
+            self.tree.setCurrentIndex(idx)
 
     def _tree_menu(self, pos) -> None:
         idx = self.tree.indexAt(pos)

@@ -725,6 +725,50 @@ def test_the_record_and_the_check_show_in_the_transcript(tmp_path, qapp):
     win.close()
 
 
+def test_save_a_made_picture_to_the_selected_folder(tmp_path, qapp, monkeypatch):
+    import re
+    from urllib.parse import unquote
+
+    from harness.client import gui as gui_mod
+    from harness.client.transcript import Entry
+    win, ws = window(tmp_path, FakeHarness(), qapp)
+    made = tmp_path / "harness images" / "sdxl-1.0-1.png"     # in the harness's folder, outside the project
+    made.parent.mkdir()
+    made.write_bytes(b"\x89PNG fake")
+    win.entries.append(Entry("assistant", "Seed `1`.", model="sdxl-1.0", route="image",
+                             attachments=[{"name": made.name, "kind": "image", "path": str(made), "show": 256}]))
+    win._dirty = True
+    wait_for(qapp, lambda: "Save to…" in win.transcript.toPlainText())
+    href = re.search(r'href="(savepicture:[^"]+)"', win.transcript.toHtml()).group(1)
+    assert Path(unquote(href.split(":", 1)[1])) == made
+
+    art = ws / "art" / "ships"
+    art.mkdir(parents=True)
+    (art / "old.png").write_bytes(b"x")
+    starts = []
+    answer = {"folder": str(art)}
+    monkeypatch.setattr(gui_mod.QFileDialog, "getExistingDirectory",
+                        staticmethod(lambda parent, title, start: (starts.append(start), answer["folder"])[1]))
+    assert win.selected_folder() == ws                       # nothing selected: the project folder
+    win.tree.setCurrentIndex(win.fs_model.index(str(art / "old.png")))   # a file: its folder
+    assert win.selected_folder() == art
+    win._link_clicked(QtCore.QUrl(href))
+    assert Path(starts[-1]) == art and (art / made.name).read_bytes() == made.read_bytes()
+    assert "Saved art/ships/sdxl-1.0-1.png" in win.status.currentMessage().replace("\\", "/")
+
+    asked = []                                               # already there: asks before replacing
+    monkeypatch.setattr(gui_mod.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: (asked.append(a[2]), gui_mod.QMessageBox.No)[1]))
+    (art / made.name).write_bytes(b"mine")
+    win.save_picture(made)
+    assert asked and (art / made.name).read_bytes() == b"mine"
+    answer["folder"] = ""                                    # dialog cancelled: nothing happens
+    win.save_picture(made)
+    made.unlink()                                            # the harness's copy is gone
+    win.save_picture(made)
+    assert "isn't on this computer" in win.status.currentMessage()
+    win.close()
+
 def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeypatch):
     import base64
 
