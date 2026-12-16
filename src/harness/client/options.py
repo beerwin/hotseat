@@ -1209,10 +1209,11 @@ class OptionsDialog(QDialog):
     # ---- downloads -------------------------------------------------------------------
 
     def _models_dir(self) -> Path:
-        """The models folder as set on the Harness tab (or in the file, while the tab is invalid)."""
+        """The models folder as set on the Harness tab (or in the file, while the tab is invalid). Checked
+        without default_runner: the runners it names are on another tab."""
         for values in (self.harness_values(), self.settings.harness_values()):
             try:
-                cfg = HarnessConfig(**{k: v for k, v in values.items() if v is not None})
+                cfg = HarnessConfig(**{k: v for k, v in values.items() if v is not None and k != "default_runner"})
             except Exception:
                 continue
             cfg.config_dir = self.settings.harness_path.parent

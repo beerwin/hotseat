@@ -1149,3 +1149,23 @@ def test_options_copies_a_chosen_program_into_the_runners_folder(tmp_path, qapp,
     dlg._set_runner_program(0, str(copied), cfg)                 # already there: used as it is, no question
     assert not asked and dlg.runner_values()["runner1"]["path"] == copied.as_posix()
     dlg.close()
+
+
+def test_options_finds_downloaded_models_with_a_default_runner(tmp_path, qapp):
+    """The Models tab checks the models folder from the settings, which name a default runner (defined on
+    the Runners tab): that mustn't make it look in the wrong folder."""
+    from harness.client.options import OptionsDialog
+    from harness.client.settings import Settings
+    conf = tmp_path / "config"
+    conf.mkdir()
+    (conf / "harness.yaml").write_text(
+        "registry: models.yaml\nmodels_dir: ../models\ndefault_runner: r\nrunners:\n  r: {path: llama-server}\n",
+        encoding="utf-8")
+    (conf / "models.yaml").write_text(
+        "models:\n  - {id: router, role: router, repo: a/b-GGUF, file: m.gguf}\n", encoding="utf-8")
+    (tmp_path / "models" / "a__b-GGUF").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "models" / "a__b-GGUF" / "m.gguf").write_bytes(b"GGUF")
+    dlg = OptionsDialog(Settings.load(conf / "harness.yaml"))
+    assert dlg._models_dir() == (tmp_path / "models").resolve()
+    assert dlg._is_downloaded(dlg.settings.models()[0])
+    dlg.close()
