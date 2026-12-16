@@ -44,6 +44,9 @@ FIELDS: dict[str, tuple[str, str, str]] = {
                                      "system in harness.yaml ({windows: …, macos: …, linux: …, default: …}); this edits "
                                      "this system's value."),
     "registry": ("Files", "Model list file", "models.yaml, relative to the settings file's folder."),
+    "images": ("Files", "Image model list file", "images.yaml (stable-diffusion.cpp builds and image models), relative "
+                                                  "to the settings file's folder. Read for every picture: edits apply at once."),
+    "images_dir": ("Files", "Pictures folder", "Where the pictures the image models make are saved."),
     "runners_dir": ("Files", "Runners folder", "Every runner (llama-server build) in its own folder here: downloaded, built, or copied in."),
     "build_dir": ("Files", "Build folder", "Where runners are built from source: the sources (src), the build tools (tools) and the build logs (logs)."),
     "temp_dir": ("Files", "Temp folder", "Temporary files: downloads in progress, copies and builds before they are moved into place."),
@@ -71,7 +74,7 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "dump_dir": ("Debugging", "Dump requests to", "If set, every incoming request body is written to this folder."),
 }
 SECTIONS = ("Server", "Files", "Models", "Routing", "Debugging")
-DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir", "runners_dir", "build_dir", "temp_dir", "cache_dir"}
+DIR_FIELDS = {"images_dir", "models_dir", "log_dir", "dump_dir", "kv_cache_dir", "runners_dir", "build_dir", "temp_dir", "cache_dir"}
 
 
 def _section(title: str, layout) -> QGroupBox:

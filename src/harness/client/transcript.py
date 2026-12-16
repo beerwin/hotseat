@@ -156,6 +156,27 @@ MAX_SHOWN = 12_000  # characters of a tool argument or result shown when expande
 THUMBS: dict[str, str] = {}  # thumb:<key> -> base64 PNG, for the chat view's loadResource
 
 
+def _pictures_html(atts: list[dict]) -> str:
+    """Pictures an image model made: shown larger, each a link to its file."""
+    import hashlib
+    from pathlib import Path
+    t = theme.current()
+    out = []
+    for a in atts:
+        thumb = ""
+        if a.get("thumb"):
+            key = hashlib.sha1(a["thumb"].encode()).hexdigest()[:16]
+            THUMBS[key] = a["thumb"]
+            thumb = f'<img src="thumb:{key}" height="{int(a.get("show", 256))}">'
+        path = a.get("path", "")
+        url = html.escape(Path(path).as_uri(), quote=True) if path and Path(path).is_absolute() else ""
+        name = html.escape(a.get("name") or path)
+        if url:
+            thumb, name = f'<a href="{url}">{thumb}</a>', f'<a href="{url}">{name}</a>'
+        out.append(f'<p>{thumb}<br><span style="color:{t.muted}">{name}</span></p>')
+    return "".join(out)
+
+
 def _attachments_html(atts: list[dict]) -> str:
     import hashlib
 
@@ -248,7 +269,7 @@ def render(entries: list[Entry], now: float | None = None) -> str:
             if e.route:
                 head += _grey(f" · <code>{html.escape(e.route)}</code>")
             head += stats
-            if e.status == WORKING and not e.tokens:
+            if e.status == WORKING and not e.tokens and not e.note:
                 head += _grey(" · waiting for the model (loading it or reading the prompt can take minutes)")
             wrote = e.writing.split(" ")[0] in ("write_file", "edit_file")
             if e.writing and (e.status == WORKING or wrote):
@@ -273,6 +294,8 @@ def render(entries: list[Entry], now: float | None = None) -> str:
                     out.append(_indented("<i>" + html.escape(thought).replace("\n", "<br>") + "</i>"))
             if e.text:
                 out.append(md_html(e.text))
+            if e.attachments:
+                out.append(_pictures_html(e.attachments))
         elif e.kind == "tool":
             t = e.tool
             label = f"<code>{html.escape(_tool_label(t.get('name', ''), t.get('args', {})))}</code>"

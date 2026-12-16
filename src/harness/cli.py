@@ -82,6 +82,87 @@ def list_models(config: Optional[Path] = ConfigOpt):
             typer.echo(f"{'':<24} {m.description}")
 
 
+@app.command("images")
+def list_images(config: Optional[Path] = ConfigOpt):
+    """List image models (images.yaml): the runner each uses here and whether its files are present."""
+    from .images import load_images
+    cfg = _config(config)
+    s = load_images(cfg.images_path)
+    if not s.models:
+        typer.echo(f"no image models ({cfg.images_path})")
+    for m in s.models.values():
+        try:
+            runner = s.runner_for(m)[0]
+        except (FileNotFoundError, KeyError) as e:
+            runner = f"no runner: {e}"
+        missing = s.missing_files(m)
+        state = "missing " + ", ".join(Path(p).name for p in missing) if missing else "ready"
+        typer.echo(f"{m.id:<16} {m.width}x{m.height} {m.steps:>3} steps  {state}  on {runner}")
+        if m.description:
+            typer.echo(f"{'':<16} {m.description}")
+
+
+@app.command("image")
+def make_image(
+    model: str = typer.Argument(..., help="Image model (see `harness images`)."),
+    prompt: str = typer.Argument(..., help="What the picture shows."),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Also copy the picture here."),
+    size: Optional[str] = typer.Option(None, help="WIDTHxHEIGHT (default: the model's)."),
+    steps: Optional[int] = typer.Option(None, help="Sampling steps (default: the model's)."),
+    seed: Optional[int] = typer.Option(None, help="Seed (default: random; printed)."),
+    n: int = typer.Option(1, "-n", help="Number of pictures."),
+    negative: str = typer.Option("", help="What the picture should not show."),
+    fast: bool = typer.Option(False, help="Decode with the tiny decoder (faster, slightly softer)."),
+    runner: Optional[str] = typer.Option(None, help="Image runner to use (default: the model's first one here)."),
+    url: Optional[str] = typer.Option(None, help="Harness URL (default: from the settings)."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Make a picture with an image model, through the running harness (which unloads its language model
+    meanwhile), or directly when no harness is running. Pictures are saved in the images folder."""
+    import shutil
+
+    from .images import ImageError, ImageRequest, generate, load_images
+    cfg = _config(config)
+    body = {"model": model, "prompt": prompt, "n": n, "negative_prompt": negative, "fast": fast,
+            "response_format": "url", **({"size": size} if size else {}), **({"steps": steps} if steps else {}),
+            **({"seed": seed} if seed is not None else {}), **({"runner": runner} if runner else {})}
+    base = url or f"http://{cfg.host}:{cfg.port}"
+    try:
+        r = httpx.post(base + "/v1/images/generations", json=body, timeout=httpx.Timeout(10, read=None))
+    except httpx.ConnectError:
+        typer.echo(f"no harness at {base}; running sd-cli directly")
+        try:
+            s = load_images(cfg.images_path)
+            req = ImageRequest.from_openai(body)
+            res = asyncio.run(generate(s, model, req, out_dir=cfg.images_out_path, work_dir=cfg.temp_path,
+                                       log_file=cfg.log_path / "images.log"))
+        except (ValueError, KeyError, FileNotFoundError, ImageError) as e:
+            raise typer.Exit(_fail(e.args[0] if isinstance(e, KeyError) and e.args else str(e)))
+        paths, info = [p.path for p in res.pictures], (res.runner, res.seed, res.seconds)
+    else:
+        if r.status_code != 200:
+            try:
+                msg = r.json()["error"]["message"]
+            except Exception:
+                msg = r.text
+            raise typer.Exit(_fail(f"{r.status_code}: {msg}"))
+        d = r.json()
+        paths, info = [Path(x["path"]) for x in d["data"]], (d["runner"], d["seed"], d["seconds"])
+    typer.echo(f"{model} on {info[0]}, seed {info[1]}, {info[2]:.1f} s")
+    for i, p in enumerate(paths):
+        typer.echo(str(p))
+        if output:
+            dest = output if len(paths) == 1 else output.with_name(f"{output.stem}-{i + 1}{output.suffix}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, dest)
+            typer.echo(f"  -> {dest}")
+
+
+def _fail(msg: str) -> int:
+    typer.echo(msg, err=True)
+    return 1
+
+
 @app.command()
 def pull(
     ids: list[str] = typer.Argument(None, help="Model ids to download."),

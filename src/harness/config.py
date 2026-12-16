@@ -106,6 +106,8 @@ class HarnessConfig(BaseModel):
     temp_dir: Path = Path("../temp")           # downloads in progress, copies and builds before they are moved in
     cache_dir: Path = Path("../cache")         # saved caches (what each runner supports; KV caches below)
     registry: Path = Path("models.yaml")
+    images: Path = Path("images.yaml")        # image models (stable-diffusion.cpp); a missing file: none
+    images_dir: Path = Path("../images")       # pictures the image models made
     models_dir: Path = Path("../models")
     log_dir: Path = Path("../logs")
 
@@ -164,6 +166,14 @@ class HarnessConfig(BaseModel):
     @property
     def registry_path(self) -> Path:
         return self.resolve(self.registry)
+
+    @property
+    def images_path(self) -> Path:
+        return self.resolve(self.images)
+
+    @property
+    def images_out_path(self) -> Path:
+        return self.resolve(self.images_dir)
 
     @model_validator(mode="after")
     def _known_default_runner(self) -> "HarnessConfig":

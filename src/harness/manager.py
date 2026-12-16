@@ -61,6 +61,7 @@ class ModelManager:
         self._inflight = 0
         self._swapping: str | None = None
         self._waiting: Counter[str] = Counter()
+        self._busy: str | None = None            # exclusive work holding the main slot (a picture)
         self._last_used = time.monotonic()
         self._reaper: asyncio.Task | None = None
         self.loads = 0
@@ -209,6 +210,35 @@ class ModelManager:
             self._cond.notify_all()
         return Lease(model_id, srv.base_url, main=True)
 
+    @contextlib.asynccontextmanager
+    async def exclusive(self, label: str):
+        """Take the main slot for other heavy work (making a picture): wait for requests on the loaded
+        model to finish, unload it, and keep models from loading until the work is done. Requests that
+        arrive meanwhile wait, as they would for a model swap."""
+        async with self._cond:
+            self._waiting[label] += 1
+            try:
+                while self._swapping is not None or self._inflight:
+                    await self._cond.wait()
+                self._swapping = label
+            finally:
+                self._waiting[label] -= 1
+                if not self._waiting[label]:
+                    del self._waiting[label]
+        self._busy = label
+        try:
+            old, self._main = self._main, None
+            if old is not None:
+                log.info("unloading %s for %s", old.spec.id, label)
+                await self._retire(old)
+            yield
+        finally:
+            self._busy = None
+            async with self._cond:
+                self._swapping = None
+                self._last_used = time.monotonic()
+                self._cond.notify_all()
+
     async def release(self, lease: Lease) -> None:
         if lease.released:
             return
@@ -324,7 +354,8 @@ class ModelManager:
         return {
             "router": info(self._router),
             "main": info(self._main),
-            "swapping_to": self._swapping,
+            "swapping_to": None if self._busy else self._swapping,
+            "busy": self._busy,
             "inflight": self._inflight,
             "waiting": dict(self._waiting),
             "idle_s": round(time.monotonic() - self._last_used, 1),

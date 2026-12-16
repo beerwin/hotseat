@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import itertools
 import json
@@ -16,6 +17,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ..config import HarnessConfig
 from ..downloader import ModelNotDownloaded
+from ..images import ImageError, ImageRequest, ImageSettings, generate, load_images
 from ..manager import Lease, ModelManager
 from ..registry import CAPABILITIES, Registry
 from ..router import (
@@ -150,7 +152,11 @@ def _quiet_connection_resets(loop: asyncio.AbstractEventLoop, context: dict) -> 
     loop.default_exception_handler(context)
 
 
-def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager | None = None) -> FastAPI:
+def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager | None = None,
+               images: Callable[[], ImageSettings] | None = None) -> FastAPI:
+    # Image models are read from images.yaml for every request, so edits apply without a restart.
+    image_settings = images or (lambda: load_images(cfg.images_path))
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         asyncio.get_running_loop().set_exception_handler(_quiet_connection_resets)
@@ -276,7 +282,97 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
                 for i in ["auto", *(f"auto:{c}" for c in CAPABILITIES)]]
         data += [{"id": m.id, "object": "model", "owned_by": "harness", "role": m.role,
                   "ctx": m.ctx, "capabilities": m.capabilities} for m in registry.models.values()]
+        try:
+            imgs = image_settings()
+        except Exception as e:      # a broken images.yaml must not hide the language models
+            log.warning("image models unavailable: %s", e)
+        else:
+            data += [{"id": m.id, "object": "model", "owned_by": "harness", "role": "image",
+                      "description": m.description, "size": f"{m.width}x{m.height}", "steps": m.steps}
+                     for m in imgs.models.values() if m.id not in registry]
         return {"object": "list", "data": data}
+
+    jobs: dict[str, asyncio.Future] = {}      # pictures being made (or waiting), by request id
+
+    @app.post("/harness/images/cancel")
+    async def images_cancel(request: Request):
+        """Stop making a picture: {"id": the id sent with it}. sd-cli is killed."""
+        try:
+            job_id = str((await request.json())["id"])
+        except (ValueError, KeyError, TypeError):
+            return error_response("openai", 400, 'give {"id": ...}', "invalid_request_error")
+        task = jobs.get(job_id)
+        if task is None or task.done():
+            return {"cancelled": False}
+        task.cancel()
+        return {"cancelled": True}
+
+    @app.post("/v1/images/generations")
+    async def images_generations(request: Request):
+        """OpenAI's image API (prompt, n, size, response_format b64_json or url) with this harness's
+        extras: negative_prompt, steps, cfg_scale, seed, fast (tiny decoder), runner, and id (to cancel
+        it with POST /harness/images/cancel). Each picture is also saved in images_dir; `url` answers
+        give its file:// URL."""
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("body must be a JSON object")
+            settings = image_settings()
+            model_id = body.get("model") or next(iter(settings.models), None)
+            if model_id is None:
+                raise ValueError(f"no image models; add them to {cfg.images_path}")
+            settings.get(model_id)
+            req = ImageRequest.from_openai(body)
+            fmt = body.get("response_format") or "b64_json"
+            if fmt not in ("b64_json", "url"):
+                raise ValueError("response_format: b64_json or url")
+        except (ValueError, KeyError) as e:
+            msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
+            return error_response("openai", 400, msg, "invalid_request_error")
+        mgr: ModelManager = request.app.state.manager
+
+        async def make():
+            async with mgr.exclusive(f"image:{model_id}"):
+                return await generate(settings, model_id, req, out_dir=cfg.images_out_path,
+                                      work_dir=cfg.temp_path, log_file=cfg.log_path / "images.log")
+
+        # Pictures can take minutes: stop when the client leaves or cancels (sd-cli is killed).
+        task = asyncio.ensure_future(make())
+        job_id = str(body.get("id") or id(task))
+        jobs[job_id] = task
+        try:
+            while not (await asyncio.wait({task}, timeout=1))[0]:
+                if await request.is_disconnected():
+                    task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await task
+                    log.info("image request for %s cancelled: the client left", model_id)
+                    return Response(status_code=499)
+        finally:
+            jobs.pop(job_id, None)
+        if task.cancelled():
+            log.info("image request for %s cancelled", model_id)
+            return error_response("openai", 499, "cancelled", "cancelled")
+        try:
+            result = task.result()
+        except (FileNotFoundError, KeyError) as e:      # no runner here, a model file missing
+            msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
+            log.warning("could not make a picture with %s: %s", model_id, msg)
+            return error_response("openai", 503, msg, "overloaded_error")
+        except ImageError as e:
+            log.error("%s", e)
+            return error_response("openai", 502, str(e))
+        data = []
+        for p in result.pictures:
+            item = {"path": str(p.path)}
+            if fmt == "url":
+                item["url"] = p.path.resolve().as_uri()
+            else:
+                item["b64_json"] = base64.b64encode(p.data).decode()
+            data.append(item)
+        return JSONResponse({"created": int(time.time()), "data": data, "model": result.model,
+                             "runner": result.runner, "seed": result.seed, "seconds": round(result.seconds, 1)},
+                            headers={"X-Harness-Model": result.model, "X-Harness-Route": f"image:{result.runner}"})
 
     @app.get("/health")
     async def health():

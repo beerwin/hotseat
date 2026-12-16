@@ -364,22 +364,32 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 
 ## Image models
 
-Pictures are made with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (official
-release builds in `runners/stable-diffusion.cpp-b1248-vulkan` and `-cpu`), separately from the harness for
-now. `config/images.yaml` lists the models and their settings; `scripts/sd.py` runs them:
+The harness also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
+(official release builds in `runners/stable-diffusion.cpp-b1248-vulkan` and `-cpu`). `config/images.yaml`
+lists the builds and the models with their settings (size, steps, guidance, sampler); it is read for every
+picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
 
-```
-uv run python scripts/sd.py sd-turbo "a red fox in fresh snow, photo"        # -> images/sd-turbo-<time>.png
-uv run python scripts/sd.py sdxl-1.0 "a lighthouse at dusk" --fast -- --seed 7
-```
+- **Desktop client:** pick an image model in the model box; each message is then a picture prompt, and
+  the picture is the answer (click it to open the file). Image prompts aren't sent to the language models;
+  the chat keeps its language model for when you switch back. Stop cancels the picture.
+- **Command line:** `harness images` lists them; `harness image sd-turbo "a red fox in fresh snow"`
+  (`--fast`, `--seed`, `--steps`, `--size 768x512`, `-n 2`, `-o copy.png`, `--runner`). It goes through the
+  running harness, or runs sd-cli directly when none is running.
+- **API:** `POST /v1/images/generations` (OpenAI's: `model`, `prompt`, `n`, `size`, `response_format`
+  `b64_json` or `url`), plus `negative_prompt`, `steps`, `cfg_scale`, `seed`, `fast`, `runner` and `id`;
+  `POST /harness/images/cancel {"id": ...}` stops one. The answer also gives each picture's `path`, the
+  `seed`, the `runner` and the `seconds`.
+
+While a picture is made the harness has the machine to itself: it waits for running requests, unloads
+the main model (as for a model swap; the router stays) and holds other requests until it is done. Each
+picture is one sd-cli run (the model loads in a second or two); its output goes to `logs/images.log`.
 
 | model | size | here (2026-12-16) |
 |---|---|---|
-| `sd-turbo` | 512×512, 1 step | GPU 9 s (6 s `--fast`), CPU 19 s (8 s `--fast`) |
+| `sd-turbo` | 512×512, 1 step | GPU 9 s (6 s fast), CPU 19 s (8 s fast) |
 | `sdxl-1.0` (with the fp16-fixed VAE) | 1024×1024, 20 steps | GPU ~10 min (28 s a step, card at 97-100 C), CPU 41-49 s a step |
 
-`--fast` decodes with the tiny decoder (TAESD; nearly the same picture). `--runner` picks the CPU or Vulkan
-build; flags after `--` go to `sd-cli` and win over the model's.
+Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture).
 
 ## Configuration
 

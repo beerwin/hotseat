@@ -50,6 +50,7 @@ from .commands import CommandRequest, CommandSettings
 from .history import ChatStore, new_chat_id, title_for
 from .mcp_client import McpCall, McpManager, load_servers
 from .skills import SkillSet, discover
+from .pictures import PictureJob, PictureMade
 from .transcript import FAILED, WORKING, Entry, Transcript, chat_markdown, render
 from . import theme, viewers
 from .viewers import FileView, kind_for
@@ -297,6 +298,8 @@ class MainWindow(QMainWindow):
         self.mcp = McpManager(on_change=lambda: self.bridge.mcp_changed.emit(), log_dir=self.mcp_path.parent / "logs")
         self.chat_id: str | None = None
         self.model_ctx: dict[str, int] = {}
+        self.image_models: dict[str, dict] = {}   # the harness's image models: the message is a picture prompt
+        self._picture_job: PictureJob | None = None
         self.attachments: list[Attachment] = []  # waiting to be sent with the next message
         self._pasted = 0
         self.bridge = Bridge()
@@ -765,6 +768,9 @@ class MainWindow(QMainWindow):
             self.model_group.addAction(act)
             if name == "auto" and self.model_box.count() > 1:
                 self.model_menu.addSeparator()
+            nxt = self.model_box.itemText(i + 1) if i + 1 < self.model_box.count() else ""
+            if nxt in self.image_models and name not in self.image_models:
+                self.model_menu.addSeparator()     # image models last, apart
 
     def _sync_view_menus(self) -> None:
         if not hasattr(self, "appearance_group"):
@@ -816,7 +822,7 @@ class MainWindow(QMainWindow):
             e.expanded.remove(section) if section in e.expanded else e.expanded.append(section)
             self._keep_scroll = True  # stay where the user clicked
             self._dirty = True
-        elif url.scheme() in ("http", "https", "mailto"):
+        elif url.scheme() in ("http", "https", "mailto", "file"):   # file: a picture an image model made
             QDesktopServices.openUrl(url)
 
     def _transcript_menu(self, pos) -> None:
@@ -1164,7 +1170,9 @@ class MainWindow(QMainWindow):
         self.tree.setRootIndex(idx)
         self.workspace = ws
         self._load_skills()
-        self.agent = Agent(self.base_url, ws, self._approve, model=self.model_box.currentText(), http=self.http,
+        model = self.model_box.currentText()
+        self.agent = Agent(self.base_url, ws, self._approve, model="auto" if model in self.image_models else model,
+                           http=self.http,
                            mcp=self.mcp, skills=self.skills)
         self._configure_agent()
         self._start_mcp()  # servers may use ${workspace}, and run in the open folder
@@ -1323,6 +1331,9 @@ class MainWindow(QMainWindow):
         atts = list(self.attachments)
         if not (text or atts) or self.busy or not self.agent:
             return
+        if self.model_box.currentText() in self.image_models:
+            self._send_picture(text, atts)
+            return
         expanded, skill = self.skills.expand_slash(text) if text.startswith("/") else (text, None)
         content = build_content(expanded, atts)
         self._remember(text)
@@ -1335,6 +1346,27 @@ class MainWindow(QMainWindow):
         self._dirty = True
         self._save_chat()
         self._run(functools.partial(self.agent.send, content=content), text)
+
+    def _send_picture(self, text: str, atts: list) -> None:
+        """The message is the prompt for the selected image model; the picture becomes the answer.
+        Not part of the conversation the language models see."""
+        model = self.model_box.currentText()
+        if atts:
+            self.status.showMessage(f"{model} makes pictures from a prompt only; remove the attachments first.", 8000)
+            return
+        if not text:
+            return
+        self._remember(text)
+        self.input.clear()
+        self.entries.append(Entry("user", text, started=time.time()))
+        info = self.image_models.get(model, {})
+        self._step = Entry.working("assistant", model=model, route="image",
+                                   note=f"making a {info.get('size', '')} picture".replace("a  ", "a "))
+        self.entries.append(self._step)
+        self._dirty = True
+        self._save_chat()
+        self._picture_job = PictureJob(self.base_url, model, text)
+        self._run(self._picture_job.run)
 
     def compact_now(self) -> None:
         if self.busy or not self.agent:
@@ -1350,6 +1382,10 @@ class MainWindow(QMainWindow):
         self._update_buttons()
 
     def stop(self) -> None:
+        if self._picture_job is not None and self.busy:
+            self.status.showMessage("Stopping…")
+            self._picture_job.cancel()
+            return
         if self.agent and self.busy:
             self.status.showMessage("Stopping…")
             self.agent.cancel()
@@ -1390,6 +1426,11 @@ class MainWindow(QMainWindow):
                 step.reasoning += ev.text
             else:
                 step.writing = f"{ev.name} → {ev.target}" if ev.target else ev.name
+        elif isinstance(ev, PictureMade):
+            if self._step:
+                self._step.note = ""
+                self._step.text = f"Seed `{ev.seed}`, made on `{ev.runner}` in {ev.seconds:.1f} s."
+                self._step.attachments = [self._picture_meta(path, data) for path, data in ev.files]
         elif isinstance(ev, ContentReplaced):
             if self._step:
                 self._step.text = ev.text
@@ -1470,6 +1511,7 @@ class MainWindow(QMainWindow):
             e.finish(True)
             self._check_entry = None
         elif isinstance(ev, Finished):
+            self._picture_job = None
             self._end_step(ok=not (ev.error or ev.cancelled))
             if getattr(self, "_check_entry", None):  # stopped or failed during the check
                 self._check_entry.finish(False)
@@ -1492,6 +1534,16 @@ class MainWindow(QMainWindow):
             self._save_chat()
             QTimer.singleShot(0, self._update_buttons)
         self._dirty = True
+
+    @staticmethod
+    def _picture_meta(path: str, data: bytes) -> dict:
+        """A made picture as an answer's attachment: a preview (kept with the chat) and its file."""
+        from .attachments import _png_b64
+        img = QImage.fromData(data)
+        side = 512
+        thumb = img.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not img.isNull() else None
+        return {"name": Path(path).name if path else "picture.png", "kind": "image", "size": len(data),
+                "path": path, "show": 256, "thumb": _png_b64(thumb) if thumb is not None else ""}
 
     def _new_step(self) -> Entry:
         model, route = self._route
@@ -1707,7 +1759,9 @@ class MainWindow(QMainWindow):
             return
         self.start_btn.setVisible(False)
         main = st.get("main") or {}
-        if st.get("swapping_to"):
+        if st.get("busy"):
+            text = "making a picture with " + str(st["busy"]).removeprefix("image:")
+        elif st.get("swapping_to"):
             text = f"loading {st['swapping_to']}"
         elif main.get("model"):
             text = f"{main['model']} loaded"
@@ -1719,6 +1773,7 @@ class MainWindow(QMainWindow):
     def _on_models(self, models: list[dict]) -> None:
         self._models_loaded = True
         ids = [m["id"] for m in models]
+        self.image_models = {m["id"]: m for m in models if m.get("role") == "image"}
         self.model_ctx.clear()
         self.model_ctx.update({m["id"]: m["ctx"] for m in models if m.get("ctx")})
         self._update_context()
@@ -1731,8 +1786,12 @@ class MainWindow(QMainWindow):
         self._rebuild_model_menu()
 
     def _model_changed(self, model: str) -> None:
-        if self.agent and model:
+        if self.agent and model and model not in self.image_models:   # the chat keeps its language model
             self.agent.model = model
+        if model in self.image_models:
+            info = self.image_models[model]
+            self.status.showMessage(f"{model} makes a picture from each message ({info.get('size', '')}, "
+                                    f"{info.get('steps', '?')} steps). {info.get('description', '')}", 10000)
         self._rebuild_model_menu()
 
     @property

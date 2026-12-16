@@ -1,6 +1,7 @@
-# Image models, run with stable-diffusion.cpp (not through the harness yet):
-#   uv run python scripts/sd.py <model> "<prompt>" [--runner <name>] [-o out.png] [-- extra sd-cli flags]
-# Relative paths are resolved against this folder. Pictures go to ../images unless -o says otherwise.
+# Image models, run by the harness with stable-diffusion.cpp's sd-cli (POST /v1/images/generations,
+# `harness image`, or pick the model in the desktop client). Relative paths are resolved against this
+# folder. Pictures are saved in the workspace's images folder (harness.yaml: images_dir).
+# While a picture is made, the harness unloads its main model (one heavy job at a time).
 
 # stable-diffusion.cpp builds (official releases, leejet/stable-diffusion.cpp master-1248-c48ce01).
 runners:
@@ -14,27 +15,36 @@ runners:
 
 models:
   sd-turbo:
-    description: SD-Turbo (Stability AI, 512x512 in 1-4 steps). Personal use; commercial use needs Stability AI's license.
+    description: SD-Turbo (Stability AI), 512x512 in 1-4 steps. Personal use; commercial use needs Stability AI's license.
     model: ../models/stabilityai__sd-turbo/sd_turbo.safetensors
-    tae: ../models/madebyollin__taesd/diffusion_pytorch_model.safetensors   # tiny decoder, used with --fast
+    tae: ../models/madebyollin__taesd/diffusion_pytorch_model.safetensors   # tiny decoder, for fast pictures
     runner: [stable-diffusion.cpp-b1248-vulkan, stable-diffusion.cpp-b1248-cpu]
     # Turbo models are trained for very few steps and no guidance: cfg 1 skips the unconditional pass.
     # Measured 2026-12-16 (512x512, 1 step): GPU 8.9 s per picture warm (1.6 s sampling, 3.3 s decoding;
-    # the first run after a while ~22 s), 6.0 s with --fast; CPU 18.9 s, 8.2 s with --fast (the tiny decoder
-    # looks almost the same). -- --steps 4: a little more detail, GPU 13.4 s.
-    args: [-W, "512", -H, "512", --steps, "1", --cfg-scale, "1.0", --sampling-method, euler_a]
+    # the first run after a while ~22 s), 6.0 s fast; CPU 18.9 s, 8.2 s fast (the tiny decoder looks
+    # almost the same). 4 steps: a little more detail, GPU 13.4 s.
+    width: 512
+    height: 512
+    steps: 1
+    cfg_scale: 1.0
+    sampler: euler_a
 
   sdxl-1.0:
-    description: SDXL 1.0 base (Stability AI, 1024x1024). CreativeML Open RAIL++-M license.
+    description: SDXL 1.0 base (Stability AI), 1024x1024; about 10 minutes a picture here. CreativeML Open RAIL++-M license.
     model: ../models/stabilityai__stable-diffusion-xl-base-1.0/sd_xl_base_1.0.safetensors
     # The original SDXL VAE overflows in fp16 (black or noisy images); this one is fixed for it.
     vae: ../models/madebyollin__sdxl-vae-fp16-fix/sdxl_vae.safetensors
     tae: ../models/madebyollin__taesdxl/diffusion_pytorch_model.safetensors
     runner: [stable-diffusion.cpp-b1248-vulkan, stable-diffusion.cpp-b1248-cpu]
-    # Common SDXL settings: DPM++ 2M Karras, 20-30 steps, guidance 5-7. --vae-tiling: decoding a 1024x1024
-    # image in one piece needs more memory than the 8 GB card has left next to the model.
+    # Common SDXL settings: DPM++ 2M Karras, 20-30 steps, guidance 5-7.
     # Measured 2026-12-16 (1024x1024): GPU ~28 s per step (6 GB of VRAM; the card at 97-100 C throughout),
-    # 25 steps + decoding = 12.3 min; CPU 41-49 s per step. So 20 steps (~10 min on the GPU); --fast saves
-    # ~40 s of decoding.
-    args: [-W, "1024", -H, "1024", --steps, "20", --cfg-scale, "6.0", --sampling-method, "dpm++2m",
-           --scheduler, karras, --vae-tiling]
+    # 25 steps + decoding = 12.3 min; CPU 41-49 s per step. So 20 steps (~10 min on the GPU); fast
+    # decoding saves ~40 s.
+    width: 1024
+    height: 1024
+    steps: 20
+    cfg_scale: 6.0
+    sampler: dpm++2m
+    scheduler: karras
+    # Decoding 1024x1024 in one piece needs more memory than the 8 GB card has left next to the model.
+    args: [--vae-tiling]

@@ -1,0 +1,74 @@
+"""Pictures from the harness's image models (POST /v1/images/generations), for the chat window.
+
+The request runs on a worker thread; it can take minutes (SDXL here: ~10). Stopping asks the harness
+to cancel it by id (a blocked read can't be interrupted from another thread); the harness kills sd-cli
+and answers the waiting request."""
+
+from __future__ import annotations
+
+import base64
+import threading
+import uuid
+from dataclasses import dataclass, field
+from typing import Callable
+
+import httpx
+
+from .agent import Finished
+
+
+@dataclass
+class PictureMade:
+    model: str
+    runner: str
+    seed: int
+    seconds: float
+    files: list[tuple[str, bytes]] = field(default_factory=list, compare=False)   # (path, PNG data)
+
+
+class PictureJob:
+    transport: httpx.BaseTransport | None = None     # tests: a scripted harness
+
+    def __init__(self, base_url: str, model: str, prompt: str):
+        self.base_url, self.model, self.prompt = base_url, model, prompt
+        self.cancelled = False
+        self.id = uuid.uuid4().hex
+        self._http = httpx.Client(timeout=httpx.Timeout(10, read=None), transport=self.transport)
+
+    def run(self, emit: Callable[[object], None]) -> None:  # worker thread
+        try:
+            r = self._http.post(self.base_url + "/v1/images/generations",
+                                json={"model": self.model, "prompt": self.prompt, "response_format": "b64_json",
+                                      "id": self.id})
+            if self.cancelled:
+                emit(Finished(cancelled=True))
+                return
+            if r.status_code != 200:
+                try:
+                    msg = r.json()["error"]["message"]
+                except Exception:
+                    msg = r.text[:500]
+                emit(Finished(error=f"{self.model}: {msg}"))
+                return
+            d = r.json()
+            files = [(x.get("path", ""), base64.b64decode(x["b64_json"])) for x in d["data"]]
+            emit(PictureMade(d.get("model", self.model), d.get("runner", ""), d.get("seed", 0),
+                             d.get("seconds", 0.0), files))
+            emit(Finished())
+        except Exception as e:
+            emit(Finished(cancelled=True) if self.cancelled else Finished(error=f"{self.model}: {e}"))
+        finally:
+            self._http.close()
+
+    def cancel(self) -> None:
+        """Ask the harness to stop the picture (any thread; returns at once). The waiting request then
+        ends with Finished(cancelled=True)."""
+        self.cancelled = True
+
+        def ask():
+            try:
+                with httpx.Client(timeout=10, transport=self.transport) as c:
+                    c.post(self.base_url + "/harness/images/cancel", json={"id": self.id})
+            except httpx.HTTPError:
+                pass
+        threading.Thread(target=ask, daemon=True).start()

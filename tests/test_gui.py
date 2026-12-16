@@ -651,6 +651,7 @@ def test_the_record_and_the_check_show_in_the_transcript(tmp_path, qapp):
     win, ws = window(tmp_path, fake, qapp)
     ask(win, "greet with hello")
     wait_for(qapp, lambda: not win.busy)
+    settle(qapp)        # the worker has ended; its last events (the record) are still queued
     kinds = [e.kind for e in win.entries]
     assert kinds[-3:] == ["assistant", "check", "record"], kinds
     assert not any(e.kind == "assistant" and "Verified" in e.text for e in win.entries)
@@ -658,4 +659,74 @@ def test_the_record_and_the_check_show_in_the_transcript(tmp_path, qapp):
     assert win.entries[-1].text == "Done in this task: edited hello.py (+1 -1)"
     html = render(win.entries)
     assert "Done in this task: edited hello.py (+1 -1)" in html and "matches what was done" in html
+    win.close()
+
+
+def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeypatch):
+    import base64
+
+    from harness.client.pictures import PictureJob
+    img = QtGui.QImage(64, 48, QtGui.QImage.Format_RGB32)
+    img.fill(QtGui.QColor("orange"))
+    buf = QtCore.QBuffer()
+    buf.open(QtCore.QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    png = bytes(buf.data())
+    saved = tmp_path / "pictures" / "sd-turbo-1.png"
+    asked = []
+    import threading
+    cancelled = threading.Event()
+
+    class Harness(FakeHarness):
+        def __call__(self, request):
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [
+                    {"id": "auto"}, {"id": "coder", "role": "main"},
+                    {"id": "sd-turbo", "role": "image", "size": "512x512", "steps": 1, "description": "fast"}]})
+            if request.url.path == "/v1/images/generations":
+                asked.append(json.loads(request.content))
+                if asked[-1]["prompt"] == "slow":
+                    cancelled.wait(10)
+                    return httpx.Response(499, json={"error": {"message": "cancelled"}})
+                if asked[-1]["prompt"] == "broken":
+                    return httpx.Response(503, json={"error": {"message": "no runner for sd-turbo"}})
+                return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png).decode(),
+                                                           "path": str(saved)}],
+                                                 "model": "sd-turbo", "runner": "sd-vulkan", "seed": 77, "seconds": 8.9})
+            if request.url.path == "/harness/images/cancel":
+                assert json.loads(request.content)["id"] == asked[-1]["id"]
+                cancelled.set()
+                return httpx.Response(200, json={"cancelled": True})
+            return super().__call__(request)
+
+    fake = Harness()
+    monkeypatch.setattr(PictureJob, "transport", httpx.MockTransport(fake))
+    win, _ = window(tmp_path, fake, qapp)
+    wait_for(qapp, lambda: win.model_box.count() > 2)
+    assert win.image_models.keys() == {"sd-turbo"}
+    win.model_box.setCurrentText("sd-turbo")
+    assert win.agent.model == "auto"                      # the conversation keeps its language model
+    assert "makes a picture" in win.status.currentMessage()
+
+    ask(win, "a red fox in the snow")
+    wait_for(qapp, lambda: not win.busy and win._picture_job is None and "Seed 77" in win.transcript.toPlainText())
+    assert asked[0].pop("id")
+    assert asked[0] == {"model": "sd-turbo", "prompt": "a red fox in the snow", "response_format": "b64_json"}
+    answer = win.entries[-1]
+    assert answer.kind == "assistant" and answer.model == "sd-turbo" and answer.status == "done"
+    assert answer.attachments[0]["path"] == str(saved) and answer.attachments[0]["thumb"]
+    assert saved.as_uri() in win.transcript.toHtml() or "sd-turbo-1.png" in win.transcript.toPlainText()
+    assert fake.chat_requests == [] and win.agent.messages == []   # not sent to a language model
+
+    ask(win, "broken")
+    wait_for(qapp, lambda: not win.busy and win._picture_job is None
+             and "no runner for sd-turbo" in win.transcript.toPlainText())
+
+    ask(win, "slow")                                    # Stop asks the harness to cancel the picture
+    wait_for(qapp, lambda: win.busy and len(asked) == 3)
+    assert win.send_btn.property("mode") == "stop"
+    win.send_btn.click()
+    wait_for(qapp, lambda: not win.busy and win._picture_job is None and cancelled.is_set())
+    settle(qapp, 0.2)
+    assert win.entries[-1].text == "Stopped." and win.send_btn.property("mode") == "send"
     win.close()
