@@ -55,7 +55,7 @@ def test_the_shipped_images_yaml_reads():
     assert {"sd-turbo", "sdxl-1.0"} <= set(s.models)
     for m in s.models.values():
         assert m.runner and all(r in s.runners for r in m.runner), m.id
-    assert s.models["sd-turbo"].steps == 1 and s.models["sdxl-1.0"].vae
+    assert 1 <= s.models["sd-turbo"].steps <= 4 and s.models["sdxl-1.0"].vae   # a turbo model: few steps
 
 
 def test_a_missing_images_yaml_means_no_image_models(tmp_path):

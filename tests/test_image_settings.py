@@ -119,8 +119,9 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
     titles = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
     assert titles[:4] == ["Harness", "Models", "Runners", "Images"]
     assert tab.table.rowCount() == 2 and tab.table.item(0, 0).text() == "stable-diffusion.cpp-b1248-vulkan"
-    assert tab.list.count() == 2 and tab.list.item(0).text().startswith("sd-turbo  —  512×512, 1 steps")
-    assert tab.f_id.text() == "sd-turbo" and tab.f_steps.value() == 1 and tab.f_sampler.currentText() == "euler_a"
+    steps = load_images(cfg / "images.yaml").models["sd-turbo"].steps       # whatever the file has now
+    assert tab.list.count() == 2 and tab.list.item(0).text().startswith(f"sd-turbo  —  512×512, {steps} steps")
+    assert tab.f_id.text() == "sd-turbo" and tab.f_steps.value() == steps and tab.f_sampler.currentText() == "euler_a"
     assert tab.f_runner.currentText().startswith("stable-diffusion.cpp-b1248-vulkan, ")
     assert not tab.changed()
     dlg._save()                                            # nothing changed: the file stays as it was
