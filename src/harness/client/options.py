@@ -104,7 +104,8 @@ def _with_hint(field, text: str) -> QWidget:
     if isinstance(field, QHBoxLayout):
         row.addLayout(field)
     else:
-        wide = isinstance(field, (QLineEdit, _PathEdit))  # text fields take the width; small controls don't
+        # text fields (and editable lists such as runner names) take the width; small controls don't
+        wide = isinstance(field, (QLineEdit, _PathEdit)) or (isinstance(field, QComboBox) and field.isEditable())
         row.addWidget(field, 1 if wide else 0)
         if not wide:
             row.addStretch(1)
@@ -1046,6 +1047,8 @@ class OptionsDialog(QDialog):
             w.textChanged.connect(self._form_changed)
         self.m_runner.currentTextChanged.connect(self._form_changed)
         self.m_vision_runner.currentTextChanged.connect(self._form_changed)
+        for combo in (self.m_runner, self.m_vision_runner):   # the whole list on hover, however narrow the field
+            combo.currentTextChanged.connect(combo.setToolTip)
         for w in (self.m_ctx, self.m_vram, self.m_size, *self.m_caps.values()):
             w.valueChanged.connect(self._form_changed)
         self.m_role.currentTextChanged.connect(self._form_changed)
@@ -1108,9 +1111,10 @@ class OptionsDialog(QDialog):
         from ..config import for_platform
         self.m_server.setText(str(for_platform(m.get("llama_server")) or ""))
         runner = for_platform(m.get("runner")) or []
-        self.m_runner.setCurrentText(", ".join(runner) if isinstance(runner, list) else str(runner))
         vrunner = for_platform(m.get("vision_runner")) or []
-        self.m_vision_runner.setCurrentText(", ".join(vrunner) if isinstance(vrunner, list) else str(vrunner))
+        for combo, value in ((self.m_runner, runner), (self.m_vision_runner, vrunner)):
+            combo.setCurrentText(", ".join(value) if isinstance(value, list) else str(value))
+            combo.lineEdit().setCursorPosition(0)          # show the first runner (the one used), not the end
         self.m_runner_args.setPlainText("\n".join(
             f"{k}: {shlex.join(str(a) for a in (v if isinstance(v, list) else str(v).split()))}"
             for k, v in (m.get("runner_args") or {}).items()))

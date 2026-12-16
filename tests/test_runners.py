@@ -1169,3 +1169,19 @@ def test_options_finds_downloaded_models_with_a_default_runner(tmp_path, qapp):
     assert dlg._models_dir() == (tmp_path / "models").resolve()
     assert dlg._is_downloaded(dlg.settings.models()[0])
     dlg.close()
+
+
+def test_options_shows_the_first_runner_of_a_list(tmp_path, qapp):
+    """A model's runner list starts with the one it runs on: the field shows its start (not the end) and the
+    whole list on hover."""
+    from harness.client.options import OptionsDialog
+    from harness.client.settings import Settings
+    (tmp_path / "harness.yaml").write_text("registry: models.yaml\nrunners:\n  a: {path: a}\n  b: {path: b}\n",
+                                           encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(
+        "models:\n  - {id: router, role: router, path: r.gguf, runner: [a-very-long-runner-name, b]}\n", encoding="utf-8")
+    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    assert dlg.m_runner.currentText() == "a-very-long-runner-name, b"
+    assert dlg.m_runner.lineEdit().cursorPosition() == 0
+    assert dlg.m_runner.toolTip() == "a-very-long-runner-name, b"
+    dlg.close()
