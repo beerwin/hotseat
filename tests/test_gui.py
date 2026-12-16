@@ -682,7 +682,10 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
             if request.url.path == "/v1/models":
                 return httpx.Response(200, json={"data": [
                     {"id": "auto"}, {"id": "coder", "role": "main"},
-                    {"id": "sd-turbo", "role": "image", "size": "512x512", "steps": 1, "description": "fast"}]})
+                    {"id": "sd-turbo", "role": "image", "size": "512x512", "steps": 1, "description": "fast",
+                     "negative_prompt": False},
+                    {"id": "sdxl", "role": "image", "size": "1024x1024", "steps": 20, "negative_prompt": True,
+                     "default_negative_prompt": "blurry"}]})
             if request.url.path == "/v1/images/generations":
                 asked.append(json.loads(request.content))
                 if asked[-1]["prompt"] == "slow":
@@ -690,9 +693,12 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
                     return httpx.Response(499, json={"error": {"message": "cancelled"}})
                 if asked[-1]["prompt"] == "broken":
                     return httpx.Response(503, json={"error": {"message": "no runner for sd-turbo"}})
+                body = asked[-1]
                 return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png).decode(),
                                                            "path": str(saved)}],
-                                                 "model": "sd-turbo", "runner": "sd-vulkan", "seed": 77, "seconds": 8.9})
+                                                 "model": body["model"], "runner": "sd-vulkan", "seed": 77, "seconds": 8.9,
+                                                 "negative_prompt": body.get("negative_prompt", "blurry")
+                                                 if body["model"] == "sdxl" else None, "notes": []})
             if request.url.path == "/harness/images/cancel":
                 assert json.loads(request.content)["id"] == asked[-1]["id"]
                 cancelled.set()
@@ -703,8 +709,10 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
     monkeypatch.setattr(PictureJob, "transport", httpx.MockTransport(fake))
     win, _ = window(tmp_path, fake, qapp)
     wait_for(qapp, lambda: win.model_box.count() > 2)
-    assert win.image_models.keys() == {"sd-turbo"}
+    assert win.image_models.keys() == {"sd-turbo", "sdxl"}
     win.model_box.setCurrentText("sd-turbo")
+    assert win.negative_row.isHidden()                    # guidance 1: a negative prompt would do nothing
+    assert win.input.placeholderText() == "Describe the picture"
     assert win.agent.model == "auto"                      # the conversation keeps its language model
     assert "makes a picture" in win.status.currentMessage()
 
@@ -718,12 +726,31 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
     assert saved.as_uri() in win.transcript.toHtml() or "sd-turbo-1.png" in win.transcript.toPlainText()
     assert fake.chat_requests == [] and win.agent.messages == []   # not sent to a language model
 
+    win.model_box.setCurrentText("sdxl")                 # this one uses one: the Avoid field shows
+    assert not win.negative_row.isHidden() and "blurry" in win.negative_edit.placeholderText()
+    ask(win, "a lighthouse")                            # empty field: the model's default, shown with the picture
+    wait_for(qapp, lambda: not win.busy and win._picture_job is None and len(asked) == 2)
+    assert "negative_prompt" not in asked[1]
+    wait_for(qapp, lambda: "Avoided (the model's default): blurry" in win.transcript.toPlainText())
+    win.negative_edit.setText("text, watermark")
+    win.negative_edit.textEdited.emit("text, watermark")
+    ask(win, "a harbour")
+    wait_for(qapp, lambda: not win.busy and win._picture_job is None and len(asked) == 3)
+    assert asked[2]["negative_prompt"] == "text, watermark"
+    assert win.entries[-2].note == "avoid: text, watermark"
+    win.model_box.setCurrentText("sd-turbo")
+    win.model_box.setCurrentText("sdxl")
+    assert win.negative_edit.text() == "text, watermark"       # kept for the model
+    win.model_box.setCurrentText("auto")
+    assert win.negative_row.isHidden() and "Ask about your files" in win.input.placeholderText()
+    win.model_box.setCurrentText("sd-turbo")
+
     ask(win, "broken")
     wait_for(qapp, lambda: not win.busy and win._picture_job is None
              and "no runner for sd-turbo" in win.transcript.toPlainText())
 
     ask(win, "slow")                                    # Stop asks the harness to cancel the picture
-    wait_for(qapp, lambda: win.busy and len(asked) == 3)
+    wait_for(qapp, lambda: win.busy and len(asked) == 5)
     assert win.send_btn.property("mode") == "stop"
     win.send_btn.click()
     wait_for(qapp, lambda: not win.busy and win._picture_job is None and cancelled.is_set())

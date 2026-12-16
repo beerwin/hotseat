@@ -111,6 +111,7 @@ class ImagesTab(QWidget):
         self.f_scheduler = QComboBox(editable=True)
         self.f_scheduler.addItems(["", *SCHEDULERS])
         self.f_scheduler.lineEdit().setPlaceholderText("sd-cli's default for the model")
+        self.f_negative = QLineEdit(placeholderText="e.g. blurry, low quality, watermark, text")
         self.f_args = QLineEdit(placeholderText="e.g. --vae-tiling")
         self.f_state = Hint(dim=False)
 
@@ -132,6 +133,14 @@ class ImagesTab(QWidget):
                                            "models: 1 (also faster); others: 5-7."))
         form.addRow("Sampler", self.f_sampler)
         form.addRow("Scheduler", self.f_scheduler)
+        self.f_negative_hint = _hint("")
+        neg = QWidget()
+        nv = QVBoxLayout(neg)
+        nv.setContentsMargins(0, 0, 0, 0)
+        nv.setSpacing(2)
+        nv.addWidget(self.f_negative)
+        nv.addWidget(self.f_negative_hint)
+        form.addRow("Negative prompt", neg)
         form.addRow("Extra args", _with_hint(_EditorRow(self.f_args, self._edit_model_args),
                                              "Other sd-cli flags, e.g. --vae-tiling (decode in pieces: less memory)."))
         form.addRow("Here", self.f_state)
@@ -139,7 +148,8 @@ class ImagesTab(QWidget):
         right.setLayout(form)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(right)
-        for w in (self.f_id, self.f_desc, self.f_args, self.f_model.edit, self.f_vae.edit, self.f_tae.edit):
+        for w in (self.f_id, self.f_desc, self.f_args, self.f_negative, self.f_model.edit, self.f_vae.edit,
+                  self.f_tae.edit):
             w.textChanged.connect(self._form_changed)
         for c in (self.f_runner, self.f_sampler, self.f_scheduler):
             c.currentTextChanged.connect(self._form_changed)
@@ -288,7 +298,8 @@ class ImagesTab(QWidget):
         m = self.current or {}
         self._loading = True
         for w in (self.f_id, self.f_desc, self.f_model, self.f_vae, self.f_tae, self.f_runner, self.f_width,
-                  self.f_height, self.f_steps, self.f_cfg, self.f_sampler, self.f_scheduler, self.f_args):
+                  self.f_height, self.f_steps, self.f_cfg, self.f_sampler, self.f_scheduler, self.f_negative,
+                  self.f_args):
             w.setEnabled(self.current is not None)
         self.f_id.setText(m.get("id", ""))
         self.f_desc.setText(m.get("description", ""))
@@ -304,7 +315,10 @@ class ImagesTab(QWidget):
         self.f_sampler.setCurrentText(m.get("sampler") or "")
         self.f_scheduler.setCurrentText(m.get("scheduler") or "")
         self.f_args.setText(shlex.join(m.get("args") or []))
-        for e in (self.f_id, self.f_desc, self.f_args, self.f_model.edit, self.f_vae.edit, self.f_tae.edit):
+        self.f_negative.setText(m.get("negative_prompt") or "")
+        self._negative_hint()
+        for e in (self.f_id, self.f_desc, self.f_args, self.f_negative, self.f_model.edit, self.f_vae.edit,
+                  self.f_tae.edit):
             e.setCursorPosition(0)
         self.f_state.setText(self.doc.state(self.runner_values(), m) if self.current is not None else "")
         self._loading = False
@@ -321,12 +335,24 @@ class ImagesTab(QWidget):
         m["steps"], m["cfg_scale"] = self.f_steps.value(), round(self.f_cfg.value(), 2)
         m["sampler"] = self.f_sampler.currentText().strip() or None
         m["scheduler"] = self.f_scheduler.currentText().strip() or None
+        m["negative_prompt"] = self.f_negative.text().strip() or None
+        self._negative_hint()
         try:
             m["args"] = shlex.split(self.f_args.text())
             self.f_args.setStyleSheet("")
         except ValueError:
             self.f_args.setStyleSheet("color: #d9480f")     # unbalanced quotes; keep the last good args
         self._update_states()
+
+    def _negative_hint(self) -> None:
+        """Whether this model can use a negative prompt: only with guidance above 1."""
+        if self.f_cfg.value() > 1:
+            self.f_negative_hint.setText("What pictures should not show, unless the request gives its own. "
+                                         "In the chat: the Avoid field under the message.")
+        else:
+            self.f_negative_hint.setText("Not used at guidance 1 (sd-cli then skips the pass a negative prompt "
+                                         "steers): raise Guidance above 1 to use one, which makes pictures "
+                                         "about twice as slow.")
 
     def _add_model(self) -> None:
         self.models.append({"id": "new-image-model", "_key": None, "runner": [], "width": 512, "height": 512,

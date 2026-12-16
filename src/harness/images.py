@@ -14,7 +14,7 @@ import re
 import shutil
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -79,6 +79,13 @@ class ImageModel(BaseModel):
     sampler: str | None = None         # --sampling-method
     scheduler: str | None = None
     args: list[str] = Field(default_factory=list)     # any other sd-cli flags
+    # What pictures should not show, unless a request gives its own (sd-cli -n). Used only with guidance
+    # (cfg_scale) above 1: at 1 sd-cli skips the unconditional pass the negative prompt steers.
+    negative_prompt: str = ""
+
+    def uses_negative(self, cfg_scale: float | None = None) -> bool:
+        """Whether a negative prompt has any effect at this guidance (default: the model's)."""
+        return (self.cfg_scale if cfg_scale is None else cfg_scale) > 1
 
     @field_validator("model", "vae", "tae", mode="before")
     @classmethod
@@ -138,7 +145,7 @@ def load_images(path: Path) -> ImageSettings:
 @dataclass
 class ImageRequest:
     prompt: str
-    negative_prompt: str = ""
+    negative_prompt: str | None = None   # None: the model's default; "": none
     n: int = 1
     width: int | None = None
     height: int | None = None
@@ -174,7 +181,10 @@ class ImageRequest:
                 raise ValueError(f"{key}: between {lo} and {hi}")
             return v
 
-        req = cls(prompt=prompt.strip(), negative_prompt=str(body.get("negative_prompt") or ""),
+        neg = body.get("negative_prompt")
+        if neg is not None and not isinstance(neg, str):
+            raise ValueError("negative_prompt: text")
+        req = cls(prompt=prompt.strip(), negative_prompt=None if neg is None else neg.strip(),
                   n=num("n", int, 1, MAX_PICTURES) or 1, width=width, height=height,
                   steps=num("steps", int, 1, MAX_STEPS), cfg_scale=num("cfg_scale", float, 0, 30),
                   seed=num("seed", int, -1, 2**63 - 1), fast=bool(body.get("fast", False)),
@@ -185,6 +195,12 @@ class ImageRequest:
         if req.seed == -1:
             req.seed = None
         return req
+
+
+def negative_for(m: ImageModel, req: ImageRequest) -> str:
+    """The negative prompt sd-cli gets: the request's (or else the model's), if the guidance uses one."""
+    neg = m.negative_prompt if req.negative_prompt is None else req.negative_prompt
+    return neg if neg and m.uses_negative(req.cfg_scale) else ""
 
 
 def command(settings: ImageSettings, m: ImageModel, req: ImageRequest, out: Path) -> tuple[str, list[str], dict]:
@@ -206,8 +222,9 @@ def command(settings: ImageSettings, m: ImageModel, req: ImageRequest, out: Path
     if m.scheduler:
         cmd += ["--scheduler", m.scheduler]
     cmd += [*m.args, "-p", req.prompt]
-    if req.negative_prompt:
-        cmd += ["-n", req.negative_prompt]
+    neg = negative_for(m, req)
+    if neg:
+        cmd += ["-n", neg]
     cmd += ["--seed", str(req.seed if req.seed is not None else int.from_bytes(os.urandom(4), "little") >> 1)]
     if req.n > 1:
         cmd += ["-b", str(req.n)]
@@ -232,6 +249,8 @@ class Result:
     seed: int
     seconds: float
     pictures: list[Picture]
+    negative_prompt: str = ""             # what sd-cli got ("" none)
+    notes: list[str] = field(default_factory=list)   # e.g. a negative prompt the model can't use
 
 
 def _tail(log_file: Path, start: int) -> str:
@@ -293,6 +312,11 @@ async def generate(settings: ImageSettings, model_id: str, req: ImageRequest, *,
             shutil.move(str(p), dest)
             pictures.append(Picture(dest, dest.read_bytes()))
         log.info("%s: %d picture(s) in %.1fs: %s", model_id, len(pictures), seconds, pictures[0].path)
-        return Result(model_id, name, seed, seconds, pictures)
+        notes = []
+        if req.negative_prompt and not negative_for(m, req):
+            notes.append(f"negative prompt not used: {model_id} runs at guidance (cfg_scale) "
+                         f"{req.cfg_scale if req.cfg_scale is not None else m.cfg_scale}, which skips it; "
+                         f"it needs guidance above 1")
+        return Result(model_id, name, seed, seconds, pictures, negative_for(m, req), notes)
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -128,7 +128,10 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
 
     dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
     tab = dlg.images
+    assert "Not used at guidance 1" in tab.f_negative_hint.text()          # sd-turbo
     tab.list.setCurrentRow(1)
+    assert "unless the request gives its own" in tab.f_negative_hint.text()   # sdxl, guidance 6
+    tab.f_negative.setText("blurry, watermark")
     tab.f_steps.setValue(30)
     tab.f_scheduler.setCurrentText("exponential")
     tab._add_model()
@@ -143,6 +146,7 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
     assert dlg.saved and dlg.images_changed and not dlg.harness_changed
     s = load_images(cfg / "images.yaml")
     assert s.models["sdxl-1.0"].steps == 30 and s.models["sdxl-1.0"].scheduler == "exponential"
+    assert s.models["sdxl-1.0"].negative_prompt == "blurry, watermark"
     assert s.models["tiny"].runner == ["stable-diffusion.cpp-b1248-cpu"] and "sd-runner1" in s.runners
     assert "# Turbo models are trained for very few steps" in (cfg / "images.yaml").read_text(encoding="utf-8")
 

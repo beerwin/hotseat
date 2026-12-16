@@ -75,13 +75,13 @@ def test_openai_requests():
 def test_command_line(tmp_path):
     (tmp_path / "cpu-sd").write_text("")
     s = load_images(write_images_yaml(tmp_path, {"gpu": "missing/sd-cli", "cpu": "cpu-sd"}))
-    req = ImageRequest(prompt="a fox", negative_prompt="blurry", seed=5, fast=True, steps=4)
+    req = ImageRequest(prompt="a fox", negative_prompt="blurry", seed=5, fast=True, steps=4, cfg_scale=4.0)
     name, cmd, env = command(s, s.models["turbo"], req, tmp_path / "o.png")
     assert name == "cpu"                       # the GPU runner isn't here
     m = tmp_path / "m"
     assert cmd == [str(tmp_path / "cpu-sd"), "-t", "24", "-m", str(m / "turbo.safetensors"),
                    "--tae", str(m / "taesd.safetensors"), "-W", "512", "-H", "512", "--steps", "4",
-                   "--cfg-scale", "1.0", "--sampling-method", "euler_a", "-p", "a fox", "-n", "blurry",
+                   "--cfg-scale", "4.0", "--sampling-method", "euler_a", "-p", "a fox", "-n", "blurry",
                    "--seed", "5", "-o", str(tmp_path / "o.png")]
     _, cmd, _ = command(s, s.models["turbo"], ImageRequest(prompt="x", n=3), tmp_path / "o%d.png")
     assert "--tae" not in cmd and cmd[cmd.index("-b") + 1] == "3"
@@ -90,6 +90,23 @@ def test_command_line(tmp_path):
         command(s, s.models["xl"], ImageRequest(prompt="x"), tmp_path / "o.png")
     with pytest.raises(FileNotFoundError, match="gpu"):
         command(s, s.models["turbo"], ImageRequest(prompt="x", runner="gpu"), tmp_path / "o.png")
+
+
+def test_negative_prompts_only_with_guidance(tmp_path):
+    from harness.images import negative_for
+    s = load_images(write_images_yaml(tmp_path, {"cpu": "cpu-sd"}))
+    turbo, xl = s.models["turbo"], s.models["xl"]          # guidance 1.0, and the default 7.0
+    assert not turbo.uses_negative() and xl.uses_negative() and turbo.uses_negative(2.0)
+    assert negative_for(turbo, ImageRequest(prompt="x", negative_prompt="blurry")) == ""
+    assert negative_for(turbo, ImageRequest(prompt="x", negative_prompt="blurry", cfg_scale=3)) == "blurry"
+    xl.negative_prompt = "text, watermark"
+    assert negative_for(xl, ImageRequest(prompt="x")) == "text, watermark"            # the model's default
+    assert negative_for(xl, ImageRequest(prompt="x", negative_prompt="blurry")) == "blurry"
+    assert negative_for(xl, ImageRequest(prompt="x", negative_prompt="")) == ""       # none, on purpose
+    assert ImageRequest.from_openai({"prompt": "x"}).negative_prompt is None
+    assert ImageRequest.from_openai({"prompt": "x", "negative_prompt": " a "}).negative_prompt == "a"
+    with pytest.raises(ValueError):
+        ImageRequest.from_openai({"prompt": "x", "negative_prompt": 3})
 
 
 def app_client(tmp_path, images_yaml):
@@ -103,6 +120,7 @@ def test_endpoint_makes_and_saves_pictures(tmp_path):
     with client:
         models = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
         assert models["turbo"]["role"] == "image" and models["turbo"]["size"] == "512x512"
+        assert models["turbo"]["negative_prompt"] is False and models["xl"]["negative_prompt"] is True
 
         r = client.post("/v1/images/generations", json={"model": "turbo", "prompt": "a fox", "n": 2,
                                                          "size": "256x256", "seed": 9})
@@ -119,6 +137,15 @@ def test_endpoint_makes_and_saves_pictures(tmp_path):
 
         r = client.post("/v1/images/generations", json={"model": "turbo", "prompt": "a cat", "response_format": "url"})
         assert r.json()["data"][0]["url"].startswith("file://")
+        assert r.json()["negative_prompt"] is None and r.json()["notes"] == []
+
+        r = client.post("/v1/images/generations", json={"model": "turbo", "prompt": "a cat", "negative_prompt": "dogs"})
+        args = json.loads(base64.b64decode(r.json()["data"][0]["b64_json"])[4:])
+        assert "-n" not in args and "needs guidance above 1" in r.json()["notes"][0]
+        r = client.post("/v1/images/generations", json={"model": "turbo", "prompt": "a cat", "negative_prompt": "dogs",
+                                                         "cfg_scale": 2.5})
+        args = json.loads(base64.b64decode(r.json()["data"][0]["b64_json"])[4:])
+        assert args[args.index("-n") + 1] == "dogs" and r.json()["negative_prompt"] == "dogs" and not r.json()["notes"]
 
         r = client.post("/v1/images/generations", json={"model": "turbo", "prompt": "fail"})
         assert r.status_code == 502 and "could not allocate" in r.json()["error"]["message"]

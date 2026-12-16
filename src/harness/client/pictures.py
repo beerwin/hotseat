@@ -24,13 +24,16 @@ class PictureMade:
     seed: int
     seconds: float
     files: list[tuple[str, bytes]] = field(default_factory=list, compare=False)   # (path, PNG data)
+    negative_prompt: str = ""       # what the model was told to avoid ("" none)
+    notes: list[str] = field(default_factory=list)
 
 
 class PictureJob:
     transport: httpx.BaseTransport | None = None     # tests: a scripted harness
 
-    def __init__(self, base_url: str, model: str, prompt: str):
-        self.base_url, self.model, self.prompt = base_url, model, prompt
+    def __init__(self, base_url: str, model: str, prompt: str, negative_prompt: str | None = None):
+        """negative_prompt: what the picture should not show (None: the model's default)."""
+        self.base_url, self.model, self.prompt, self.negative_prompt = base_url, model, prompt, negative_prompt
         self.cancelled = False
         self.id = uuid.uuid4().hex
         self._http = httpx.Client(timeout=httpx.Timeout(10, read=None), transport=self.transport)
@@ -39,7 +42,8 @@ class PictureJob:
         try:
             r = self._http.post(self.base_url + "/v1/images/generations",
                                 json={"model": self.model, "prompt": self.prompt, "response_format": "b64_json",
-                                      "id": self.id})
+                                      "id": self.id, **({"negative_prompt": self.negative_prompt}
+                                                        if self.negative_prompt is not None else {})})
             if self.cancelled:
                 emit(Finished(cancelled=True))
                 return
@@ -53,7 +57,7 @@ class PictureJob:
             d = r.json()
             files = [(x.get("path", ""), base64.b64decode(x["b64_json"])) for x in d["data"]]
             emit(PictureMade(d.get("model", self.model), d.get("runner", ""), d.get("seed", 0),
-                             d.get("seconds", 0.0), files))
+                             d.get("seconds", 0.0), files, d.get("negative_prompt") or "", d.get("notes") or []))
             emit(Finished())
         except Exception as e:
             emit(Finished(cancelled=True) if self.cancelled else Finished(error=f"{self.model}: {e}"))

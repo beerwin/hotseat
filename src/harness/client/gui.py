@@ -487,6 +487,20 @@ class MainWindow(QMainWindow):
         self.send_btn.setIconSize(QSize(17, 17))
         grid.addWidget(self.input, 0, 0, 2, 1)
         grid.addWidget(self.send_btn, 1, 1, Qt.AlignBottom)
+        # an image model's negative prompt: shown for models whose guidance uses one; kept per model
+        self.negative_row = QWidget()
+        nl = QHBoxLayout(self.negative_row)
+        nl.setContentsMargins(0, 0, 0, 0)
+        nlabel = QLabel("Avoid:")
+        nlabel.setEnabled(False)
+        self.negative_edit = QLineEdit(objectName="negative")
+        self.negative_edit.setToolTip("Negative prompt: what the picture should not show, e.g. blurry, text, "
+                                      "watermark. Kept for this model. Empty: the model's default (Options › Images).")
+        self.negative_edit.textEdited.connect(self._negative_edited)
+        nl.addWidget(nlabel)
+        nl.addWidget(self.negative_edit, 1)
+        grid.addWidget(self.negative_row, 2, 0, 1, 2)
+        self.negative_row.hide()
 
         # the composer's toolbar, above it: attach, compact, and the keys
         def tool(action):
@@ -1356,16 +1370,17 @@ class MainWindow(QMainWindow):
             return
         if not text:
             return
+        info = self.image_models.get(model, {})
+        negative = self.negative_edit.text().strip() if info.get("negative_prompt") else ""
         self._remember(text)
         self.input.clear()
-        self.entries.append(Entry("user", text, started=time.time()))
-        info = self.image_models.get(model, {})
+        self.entries.append(Entry("user", text, started=time.time(), note=f"avoid: {negative}" if negative else ""))
         self._step = Entry.working("assistant", model=model, route="image",
                                    note=f"making a {info.get('size', '')} picture".replace("a  ", "a "))
         self.entries.append(self._step)
         self._dirty = True
         self._save_chat()
-        self._picture_job = PictureJob(self.base_url, model, text)
+        self._picture_job = PictureJob(self.base_url, model, text, negative or None)
         self._run(self._picture_job.run)
 
     def compact_now(self) -> None:
@@ -1430,6 +1445,10 @@ class MainWindow(QMainWindow):
             if self._step:
                 self._step.note = ""
                 self._step.text = f"Seed `{ev.seed}`, made on `{ev.runner}` in {ev.seconds:.1f} s."
+                if ev.negative_prompt and not self._step_had_own_negative():
+                    self._step.text += f" Avoided (the model's default): {ev.negative_prompt}."
+                for note in ev.notes:
+                    self._step.text += f"\n\n*Note: {note}.*"
                 self._step.attachments = [self._picture_meta(path, data) for path, data in ev.files]
         elif isinstance(ev, ContentReplaced):
             if self._step:
@@ -1534,6 +1553,29 @@ class MainWindow(QMainWindow):
             self._save_chat()
             QTimer.singleShot(0, self._update_buttons)
         self._dirty = True
+
+    def _step_had_own_negative(self) -> bool:
+        """The prompt before this picture came with a negative prompt of its own (shown on it)."""
+        users = [e for e in self.entries if e.kind == "user"]
+        return bool(users and users[-1].note.startswith("avoid: "))
+
+    def _negative_edited(self, text: str) -> None:
+        model = self.model_box.currentText()
+        if model in self.image_models:
+            self.settings.setValue(f"images/negative/{model}", text)
+
+    def _show_negative(self, model: str) -> None:
+        """The Avoid field, for image models whose guidance uses a negative prompt."""
+        info = self.image_models.get(model)
+        self.input.setPlaceholderText("Describe the picture" if info else
+                                      "Ask about your files, or tell the model what to change")
+        uses = bool(info and info.get("negative_prompt"))
+        self.negative_row.setVisible(uses)
+        if uses:
+            self.negative_edit.setText(str(self.settings.value(f"images/negative/{model}", "") or ""))
+            default = info.get("default_negative_prompt") or ""
+            self.negative_edit.setPlaceholderText(f"the model's default: {default}" if default else
+                                                  "what the picture should not show (negative prompt)")
 
     @staticmethod
     def _picture_meta(path: str, data: bytes) -> dict:
@@ -1783,11 +1825,13 @@ class MainWindow(QMainWindow):
         self.model_box.addItems(ids)
         self.model_box.setCurrentText(current if current in ids else "auto")
         self.model_box.blockSignals(False)
+        self._show_negative(self.model_box.currentText())
         self._rebuild_model_menu()
 
     def _model_changed(self, model: str) -> None:
         if self.agent and model and model not in self.image_models:   # the chat keeps its language model
             self.agent.model = model
+        self._show_negative(model)
         if model in self.image_models:
             info = self.image_models[model]
             self.status.showMessage(f"{model} makes a picture from each message ({info.get('size', '')}, "

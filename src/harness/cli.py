@@ -111,7 +111,8 @@ def make_image(
     steps: Optional[int] = typer.Option(None, help="Sampling steps (default: the model's)."),
     seed: Optional[int] = typer.Option(None, help="Seed (default: random; printed)."),
     n: int = typer.Option(1, "-n", help="Number of pictures."),
-    negative: str = typer.Option("", help="What the picture should not show."),
+    negative: Optional[str] = typer.Option(None, help="What the picture should not show (default: the model's "
+                                           "own; \"\" for none). Only models run with guidance above 1 use it."),
     fast: bool = typer.Option(False, help="Decode with the tiny decoder (faster, slightly softer)."),
     runner: Optional[str] = typer.Option(None, help="Image runner to use (default: the model's first one here)."),
     url: Optional[str] = typer.Option(None, help="Harness URL (default: from the settings)."),
@@ -123,7 +124,7 @@ def make_image(
 
     from .images import ImageError, ImageRequest, generate, load_images
     cfg = _config(config)
-    body = {"model": model, "prompt": prompt, "n": n, "negative_prompt": negative, "fast": fast,
+    body = {"model": model, "prompt": prompt, "n": n, "fast": fast, **({"negative_prompt": negative} if negative is not None else {}),
             "response_format": "url", **({"size": size} if size else {}), **({"steps": steps} if steps else {}),
             **({"seed": seed} if seed is not None else {}), **({"runner": runner} if runner else {})}
     base = url or f"http://{cfg.host}:{cfg.port}"
@@ -138,7 +139,7 @@ def make_image(
                                        log_file=cfg.log_path / "images.log"))
         except (ValueError, KeyError, FileNotFoundError, ImageError) as e:
             raise typer.Exit(_fail(e.args[0] if isinstance(e, KeyError) and e.args else str(e)))
-        paths, info = [p.path for p in res.pictures], (res.runner, res.seed, res.seconds)
+        paths, info, notes = [p.path for p in res.pictures], (res.runner, res.seed, res.seconds), res.notes
     else:
         if r.status_code != 200:
             try:
@@ -147,8 +148,10 @@ def make_image(
                 msg = r.text
             raise typer.Exit(_fail(f"{r.status_code}: {msg}"))
         d = r.json()
-        paths, info = [Path(x["path"]) for x in d["data"]], (d["runner"], d["seed"], d["seconds"])
+        paths, info, notes = [Path(x["path"]) for x in d["data"]], (d["runner"], d["seed"], d["seconds"]), d.get("notes") or []
     typer.echo(f"{model} on {info[0]}, seed {info[1]}, {info[2]:.1f} s")
+    for note in notes:
+        typer.echo(f"note: {note}")
     for i, p in enumerate(paths):
         typer.echo(str(p))
         if output:

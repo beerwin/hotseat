@@ -372,6 +372,12 @@ edits it. It is read for every picture, so edits apply without a restart. Pictur
 - **Desktop client:** pick an image model in the model box; each message is then a picture prompt, and
   the picture is the answer (click it to open the file). Image prompts aren't sent to the language models;
   the chat keeps its language model for when you switch back. Stop cancels the picture.
+- **Negative prompts** (what the picture should not show) work with models run at guidance (`cfg_scale`)
+  above 1, such as `sdxl-1.0`; at 1 (`sd-turbo`) sd-cli skips the pass they steer, so the harness leaves
+  them out and says so in the answer's `notes`. Each model may have a default (`negative_prompt` in
+  images.yaml, Options › Images), used when a request gives none. In the chat, the Avoid field under the
+  message (shown for such models, kept per model); `harness image --negative "..."`; the API's
+  `negative_prompt`.
 - **Command line:** `harness images` lists them; `harness image sd-turbo "a red fox in fresh snow"`
   (`--fast`, `--seed`, `--steps`, `--size 768x512`, `-n 2`, `-o copy.png`, `--runner`). It goes through the
   running harness, or runs sd-cli directly when none is running.

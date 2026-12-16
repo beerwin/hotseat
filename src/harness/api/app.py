@@ -288,7 +288,9 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
             log.warning("image models unavailable: %s", e)
         else:
             data += [{"id": m.id, "object": "model", "owned_by": "harness", "role": "image",
-                      "description": m.description, "size": f"{m.width}x{m.height}", "steps": m.steps}
+                      "description": m.description, "size": f"{m.width}x{m.height}", "steps": m.steps,
+                      "cfg_scale": m.cfg_scale, "negative_prompt": m.uses_negative(),
+                      "default_negative_prompt": m.negative_prompt}
                      for m in imgs.models.values() if m.id not in registry]
         return {"object": "list", "data": data}
 
@@ -371,7 +373,8 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
                 item["b64_json"] = base64.b64encode(p.data).decode()
             data.append(item)
         return JSONResponse({"created": int(time.time()), "data": data, "model": result.model,
-                             "runner": result.runner, "seed": result.seed, "seconds": round(result.seconds, 1)},
+                             "runner": result.runner, "seed": result.seed, "seconds": round(result.seconds, 1),
+                             "negative_prompt": result.negative_prompt or None, "notes": result.notes},
                             headers={"X-Harness-Model": result.model, "X-Harness-Route": f"image:{result.runner}"})
 
     @app.get("/health")
