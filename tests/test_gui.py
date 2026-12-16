@@ -551,6 +551,37 @@ def test_message_history_up_down_and_draft(tmp_path, qapp):
     box.moveCursor(QtGui.QTextCursor.End)
     QTest.keyClick(box, QtCore.Qt.Key_Up)              # cursor was on line two: just moves up
     assert box.toPlainText() == "line one\nline two"
+
+    # One long paragraph wraps onto several lines: Up and Down move through them first.
+    long = " ".join(f"word{i}" for i in range(80))
+    box.setPlainText(long)
+    qapp.processEvents()
+    assert box.document().firstBlock().layout().lineCount() > 2
+    box.moveCursor(QtGui.QTextCursor.End)
+    QTest.keyClick(box, QtCore.Qt.Key_Up)              # last shown line -> the one above, same text
+    assert box.toPlainText() == long and box.textCursor().position() < len(long)
+    while box._on_edge_line(top=True) is False:
+        QTest.keyClick(box, QtCore.Qt.Key_Up)
+        assert box.toPlainText() == long
+    QTest.keyClick(box, QtCore.Qt.Key_Up)              # now on the first shown line: history
+    assert box.toPlainText() == "second question"
+    QTest.keyClick(box, QtCore.Qt.Key_Down)            # back to the draft (the long text), cursor at its end
+    assert box.toPlainText() == long
+    QTest.keyClick(box, QtCore.Qt.Key_Up)              # history again only from the first shown line
+    QTest.keyClick(box, QtCore.Qt.Key_Up)
+    assert box.toPlainText() == long
+
+    box.setPlainText("")                               # browsing: Down inside a wrapped entry moves first
+    box.history.append(long)
+    QTest.keyClick(box, QtCore.Qt.Key_Up)
+    assert box.toPlainText() == long
+    box.moveCursor(QtGui.QTextCursor.Start)
+    QTest.keyClick(box, QtCore.Qt.Key_Down)            # first shown line -> the next one, same text
+    assert box.toPlainText() == long
+    box.moveCursor(QtGui.QTextCursor.End)
+    QTest.keyClick(box, QtCore.Qt.Key_Down)            # last shown line: on to the draft
+    assert box.toPlainText() == ""
+    box.history.pop()
     win.close()
 
     # History survives a restart (same settings).

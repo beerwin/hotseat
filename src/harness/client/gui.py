@@ -246,14 +246,29 @@ class MessageBox(QPlainTextEdit):
             self.search_requested.emit()
             return
         plain = not mods & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier)
-        if key == Qt.Key_Up and plain and self.textCursor().blockNumber() == 0 and self.history:
+        if key == Qt.Key_Up and plain and self.history and self._on_edge_line(top=True):
             self.history_step(-1)
             return
-        last = self.document().blockCount() - 1
-        if key == Qt.Key_Down and plain and self._hist is not None and self.textCursor().blockNumber() == last:
+        if key == Qt.Key_Down and plain and self._hist is not None and self._on_edge_line(top=False):
             self.history_step(+1)
             return
         super().keyPressEvent(ev)
+
+    def _on_edge_line(self, top: bool) -> bool:
+        """The cursor is on the first (or last) line as shown: a long paragraph wraps onto several lines,
+        and Up/Down move between those before they reach the history."""
+        c = self.textCursor()
+        block = c.block()
+        doc = self.document()
+        if block != (doc.firstBlock() if top else doc.lastBlock()):
+            return False
+        layout = block.layout()
+        if layout is None or layout.lineCount() <= 1:
+            return True
+        line = layout.lineForTextPosition(c.positionInBlock())
+        if not line.isValid():
+            return True
+        return line.lineNumber() == (0 if top else layout.lineCount() - 1)
 
     def focusInEvent(self, ev):
         super().focusInEvent(ev)
