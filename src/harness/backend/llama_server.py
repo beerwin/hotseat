@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import socket
 import subprocess
 import time
@@ -98,8 +99,13 @@ class LlamaServer:
         self._log.write(head.encode())
         self._log.flush()
         log.info("starting %s on port %d", self.spec.id, self.port)
+        env = None
+        if self.runner is not None and self.runner.env:
+            env = {**os.environ, **self.runner.env}
+            self._log.write(f"=== environment: {' '.join(f'{k}={v}' for k, v in self.runner.env.items())}\n".encode())
+            self._log.flush()
         self.proc = subprocess.Popen(
-            args, stdout=self._log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **popen_kwargs()
+            args, stdout=self._log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, **popen_kwargs()
         )
         bind_to_harness(self.proc)
         t0 = time.monotonic()

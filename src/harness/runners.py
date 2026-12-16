@@ -51,6 +51,7 @@ class Runner:
     kind: str = "llama.cpp"
     args: list[str] = field(default_factory=list)
     description: str = ""
+    env: dict[str, str] = field(default_factory=dict)    # added to its llama-server's environment
 
     @property
     def program(self) -> str:

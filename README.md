@@ -329,7 +329,8 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `harness gui [folder]` | the desktop client |
 | `harness runners list [--refresh]` | runners (llama-server builds), their version and backend, which models use them |
 | `harness runners check` | per model: the runner it starts on and flags that runner doesn't know |
-| `harness runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B]` | get a runner and add it: the official release build when the project publishes them for this system (SHA-256 checked), else built here from its source; without `--build` it says which and lists the builds |
+| `harness runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B] [--patch F…]` | get a runner and add it: the official release build when the project publishes them for this system (SHA-256 checked), else built here from its source, with local patches if given; without `--build` it says which and lists the builds |
+| `harness runners rebuild <runner> [--latest \| --ref R] [--name N] [--no-switch]` | build a source-built runner again from its recipe (commit, build type, patches): in place, or the newest source as a new runner with the same args and environment, its models moved to it |
 | `harness runners bench <model> -r <runner> [-r <runner>…]` | start the model on each runner in turn: load time, prompt and generation speed |
 
 HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
@@ -367,6 +368,11 @@ runners:
   llama.cpp-winget:           {path: llama-server}     # a bare name: PATH, then winget/Homebrew folders
   llama.cpp-b13171-cuda-12.4: {path: {windows: ../runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
   ik_llama.cpp-b5432-cpu:     {path: {windows: ../runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
+  ik_llama.cpp-b5451-cpu-pinned:                       # built here with a local patch
+    path: {windows: ../../runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
+    kind: ik_llama.cpp
+    args: {windows: [--cpu-range, "0,2,4,…,46,1,3,…,47"]}
+    env: {windows: {GGML_PIN_MAX_THREADS: "24"}}        # environment variables for its llama-server
 default_runner: llama.cpp-winget   # optional: models without a runner use it (else llama_server)
 
 # models.yaml
@@ -405,6 +411,21 @@ default_runner: llama.cpp-winget   # optional: models without a runner use it (e
   (commits up to it) and hash so `--version` reports them, compiled for this CPU (`GGML_NATIVE`) at low
   priority, and written to `runners_dir/<name>` with a `build-info.json`; the full compiler output goes to
   `runners_dir/.builds/<name>.log`. Building takes a few minutes and can be cancelled.
+- **Local patches.** A build from source can carry patches (unified diffs, as `git diff` or `diff -u`
+  write them): `harness runners install ik_llama.cpp --build cpu --patch my.patch`, or the Patches field
+  of Download or build…. They are applied to a copy of the source (`runners_dir/.src/<kind>-<commit>-p<hash>`;
+  the downloaded source stays clean), each change matched by its context so it may have moved; one that no
+  longer matches stops the build and names the file and line. The patches are copied into
+  `<runner>/patches` and listed, with their SHA-256, in its `build-info.json`. `patches/` in this repository
+  holds the ones in use, with what they do and what they gained.
+- **Rebuilding.** Options › Runners › **Rebuild…** (or `harness runners rebuild <runner>`) builds a
+  source-built runner again from its `build-info.json`: the same commit in place, with today's build tools
+  and its patches (stop the harness first on Windows, where a running program can't be replaced), or the
+  newest source (`--latest`, or `--ref` for a branch, tag or commit) as a new runner named after its build
+  number (`ik_llama.cpp-b5451-cpu-pinned` → `ik_llama.cpp-b5460-cpu-pinned`) with the old one's args and
+  environment. The models that used the old runner move to the new one: it replaces the old in their
+  `runner` lists, or goes before it when the old one also runs on other systems (it stays their
+  fallback there). Downloaded runners are updated by getting a newer release instead.
 - **Build tools.** On Windows the tools are portable and downloaded on the first build into
   `runners_dir/.tools` (about 330 MB, 1.5 GB unpacked, SHA-256 checked, no administrator rights, nothing
   on C:): GCC (WinLibs' MinGW-w64 build), CMake and Ninja. GCC rather than clang because these projects are
@@ -485,6 +506,17 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   the GPU it gains a third. ik without it has the shortest turns (a 3k prompt and 300 tokens: 51 s, CUDA
   with MTP 62 s), but the Qwen3.5 35B is still faster here (45 s). ik b5451 runs the coder and the 35B
   as fast as b5432 (170 / 16 and 189 / 12).
+
+  **Threads and pinning** (2026-12-16, Windows; two sockets, CPUs 0-23 and 24-47, hyper-thread pairs
+  (0,1), (2,3)…). Generation reads memory, so thread count barely matters for the coder (15-16 tok/s from
+  8 to 24 threads) and 48, every hyper-thread, collapses it to 3.2; Qwen4 does best with 12 (more to
+  synchronize per token). Pinning the whole process to one socket gained the coder 9% in generation and
+  cost 40% in prompts. ik_llama.cpp pins its worker threads only on Linux, so
+  `patches/ik_llama.cpp/windows-cpu-affinity.patch` adds it on Windows, limited to generation
+  (`GGML_PIN_MAX_THREADS`: pinning prompt batches too made Qwen4's prompts 4x slower). With one thread per
+  physical core, the coder generates **19.2** tok/s instead of 16.2 (three runs each, 18.7-19.5), prompts
+  unchanged; Qwen4 11.8 instead of 11.0, within its noise. The coder runs on that build
+  (`ik_llama.cpp-b5451-cpu-pinned`).
 
   Measured in WSL (2026-12-14; 24 of the 48 logical CPUs, prompt of ~3k tokens, tok/s prompt / generation,
   load in s):

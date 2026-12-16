@@ -153,13 +153,14 @@ class Settings:
         return out
 
     def runners(self) -> dict[str, dict]:
-        """Each runner as {path (this system's), kind, args, description}."""
+        """Each runner as {path, args and env (this system's), kind, description}."""
         out = {}
         doc = self.harness_doc.get("runners")
         for name, r in (doc.items() if isinstance(doc, dict) else []):
             r = _plain(r) if isinstance(r, dict) else {}
             out[str(name)] = {"path": for_platform(r.get("path")), "kind": r.get("kind", "llama.cpp"),
                               "args": [str(a) for a in for_platform(r.get("args")) or []],
+                              "env": {str(k): str(v) for k, v in (for_platform(r.get("env")) or {}).items()},
                               "description": r.get("description", "")}
         return out
 
@@ -237,6 +238,12 @@ class Settings:
             y.dump(doc, buf)
             _write_keeping_newlines(path, buf.getvalue())
 
+    def save_models_doc(self) -> None:
+        """Write the model registry as it is in memory (after a direct edit of models_doc)."""
+        buf = io.StringIO()
+        _yaml().dump(self.models_doc, buf)
+        _write_keeping_newlines(self.models_path, buf.getvalue())
+
     def save_harness_doc(self) -> None:
         """Write harness.yaml as it is in memory (after a direct edit of harness_doc)."""
         buf = io.StringIO()
@@ -290,6 +297,22 @@ class Settings:
                 entry["args"] = seq
             else:
                 entry.pop("args", None)
+            env = {str(k): str(v) for k, v in (r.get("env") or {}).items()}
+            if is_per_platform(entry.get("env")):      # per-system variables: change only this system's
+                if env:
+                    m = CommentedMap((k, _scalar(v)) for k, v in env.items())
+                    m.fa.set_flow_style()
+                    entry["env"][PLATFORM] = m
+                else:
+                    entry["env"].pop(PLATFORM, None)
+            elif env:
+                old_env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
+                if {str(k): str(v) for k, v in old_env.items()} != env:
+                    m = CommentedMap((k, _scalar(v)) for k, v in env.items())
+                    m.fa.set_flow_style()
+                    entry["env"] = m
+            else:
+                entry.pop("env", None)
             new[name] = entry
         if "runners" in doc and isinstance(doc["runners"], CommentedMap):
             for name in list(doc["runners"]):

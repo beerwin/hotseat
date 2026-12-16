@@ -65,6 +65,8 @@ class RunnerSpec(BaseModel):
     path: str | list[str] | dict | None = None
     kind: Literal["llama.cpp", "ik_llama.cpp", "llamafile"] = "llama.cpp"
     args: list[str] | dict = Field(default_factory=list)   # added to every model run on it; may differ per system
+    # Environment variables for its llama-server, e.g. {GGML_PIN_MAX_THREADS: 24}; may differ per system.
+    env: dict = Field(default_factory=dict)
     description: str = ""
 
     @field_validator("args", mode="before")
@@ -73,6 +75,17 @@ class RunnerSpec(BaseModel):
         if isinstance(v, dict):
             return {k: [str(x) for x in (a or [])] for k, a in v.items()}
         return [str(x) for x in v] if isinstance(v, list) else v
+
+    @field_validator("env", mode="before")
+    @classmethod
+    def _env_strings(cls, v):
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            raise ValueError("env: a mapping of variable names to values")
+        if is_per_platform(v):
+            return {k: {str(n): str(x) for n, x in (e or {}).items()} for k, e in v.items()}
+        return {str(n): str(x) for n, x in v.items()}
 
 
 class HarnessConfig(BaseModel):
@@ -186,7 +199,8 @@ class HarnessConfig(BaseModel):
                 command = ["sh", *command]
             if "--server" not in command:
                 command.append("--server")        # llamafile runs llama-server in its server mode
-        return Runner(name, command, r.kind, list(for_platform(r.args) or []), r.description)
+        return Runner(name, command, r.kind, list(for_platform(r.args) or []), r.description,
+                      dict(for_platform(r.env) or {}))
 
     def default_runner_obj(self):
         from .runners import Runner

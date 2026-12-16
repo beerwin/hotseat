@@ -140,7 +140,7 @@ def status(config: Optional[Path] = ConfigOpt):
 
 
 runners_app = typer.Typer(no_args_is_help=True, add_completion=False,
-                          help="llama-server builds (runners): list, check, install, benchmark.")
+                          help="llama-server builds (runners): list, check, install, rebuild, benchmark.")
 app.add_typer(runners_app, name="runners")
 
 
@@ -196,6 +196,8 @@ def runners_install(
     build: Optional[str] = typer.Option(None, help="Which build: a release's (e.g. win-cuda-12.4-x64, win-vulkan-x64) "
                                                     "or, from source, cpu / cuda / vulkan. Leave out to list them."),
     name: Optional[str] = typer.Option(None, help="Runner name (default e.g. llama.cpp-b13171-cuda-12.4)."),
+    patch: list[Path] = typer.Option(None, "--patch", help="A local patch (unified diff) to apply to the source "
+                                                            "before building; repeat for several. Builds only."),
     config: Optional[Path] = ConfigOpt,
 ):
     """Get a runner and add it to harness.yaml: an official release build when the project publishes
@@ -219,7 +221,7 @@ def runners_install(
         typer.echo("Get one with --build <name>.")
         return
     try:
-        runner_name, exe, desc = get_runner(cfg, kind, tag, build, name, echo=typer.echo)
+        runner_name, exe, desc = get_runner(cfg, kind, tag, build, name, echo=typer.echo, patches=patch or [])
     except (ValueError, FileExistsError, FileNotFoundError, RuntimeError, httpx.HTTPError) as e:
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1)
@@ -227,6 +229,49 @@ def runners_install(
     register(harness_yaml, runner_name, exe, kind, desc)
     typer.echo(f"added runner {runner_name!r} to {harness_yaml}. Use it with `runner: {runner_name}` on a model, "
                f"or compare: harness runners bench <model> --runner {runner_name}")
+
+
+@runners_app.command("rebuild")
+def runners_rebuild(
+    runner: str = typer.Argument(..., help="A runner built here from source (see `harness runners list`)."),
+    latest: bool = typer.Option(False, "--latest", help="Build the newest source as a new runner, instead of "
+                                                        "the same commit again in place."),
+    ref: Optional[str] = typer.Option(None, help="Build this branch, tag or commit as a new runner."),
+    name: Optional[str] = typer.Option(None, help="Name for the new runner (default: this one's, with the new "
+                                                  "build number)."),
+    switch: bool = typer.Option(True, help="With --latest/--ref: move the models that use this runner to the "
+                                           "new one."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Build a runner again from its recipe (source, build type and local patches): the same commit with
+    today's build tools, or a newer commit as a new runner that keeps this one's args and environment."""
+    from .config import default_config_path
+    from .runner_build import PatchError, rebuild
+    from .runner_tools import register, switch_models
+    cfg = load_config(config)
+    try:
+        r = cfg.runner(runner)
+    except (KeyError, FileNotFoundError) as e:
+        raise typer.BadParameter(str(e))
+    if r is None:
+        raise typer.BadParameter(f"runner {runner!r} has no program on this system")
+    old_kind = cfg.runners[runner].kind
+    try:
+        with httpx.Client(timeout=httpx.Timeout(30, read=300)) as c:
+            got, exe, desc = rebuild(cfg, runner, Path(r.program).parent, ref or ("latest" if latest else ""), name,
+                                     echo=typer.echo, client=c)
+    except (ValueError, PatchError, FileExistsError, FileNotFoundError, RuntimeError, httpx.HTTPError) as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    if got == runner:
+        typer.echo(f"rebuilt {runner} in place")
+        return
+    harness_yaml = Path(config) if config else default_config_path()
+    register(harness_yaml, got, exe, old_kind, desc, like=runner)
+    typer.echo(f"added runner {got!r} (with {runner}'s args and environment) to {harness_yaml}")
+    if switch:
+        moved = switch_models(harness_yaml, runner, got)
+        typer.echo(f"models now on {got}: {', '.join(moved)}" if moved else f"no model used {runner}")
 
 
 @runners_app.command("bench")

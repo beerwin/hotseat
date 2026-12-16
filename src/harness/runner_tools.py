@@ -220,15 +220,20 @@ def plan(cfg: HarnessConfig, kind: str, tag: str, client: httpx.Client) -> Plan:
 
 
 def get_runner(cfg: HarnessConfig, kind: str, tag: str, variant: str, name: str | None, echo=print,
-               client: httpx.Client | None = None, cancel=None) -> tuple[str, Path, str]:
-    """Download or build a runner, as `plan` decides. Returns (name, path of llama-server, description)."""
+               client: httpx.Client | None = None, cancel=None, patches: list[Path] = ()) -> tuple[str, Path, str]:
+    """Download or build a runner, as `plan` decides; `patches` (local unified diffs) only for builds.
+    Returns (name, path of llama-server, description)."""
     from . import runner_build
     client = client or httpx.Client(timeout=httpx.Timeout(30, read=300))
     p = plan(cfg, kind, tag, client)
     if p.method == "download":
+        if patches:
+            raise ValueError(f"{kind} is downloaded as an official release build; patches apply only to builds "
+                             "from source")
         name, exe = install(cfg, kind, p.version, variant, name, echo, client)
         return name, exe, f"{kind} {p.version}, official {variant} build"
-    return runner_build.build(cfg, kind, SOURCES[kind]["repo"], p.ref, variant, name, echo, client, cancel)
+    return runner_build.build(cfg, kind, SOURCES[kind]["repo"], p.ref, variant, name, echo, client, cancel,
+                              patches=patches)
 
 
 def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | None, echo=print,
@@ -344,15 +349,92 @@ def config_path(exe: Path, folder: Path) -> str:
     return exe.as_posix()
 
 
-def register(harness_yaml: Path, name: str, exe: Path, kind: str, description: str = "") -> None:
-    """Add a runner to harness.yaml (as this system's path, see config_path), keeping the file's comments."""
+def register(harness_yaml: Path, name: str, exe: Path, kind: str, description: str = "", *,
+             like: str | None = None) -> None:
+    """Add a runner to harness.yaml (as this system's path, see config_path), keeping the file's comments.
+    `like`: copy that runner's args and environment (a newer build of it)."""
     from .client.settings import Settings
     s = Settings.load(harness_yaml)
     path = config_path(exe, harness_yaml.parent)
     runners = s.runners()
-    runners[name] = {"path": path, "kind": kind, "args": [], "description": description}
+    base = runners.get(like, {}) if like else {}
+    runners[name] = {"path": path, "kind": kind, "args": list(base.get("args") or []),
+                     "env": dict(base.get("env") or {}), "description": description}
     s._apply_runners(runners)
     s.save_harness_doc()
+
+
+def runner_elsewhere(path_value) -> bool:
+    """Whether a runner (its `path` in harness.yaml) also runs on other systems: then a newer build made
+    here goes before it in models' runner lists instead of replacing it."""
+    from .config import PLATFORM, is_per_platform
+    if not path_value:
+        return False
+    return not (is_per_platform(path_value) and set(path_value) <= {PLATFORM})
+
+
+def rename_runner_in(names: list[str], old: str, new: str, keep_old: bool = False) -> list[str]:
+    """A runner list with `old` replaced by `new` (keep_old: `new` put before `old`)."""
+    if old not in names:
+        return list(names)
+    out = [x for x in names if x != new]
+    i = out.index(old)
+    if keep_old:
+        out.insert(i, new)
+    else:
+        out[i] = new
+    return out
+
+
+def _switch_in(container, key, old: str, new: str, keep_old: bool) -> bool:
+    """Switch runner `old` to `new` in container[key] (a model's runner value), in place (comments kept);
+    of a per-system value only this system's (or the default, keeping `old`)."""
+    from ruamel.yaml.comments import CommentedSeq
+
+    from .config import PLATFORM, is_per_platform
+    v = container[key]
+    if isinstance(v, dict) and is_per_platform(v):
+        if PLATFORM in v:
+            return _switch_in(v, PLATFORM, old, new, keep_old)
+        return "default" in v and _switch_in(v, "default", old, new, True)
+    if isinstance(v, list):
+        if old not in v:
+            return False
+        want = rename_runner_in([str(x) for x in v], old, new, keep_old)
+        while len(v) > len(want):
+            v.pop()
+        for i, x in enumerate(want):
+            if i < len(v):
+                v[i] = x
+            else:
+                v.append(x)
+        return True
+    if v == old:
+        if keep_old:
+            seq = CommentedSeq([new, old])
+            seq.fa.set_flow_style()
+            container[key] = seq
+        else:
+            container[key] = new
+        return True
+    return False
+
+
+def switch_models(harness_yaml: Path, old: str, new: str) -> list[str]:
+    """Make the models that run on runner `old` start on `new` (models.yaml, comments kept): `new` replaces
+    `old`, or goes before it when `old` also serves other systems. Returns the models' ids."""
+    from .client.settings import Settings
+    s = Settings.load(harness_yaml)
+    entry = (s.harness_doc.get("runners") or {}).get(old) or {}
+    keep_old = runner_elsewhere(entry.get("path"))
+    changed = []
+    for m in s.models_doc.get("models") or []:
+        hits = [_switch_in(m, k, old, new, keep_old) for k in ("runner", "vision_runner") if k in m]
+        if any(hits):
+            changed.append(str(m.get("id")))
+    if changed:
+        s.save_models_doc()
+    return changed
 
 
 # ---- bench ---------------------------------------------------------------------------------------

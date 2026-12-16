@@ -6,10 +6,15 @@ system-wide and nothing needs administrator rights: GCC (WinLibs' MinGW-w64 buil
 from its project's GitHub releases with the SHA-256 GitHub publishes. GCC rather than clang: these projects
 are developed with GCC on Linux, and their code leans on headers GCC's C++ library includes indirectly. Elsewhere the system's cmake and C++
 compiler are used. NVIDIA's compiler on Windows works only with Microsoft's (Visual Studio), so CUDA
-builds are offered only where nvcc and a compiler it accepts are found."""
+builds are offered only where nvcc and a compiler it accepts are found.
+
+A build may carry local patches (unified diffs): they are applied to a copy of the source, kept beside
+the runner (<runner>/patches) and named in its build-info.json, so `rebuild` can build it again, from the
+same commit or a newer one, with the same patches."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -381,9 +386,9 @@ def _version(exe: Path) -> list[str]:
 
 def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name: str | None, echo=print,
           client: httpx.Client | None = None, cancel: threading.Event | None = None,
-          jobs: int | None = None) -> tuple[str, Path, str]:
-    """Build llama-server from `repo` at `ref` into <runners_dir>/<name>. Returns (name, its path,
-    a description)."""
+          jobs: int | None = None, patches: list[Path] = ()) -> tuple[str, Path, str]:
+    """Build llama-server from `repo` at `ref`, with local `patches` applied, into <runners_dir>/<name>.
+    Returns (name, its path, a description)."""
     client = client or httpx.Client(timeout=httpx.Timeout(30, read=300))
     tc = toolchain(cfg, client, echo)
     if variant not in build_variants(tc):
@@ -393,14 +398,21 @@ def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name
     folder = cfg.runners_path / name
     if folder.exists():
         raise FileExistsError(f"{folder} already exists; pick another name or delete it")
+    patches = [Path(x) for x in patches]
+    for pf in patches:
+        if not pf.is_file():
+            raise FileNotFoundError(f"patch {pf} not found")
     source = fetch_source(cfg, kind, src, client, echo)
+    if patches:
+        source = patched_source(source, patches, echo)
     if cancel is not None and cancel.is_set():
         raise BuildCancelled("cancelled")
     build_dir = source / f"build-{PLATFORM}-{variant}"
     logs = cfg.runners_path / ".builds"
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"{name}.log"
-    log.write_text(f"{kind} {repo} {src.sha} (build {src.number}), {variant}, tools: {tc.description}\n", encoding="utf-8")
+    log.write_text(f"{kind} {repo} {src.sha} (build {src.number}), {variant}, tools: {tc.description}"
+                   + (f", patches: {', '.join(pf.name for pf in patches)}" if patches else "") + "\n", encoding="utf-8")
     env = dict(tc.env, GIT_DIR=str(source / ".no-git"))   # never pick up a repository around the folder
     shutil.rmtree(build_dir, ignore_errors=True)          # from scratch: no cache from other tools or flags
     echo(f"configuring ({tc.description})")
@@ -414,6 +426,10 @@ def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name
     if built is None:
         raise RuntimeError(f"the build finished but made no {exe_name}; see {log}")
     folder.mkdir(parents=True)
+    if patches:
+        (folder / "patches").mkdir()
+        for pf in patches:                  # kept with the runner: a rebuild applies them again
+            shutil.copy2(pf, folder / "patches" / pf.name)
     shutil.copy2(built, folder / exe_name)
     for lib in built.parent.glob("*.dll" if PLATFORM == "windows" else "*.so*"):
         shutil.copy2(lib, folder / lib.name)
@@ -434,7 +450,228 @@ def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name
     (folder / "build-info.json").write_text(json.dumps({
         "kind": kind, "repo": repo, "ref": src.ref, "commit": src.sha, "build": src.number, "variant": variant,
         "tools": tc.description, "built": time.strftime("%Y-%m-%d %H:%M"), "version": version[:2],
+        "patches": [{"file": pf.name, "sha256": hashlib.sha256(pf.read_bytes()).hexdigest()} for pf in patches],
         "cmake": cmake_configure_args(tc, Path("<source>"), Path("<build>"), variant)[1:]}, indent=2), encoding="utf-8")
     echo(f"built {exe}: {' / '.join(version[:2])}")
     desc = f"{kind} b{src.number} ({src.sha[:9]}), {variant.upper() if variant == 'cpu' else variant}, built here from source for this CPU"
+    if patches:
+        desc += f", with local patches ({', '.join(pf.stem for pf in patches)})"
+    return name, exe, desc
+
+
+# ---- local patches --------------------------------------------------------------------------------
+
+
+class PatchError(RuntimeError):
+    pass
+
+
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _patch_target(header: str, root: Path) -> Path:
+    """The file a +++ line names, under root: `diff -u` and `git diff` paths alike (a/, b/, ../x/ prefixes
+    are dropped until the rest names a file in the tree)."""
+    raw = header[4:].split("\t")[0].strip()
+    parts = [x for x in raw.replace("\\", "/").split("/") if x not in ("", ".")]
+    if not parts or raw.startswith("/") or ":" in parts[0]:
+        raise PatchError(f"unsafe or empty path in the patch: {raw!r}")
+    for i in range(len(parts)):
+        rest = parts[i:]
+        if ".." in rest:
+            continue
+        if (root.joinpath(*rest)).is_file():
+            return root.joinpath(*rest)
+    raise PatchError(f"the patch changes {raw}, which isn't in this source")
+
+
+def apply_patch(text: str, root: Path, label: str = "patch") -> list[Path]:
+    """Apply a unified diff to existing files under root. Each hunk must match its context and removed
+    lines exactly; it may have moved (the file changed elsewhere). Nothing is written unless every hunk
+    applies. Returns the files changed."""
+    lines = text.splitlines()
+    files: list[tuple[Path, list[tuple[int, list[str], list[str]]]]] = []
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+            if lines[i][4:].startswith("/dev/null") or lines[i + 1][4:].startswith("/dev/null"):
+                raise PatchError(f"{label}: adding or removing files isn't supported")
+            files.append((_patch_target(lines[i + 1], root), []))
+            i += 2
+            continue
+        m = _HUNK.match(lines[i])
+        if m and files:
+            start, old, new = int(m.group(1)), [], []
+            want_old = int(m.group(2)) if m.group(2) is not None else 1
+            want_new = int(m.group(4)) if m.group(4) is not None else 1
+            i += 1
+            while i < len(lines) and (len(old) < want_old or len(new) < want_new):
+                ln = lines[i]
+                if ln.startswith("\\"):           # "\ No newline at end of file"
+                    i += 1
+                    continue
+                tag, body = (ln[:1], ln[1:]) if ln else (" ", "")
+                if tag == " ":
+                    old.append(body)
+                    new.append(body)
+                elif tag == "-":
+                    old.append(body)
+                elif tag == "+":
+                    new.append(body)
+                else:
+                    raise PatchError(f"{label}: malformed hunk at line {i + 1}")
+                i += 1
+            files[-1][1].append((start, old, new))
+            continue
+        i += 1
+    if not files:
+        raise PatchError(f"{label}: no changes found (not a unified diff?)")
+    out: dict[Path, str] = {}
+    for path, hunks in files:
+        raw = out.get(path) or path.read_bytes().decode("utf-8")
+        nl = "\r\n" if "\r\n" in raw else "\n"
+        body = raw.split(nl)
+        offset = 0
+        for n, (start, old, new) in enumerate(hunks, 1):
+            at = _find_block(body, old, max(0, start - 1 + offset))
+            if at is None:
+                raise PatchError(f"{label}: change {n} to {path.relative_to(root).as_posix()} (near line {start}) "
+                                 "doesn't match this source; the patch needs updating for it")
+            body[at:at + len(old)] = new
+            offset = at - (start - 1) + len(new) - len(old)
+        out[path] = nl.join(body)
+    for path, content in out.items():
+        path.write_bytes(content.encode("utf-8"))
+    return list(out)
+
+
+def _find_block(body: list[str], block: list[str], near: int) -> int | None:
+    """Where `block` starts in body, the nearest match to line `near`."""
+    if not block:
+        return min(near, len(body))
+    for d in range(len(body) + 1):
+        for at in ((near - d, near + d) if d else (near,)):
+            if 0 <= at <= len(body) - len(block) and body[at:at + len(block)] == block:
+                return at
+    return None
+
+
+def patched_source(source: Path, patches: list[Path], echo=print) -> Path:
+    """A copy of `source` with the patches applied, beside it: <source>-p<hash of the patches> (kept, like
+    the source, for later builds)."""
+    digest = hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in patches)).hexdigest()[:8]
+    folder = source.parent / f"{source.name}-p{digest}"
+    if (folder / ".ok").exists():
+        return folder
+    tmp = source.parent / f".{folder.name}.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    def skip(folder, names):          # the source's own build folders and marker, not cmake/build-info.cmake
+        if Path(folder) != source:
+            return []
+        return [n for n in names if n == ".ok" or (n.startswith("build-") and (source / n).is_dir())]
+    shutil.copytree(source, tmp, ignore=skip)
+    try:
+        for p in patches:
+            echo(f"applying {p.name}")
+            apply_patch(p.read_text(encoding="utf-8"), tmp, p.name)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    shutil.rmtree(folder, ignore_errors=True)
+    tmp.rename(folder)
+    (folder / ".ok").write_text(json.dumps({"source": source.name, "patches": [p.name for p in patches]}))
+    return folder
+
+
+# ---- rebuild --------------------------------------------------------------------------------------
+
+
+@dataclass
+class Recipe:
+    """How a runner was built here (from its build-info.json)."""
+    kind: str
+    repo: str
+    commit: str
+    build: int
+    variant: str
+    patches: list[Path]
+    built: str = ""
+
+    def describe(self) -> str:
+        p = f", patches: {', '.join(x.name for x in self.patches)}" if self.patches else ""
+        return f"{self.repo} b{self.build} ({self.commit[:9]}), {self.variant}{p}; built {self.built or '?'}"
+
+
+def recipe(folder: Path) -> Recipe:
+    """A source-built runner's recipe; ValueError for runners that weren't built here."""
+    info_file = Path(folder) / "build-info.json"
+    try:
+        info = json.loads(info_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError(f"{folder.name} wasn't built here from source (no build-info.json); downloaded "
+                         "runners are updated by getting a newer release")
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{info_file}: {e}")
+    patches = []
+    for p in info.get("patches") or []:
+        f = Path(folder) / "patches" / p["file"]
+        if not f.is_file():
+            raise ValueError(f"{folder.name}: its patch {p['file']} is missing from {f.parent}")
+        patches.append(f)
+    return Recipe(info["kind"], info["repo"], info["commit"], int(info.get("build") or 0), info["variant"], patches,
+                  info.get("built", ""))
+
+
+def rebuilt_name(name: str, kind: str, number: int, variant: str) -> str:
+    """The name of a newer build of runner `name`: its build number replaced (ik_llama.cpp-b5451-cpu-pinned
+    -> ik_llama.cpp-b5460-cpu-pinned)."""
+    new = re.sub(r"-b\d+(?=-|$)", f"-b{number}", name, count=1)
+    return new if new != name else f"{kind}-b{number}-{variant}"
+
+
+def rebuild(cfg: HarnessConfig, name: str, folder: Path, ref: str = "", new_name: str | None = None, echo=print,
+            client: httpx.Client | None = None, cancel: threading.Event | None = None,
+            jobs: int | None = None) -> tuple[str, Path, str]:
+    """Build runner `name` (in `folder`) again with its recipe: from its own commit (ref "") in place, with
+    today's build tools; or from `ref` ("latest": the newest source) as a new runner, `new_name` or its name
+    with the new build number. Returns (name, path of llama-server, description)."""
+    client = client or httpx.Client(timeout=httpx.Timeout(30, read=300))
+    r = recipe(folder)
+    src = resolve_source(r.repo, ref or r.commit, client)
+    if src.sha != r.commit or new_name:
+        target = new_name or rebuilt_name(name, r.kind, src.number, r.variant)
+        if target == name:
+            raise ValueError("a newer build needs another name")
+        echo(f"{name}: b{r.build} -> b{src.number} ({src.sha[:9]}) as {target}")
+        return build(cfg, r.kind, r.repo, src.sha, r.variant, target, echo, client, cancel, jobs, r.patches)
+    if ref and ref != r.commit:
+        echo(f"{name} is already at the newest commit of {r.repo} (b{src.number}); building it again")
+    # Same commit: build beside it, then swap the folders (fails while a model runs on it).
+    tmp_name = f".{name}.rebuild"
+    shutil.rmtree(cfg.runners_path / tmp_name, ignore_errors=True)
+    patch_copies = cfg.runners_path / f".{name}.patches"
+    shutil.rmtree(patch_copies, ignore_errors=True)
+    if r.patches:                          # the build copies them in; keep them out of the folder it replaces
+        patch_copies.mkdir(parents=True)
+        for p in r.patches:
+            shutil.copy2(p, patch_copies / p.name)
+    try:
+        _, exe, desc = build(cfg, r.kind, r.repo, src.sha, r.variant, tmp_name, echo, client, cancel, jobs,
+                             [patch_copies / p.name for p in r.patches])
+    finally:
+        shutil.rmtree(patch_copies, ignore_errors=True)
+    new, old = cfg.runners_path / tmp_name, cfg.runners_path / f".{name}.old"
+    shutil.rmtree(old, ignore_errors=True)
+    try:
+        os.replace(folder, old)
+    except OSError as e:
+        shutil.rmtree(new, ignore_errors=True)
+        raise RuntimeError(f"can't replace {folder} (is a model running on it? stop the harness first): {e}")
+    os.replace(new, folder)
+    shutil.rmtree(old, ignore_errors=True)
+    logs = cfg.runners_path / ".builds"
+    if (logs / f"{tmp_name}.log").exists():
+        os.replace(logs / f"{tmp_name}.log", logs / f"{name}.log")
+    exe = folder / exe.name
+    echo(f"rebuilt {exe}")
     return name, exe, desc

@@ -110,6 +110,21 @@ def _with_hint(field, text: str) -> QWidget:
     return cell
 
 
+def _parse_env(text: str) -> dict[str, str] | None:
+    """NAME=value words (shell quoting) as a dict; None if a word isn't NAME=value."""
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return None
+    out = {}
+    for w in words:
+        name, eq, value = w.partition("=")
+        if not eq or not name or not name.replace("_", "a").isalnum():
+            return None
+        out[name] = value
+    return out
+
+
 class _PathEdit(QWidget):
     def __init__(self, directory: bool, base: Path):
         super().__init__()
@@ -1289,7 +1304,7 @@ class OptionsDialog(QDialog):
 
     # ---- runners tab -----------------------------------------------------------------------
 
-    R_NAME, R_KIND, R_PROGRAM, R_ARGS, R_DESC, R_FOUND = range(6)
+    R_NAME, R_KIND, R_PROGRAM, R_ARGS, R_ENV, R_DESC, R_FOUND = range(7)
 
     def _runners_tab(self) -> QWidget:
         w = QWidget()
@@ -1301,11 +1316,15 @@ class OptionsDialog(QDialog):
             "Program paths are this system's. Download or build… gets one: an official release build when the "
             "project publishes them for this system, otherwise built here from the project's source. "
             "To compare runners: harness runners bench <model> --runner a --runner b."))
-        self.r_table = QTableWidget(0, 6)
-        self.r_table.setHorizontalHeaderLabels(["Name", "Kind", "Program", "Extra args", "Description", "Detected"])
+        self.r_table = QTableWidget(0, 7)
+        self.r_table.setHorizontalHeaderLabels(["Name", "Kind", "Program", "Extra args", "Environment", "Description",
+                                                "Detected"])
+        self.r_table.horizontalHeaderItem(self.R_ENV).setToolTip(
+            "Environment variables for this runner's llama-server, as NAME=value separated by spaces "
+            "(e.g. GGML_PIN_MAX_THREADS=24). This system's.")
         hdr = self.r_table.horizontalHeader()
         hdr.setSectionResizeMode(self.R_PROGRAM, QHeaderView.Stretch)
-        for c in (self.R_NAME, self.R_KIND, self.R_ARGS, self.R_DESC, self.R_FOUND):
+        for c in (self.R_NAME, self.R_KIND, self.R_ARGS, self.R_ENV, self.R_DESC, self.R_FOUND):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         self.r_table.verticalHeader().hide()
         for name, r in self.runners.items():
@@ -1314,6 +1333,10 @@ class OptionsDialog(QDialog):
         lay.addWidget(self.r_table, 1)
         row = QHBoxLayout()
         row.addWidget(QPushButton("Download or build…", clicked=self._get_runner))
+        rebuild = QPushButton("Rebuild…", clicked=self._rebuild_runner)
+        rebuild.setToolTip("Build the selected runner again from its source, build type and patches: the same "
+                           "version, or the newest source as a new runner. For runners built here from source.")
+        row.addWidget(rebuild)
         row.addWidget(QPushButton("Add", clicked=self._new_runner))
         row.addWidget(QPushButton("Remove", clicked=self._remove_runner))
         row.addWidget(QPushButton("Choose program…", clicked=self._choose_runner_program))
@@ -1339,6 +1362,7 @@ class OptionsDialog(QDialog):
         t.setCellWidget(i, self.R_KIND, kind)
         t.setItem(i, self.R_PROGRAM, QTableWidgetItem(str(r.get("path") or "")))
         t.setItem(i, self.R_ARGS, QTableWidgetItem(shlex.join(str(a) for a in r.get("args") or [])))
+        t.setItem(i, self.R_ENV, QTableWidgetItem(shlex.join(f"{k}={v}" for k, v in (r.get("env") or {}).items())))
         t.setItem(i, self.R_DESC, QTableWidgetItem(r.get("description") or ""))
         found = QTableWidgetItem("")
         found.setFlags(found.flags() & ~Qt.ItemIsEditable)
@@ -1356,8 +1380,11 @@ class OptionsDialog(QDialog):
                 args = shlex.split(t.item(i, self.R_ARGS).text())
             except ValueError:
                 args = self.runners.get(name, {}).get("args", [])
+            env = _parse_env(t.item(i, self.R_ENV).text())
+            if env is None:                          # not NAME=value words: keep the last good value
+                env = self.runners.get(name, {}).get("env", {})
             out[name] = {"path": t.item(i, self.R_PROGRAM).text().strip() or None,
-                         "kind": t.cellWidget(i, self.R_KIND).currentText(), "args": args,
+                         "kind": t.cellWidget(i, self.R_KIND).currentText(), "args": args, "env": env,
                          "description": t.item(i, self.R_DESC).text().strip()}
         return out
 
@@ -1395,6 +1422,54 @@ class OptionsDialog(QDialog):
         from ..runner_tools import config_path
         path = config_path(exe, self.settings.harness_path.parent)
         self._add_runner_row(name, {"path": path, "kind": kind, "description": desc})
+        self.r_table.setCurrentCell(self.r_table.rowCount() - 1, self.R_NAME)
+        self._runners_changed()
+
+    def _rebuild_runner(self, *, client=None) -> None:
+        from ..config import for_platform
+        from ..runner_tools import config_path, rename_runner_in, runner_elsewhere
+        from .runner_dialog import RebuildRunnerDialog
+        row = self.r_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Rebuild", "Select a runner first.")
+            return
+        values = self.runner_values()
+        name = (self.r_table.item(row, self.R_NAME).text() or "").strip()
+        try:
+            r = self._runner_config().runner(name)
+            if r is None:
+                raise ValueError(f"{name} has no program on this system")
+        except Exception as e:
+            QMessageBox.warning(self, "Can't rebuild", str(e))
+            return
+
+        def names(v):
+            v = for_platform(v)
+            return [str(x) for x in (v if isinstance(v, list) else [v] if v else [])]
+        users = [m.get("id", "?") for m in self.models
+                 if name in names(m.get("runner")) or name in names(m.get("vision_runner"))]
+        dlg = RebuildRunnerDialog(self._runner_config(), name, Path(r.program).parent, users, self, client=client)
+        self._runner_dialog = dlg            # tests drive it
+        if dlg.exec() != QDialog.Accepted or dlg.result_runner is None:
+            return
+        new, exe, desc = dlg.result_runner
+        if new == name:
+            self.r_table.item(row, self.R_FOUND).setText("rebuilt")
+            return
+        base = values.get(name, {})
+        self._add_runner_row(new, {"path": config_path(exe, self.settings.harness_path.parent),
+                                   "kind": base.get("kind"), "args": base.get("args"), "env": base.get("env"),
+                                   "description": desc})
+        if dlg.switch.isChecked():
+            raw = (self.settings.harness_doc.get("runners") or {}).get(name) or {}
+            keep_old = runner_elsewhere(raw.get("path"))
+            for m in self.models:
+                for key in ("runner", "vision_runner"):
+                    have = names(m.get(key))
+                    if name in have:
+                        m[key] = rename_runner_in(have, name, new, keep_old)
+            self._refresh_list()
+            self._select_model(self.model_list.currentRow())
         self.r_table.setCurrentCell(self.r_table.rowCount() - 1, self.R_NAME)
         self._runners_changed()
 

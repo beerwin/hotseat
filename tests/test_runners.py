@@ -287,7 +287,7 @@ args = sys.argv[1:]
 if "-S" in args:
     src, bdir = pathlib.Path(args[args.index("-S") + 1]), pathlib.Path(args[args.index("-B") + 1])
     info = (src / "cmake" / "build-info.cmake").read_text()
-    assert "set(BUILD_NUMBER 5432)" in info and 'set(BUILD_COMMIT "abcdef123")' in info, info
+    assert "set(BUILD_NUMBER 0)" not in info and 'set(BUILD_COMMIT "unknown")' not in info, info
     bdir.mkdir(parents=True, exist_ok=True)
     (bdir / "configure-args.txt").write_text(" ".join(args))
     if (src / "fail").exists():
@@ -323,9 +323,8 @@ def fake_cmake(tmp_path, monkeypatch) -> runner_build.Toolchain:
     return tc
 
 
-def ik_github(monkeypatch=None):
+def ik_github(monkeypatch=None, sha="abcdef1234567890", number=5432):
     """ik_llama.cpp's repository: one release without builds, main at abcdef123…, 5432 commits."""
-    sha = "abcdef1234567890"
     source = _zip({f"ikawrakow-ik_llama.cpp-{sha[:7]}/cmake/build-info.cmake":
                    b'set(BUILD_NUMBER 0)\nset(BUILD_COMMIT "unknown")\n',
                    f"ikawrakow-ik_llama.cpp-{sha[:7]}/CMakeLists.txt": b"project(llama)\n"})
@@ -343,7 +342,7 @@ def ik_github(monkeypatch=None):
         if "/commits?" in u:
             return httpx.Response(200, json=[{"sha": sha}], headers={"link": '<https://api.github.com/repositories/1/'
                                   'commits?sha=x&per_page=1&page=2>; rel="next", <https://api.github.com/repositories/1/'
-                                  'commits?sha=x&per_page=1&page=5432>; rel="last"'})
+                                  f'commits?sha=x&per_page=1&page={number}>; rel="last"'})
         if "/commits/" in u:
             return httpx.Response(200, json={"sha": sha})
         return httpx.Response(200, json={"default_branch": "main"})
@@ -699,7 +698,7 @@ def test_get_runner_dialog_builds_or_downloads(tmp_path, qapp, monkeypatch):
     monkeypatch.setattr(runner_dialog, "plan", lambda cfg, kind, tag, client: plans[kind])
     calls = []
 
-    def fake_get(cfg, kind, tag, variant, name, echo, client, cancel):
+    def fake_get(cfg, kind, tag, variant, name, echo, client, cancel, patches=()):
         calls.append((kind, tag, variant, name))
         echo("compiling 1/1")
         return name, tmp_path / "runners" / name / "llama-server.exe", "built here"
@@ -767,3 +766,255 @@ def test_cpu_only_help_without_gpu_flags_is_still_a_full_list():
     flags = parse_flags(help_text)
     assert flags is not None and "-ngl" not in flags and "--offload-policy" in flags
     assert filter_args(["-ngl", "99", "--no-op-offload", "-fa", "on"], flags) == (["-fa", "on"], ["-ngl", "--no-op-offload"])
+
+
+# ---- runner environment, local patches, rebuilds ---------------------------------------------------
+
+
+def test_runner_env_reaches_its_llama_server(tmp_path, monkeypatch):
+    import asyncio
+    from harness.backend import llama_server
+    from harness.config import PLATFORM
+    from harness.downloader import ModelFiles
+    prog = tmp_path / "llama-server.exe"
+    prog.write_bytes(b"MZ")
+    cfg = make_config(tmp_path, runners={"pinned": {"path": {PLATFORM: str(prog)}, "kind": "ik_llama.cpp",
+                                                    "env": {PLATFORM: {"GGML_PIN_MAX_THREADS": 24}}},
+                                         "plain": {"path": str(prog)}})
+    r = cfg.runner("pinned")
+    assert r.env == {"GGML_PIN_MAX_THREADS": "24"} and cfg.runner("plain").env == {}
+    seen = {}
+
+    def fake_popen(args, **kw):
+        seen.update(kw)
+        raise OSError("not started in this test")
+    monkeypatch.setattr(llama_server.subprocess, "Popen", fake_popen)
+    spec = ModelSpec(id="m", path="m.gguf", ctx=512)
+    srv = llama_server.LlamaServer(spec, ModelFiles(tmp_path / "m.gguf", None), r.command, "127.0.0.1", 1,
+                                   tmp_path / "logs", runner=r)
+    with pytest.raises(OSError):
+        asyncio.run(srv.start(1))
+    assert seen["env"]["GGML_PIN_MAX_THREADS"] == "24" and "PATH" in seen["env"]
+    assert "=== environment: GGML_PIN_MAX_THREADS=24" in (tmp_path / "logs" / "m.log").read_text()
+    with pytest.raises(ValidationError):
+        make_config(tmp_path, runners={"bad": {"path": str(prog), "env": ["A=1"]}})
+
+
+PATCH = """diff --git a/src/x.c b/src/x.c
+--- a/src/x.c
++++ b/src/x.c
+@@ -2,3 +2,4 @@ int f(void) {
+ int a;
+-int b;
++int b = 2;
++int c;
+ int d;
+@@ -10,2 +11,2 @@
+ tail1
+-tail2
++tail2 // changed
+"""
+
+
+def test_apply_patch(tmp_path):
+    root = tmp_path / "src-tree"
+    (root / "src").mkdir(parents=True)
+    # Two lines more at the top than the patch was made against (it moved), and Windows line ends.
+    lines = ["// new 1", "// new 2", "int f(void) {", "int a;", "int b;", "int d;", "x", "x", "x", "x", "x",
+             "tail1", "tail2", ""]
+    (root / "src" / "x.c").write_bytes("\r\n".join(lines).encode())
+    changed = runner_build.apply_patch(PATCH, root, "t.patch")
+    assert changed == [root / "src" / "x.c"]
+    text = (root / "src" / "x.c").read_bytes().decode()
+    assert "int b = 2;\r\nint c;\r\nint d;" in text and "tail2 // changed\r\n" in text and "\n" not in text.replace("\r\n", "")
+    # Applied once already: the old lines are gone, so it doesn't match again, and nothing is written.
+    before = (root / "src" / "x.c").read_bytes()
+    with pytest.raises(runner_build.PatchError, match="change 1 to src/x.c .*doesn't match"):
+        runner_build.apply_patch(PATCH, root, "t.patch")
+    assert (root / "src" / "x.c").read_bytes() == before
+    # diff -u's paths (../other-tree/…, a date after a tab) find the file too; paths can't leave the tree.
+    du = PATCH.replace("--- a/src/x.c", "--- ../old/src/x.c\t2026-12-16").replace("+++ b/src/x.c", "+++ src/x.c\t2026-12-16")
+    with pytest.raises(runner_build.PatchError, match="doesn't match"):     # found the file, then the hunk check
+        runner_build.apply_patch(du, root)
+    with pytest.raises(runner_build.PatchError, match="isn't in this source"):
+        runner_build.apply_patch(PATCH.replace("+++ b/src/x.c", "+++ ../../etc/x.c"), root)
+    with pytest.raises(runner_build.PatchError, match="no changes found"):
+        runner_build.apply_patch("just text\n", root)
+
+
+CMAKE_PATCH = """--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1 +1 @@
+-project(llama)
++project(llama) # patched
+"""
+
+
+def test_build_with_patches_then_rebuild(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    fake_cmake(tmp_path, monkeypatch)
+    client, _ = ik_github()
+    patch = tmp_path / "mine" / "pin.patch"
+    patch.parent.mkdir()
+    patch.write_text(CMAKE_PATCH, encoding="utf-8")
+    lines = []
+    name, exe, desc = runner_tools.get_runner(cfg, "ik_llama.cpp", "latest", "cpu", "ik-pinned", echo=lines.append,
+                                              client=client, patches=[patch])
+    folder = exe.parent
+    assert "with local patches (pin)" in desc and "applying pin.patch" in lines
+    assert (folder / "patches" / "pin.patch").read_text() == CMAKE_PATCH
+    info = json.loads((folder / "build-info.json").read_text())
+    assert info["patches"][0]["file"] == "pin.patch" and len(info["patches"][0]["sha256"]) == 64
+    src = tmp_path / "runners" / ".src"
+    patched = [p for p in src.iterdir() if p.name.startswith("ik_llama.cpp-abcdef1-p")]
+    assert len(patched) == 1 and "# patched" in (patched[0] / "CMakeLists.txt").read_text()
+    assert "# patched" not in (src / "ik_llama.cpp-abcdef1" / "CMakeLists.txt").read_text()   # the source stays clean
+    r = runner_build.recipe(folder)
+    assert (r.kind, r.commit[:6], r.build, r.variant, [p.name for p in r.patches]) == ("ik_llama.cpp", "abcdef", 5432, "cpu", ["pin.patch"])
+    # The same commit again: in place, patches kept.
+    (folder / "old-marker").write_text("")
+    patch.unlink()                                     # the original is gone: the runner's own copy is used
+    got = runner_build.rebuild(cfg, "ik-pinned", folder, "", echo=lines.append, client=client)
+    assert got[0] == "ik-pinned" and got[1] == folder / exe.name and not (folder / "old-marker").exists()
+    assert (folder / "patches" / "pin.patch").exists() and runner_build.recipe(folder).patches
+    assert sorted(p.name for p in (tmp_path / "runners").iterdir() if not p.name.startswith(".")) == ["ik-pinned"]
+    assert (tmp_path / "runners" / ".builds" / "ik-pinned.log").exists()
+    # A newer commit: a new runner named after it, with the same patches.
+    newer, _ = ik_github(sha="bbbbbbb234567890", number=5440)
+    got = runner_build.rebuild(cfg, "ik-pinned", folder, "latest", echo=lines.append, client=newer)
+    assert got[0] == "ik_llama.cpp-b5440-cpu" and (got[1].parent / "patches" / "pin.patch").exists()
+    assert runner_build.rebuilt_name("ik_llama.cpp-b5451-cpu-pinned", "ik_llama.cpp", 5460, "cpu") == "ik_llama.cpp-b5460-cpu-pinned"
+    # A patch that no longer fits the source: a clear error, no runner.
+    (folder / "patches" / "pin.patch").write_text(CMAKE_PATCH.replace("-project(llama)", "-project(other)"))
+    newest, _ = ik_github(sha="ccccccc234567890", number=5450)
+    with pytest.raises(runner_build.PatchError, match="pin.patch: change 1 to CMakeLists.txt"):
+        runner_build.rebuild(cfg, "ik-pinned", folder, "latest", echo=lines.append, client=newest)
+    assert not (tmp_path / "runners" / "ik_llama.cpp-b5450-cpu").exists()
+    # Downloaded runners have no recipe.
+    (tmp_path / "runners" / "dl").mkdir()
+    with pytest.raises(ValueError, match="wasn't built here from source"):
+        runner_build.recipe(tmp_path / "runners" / "dl")
+    with pytest.raises(ValueError, match="patches apply only to builds"):
+        client2, _ = fake_github(monkeypatch)
+        runner_tools.get_runner(cfg, "llama.cpp", "latest", "win-vulkan-x64", None, echo=lambda s: None,
+                                client=client2, patches=[folder / "patches" / "pin.patch"])
+
+
+def test_register_like_and_switch_models(tmp_path):
+    from harness.config import PLATFORM, load_config
+    from harness.registry import load_registry
+    other = "linux" if PLATFORM != "linux" else "windows"
+    (tmp_path / "harness.yaml").write_text(
+        "registry: models.yaml\nrunners:\n"
+        f"  ik-old:   # built here\n    path: {{{PLATFORM}: runners/ik-old/llama-server.exe}}\n    kind: ik_llama.cpp\n"
+        f"    args: {{{PLATFORM}: [--cpu-range, '0,2']}}\n    env: {{{PLATFORM}: {{GGML_PIN_MAX_THREADS: '24'}}}}\n"
+        f"  shared:\n    path: {{{PLATFORM}: a/llama-server, {other}: b/llama-server}}\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(
+        "models:\n"
+        "  - id: coder\n    path: c.gguf\n    runner: [ik-old, shared]   # ik first\n"
+        "  - id: other\n    path: o.gguf\n    runner: shared\n"
+        f"  - id: split\n    path: s.gguf\n    runner: {{{PLATFORM}: ik-old, {other}: shared}}\n"
+        "  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
+    exe = tmp_path / "runners" / "ik-new" / "llama-server.exe"
+    runner_tools.register(tmp_path / "harness.yaml", "ik-new", exe, "ik_llama.cpp", "newer", like="ik-old")
+    cfg = load_config(tmp_path / "harness.yaml")
+    assert cfg.runners["ik-new"].args == ["--cpu-range", "0,2"] and cfg.runners["ik-new"].env == {"GGML_PIN_MAX_THREADS": "24"}
+    assert "# built here" in (tmp_path / "harness.yaml").read_text()
+    assert runner_tools.switch_models(tmp_path / "harness.yaml", "ik-old", "ik-new") == ["coder", "split"]
+    reg = load_registry(tmp_path / "models.yaml")
+    assert reg.get("coder").runner == ["ik-new", "shared"] and reg.get("other").runner == ["shared"]
+    text = (tmp_path / "models.yaml").read_text()
+    assert "# ik first" in text and f"{other}: shared" in text
+    # A runner that also serves other systems stays, after the new one.
+    assert runner_tools.switch_models(tmp_path / "harness.yaml", "shared", "shared-2") == ["coder", "other"]
+    reg = load_registry(tmp_path / "models.yaml")
+    assert reg.get("coder").runner == ["ik-new", "shared-2", "shared"] and reg.get("other").runner == ["shared-2", "shared"]
+    assert f"{other}: shared" in (tmp_path / "models.yaml").read_text()        # another system's value: untouched
+
+
+def test_rebuild_dialog(tmp_path, qapp, monkeypatch):
+    from harness.client import runner_dialog
+    from harness.client.runner_dialog import RebuildRunnerDialog
+    cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
+    folder = tmp_path / "runners" / "ik-pinned"
+    (folder / "patches").mkdir(parents=True)
+    (folder / "patches" / "pin.patch").write_text(CMAKE_PATCH)
+    (folder / "build-info.json").write_text(json.dumps({
+        "kind": "ik_llama.cpp", "repo": "ikawrakow/ik_llama.cpp", "commit": "abcdef1234", "build": 5432,
+        "variant": "cpu", "built": "2026-12-16 10:00", "patches": [{"file": "pin.patch", "sha256": "x"}]}))
+    monkeypatch.setattr(runner_dialog, "resolve_source",
+                        lambda repo, ref, client: runner_build.SourceRef(repo, ref, "bbbbbbb234", 5440))
+    calls = []
+
+    def fake_rebuild(cfg, name, folder, ref, new_name, echo, client, cancel):
+        calls.append((name, ref, new_name))
+        echo("compiling 1/1")
+        return (new_name or name), tmp_path / "runners" / (new_name or name) / "llama-server.exe", "built"
+    monkeypatch.setattr(runner_dialog, "rebuild", fake_rebuild)
+    dlg = RebuildRunnerDialog(cfg, "ik-pinned", folder, ["coder"], client=object())
+    assert "b5432 (abcdef123), cpu, patches: pin.patch" in dlg.about.text() and dlg.go.text() == "Rebuild"
+    _wait(qapp, lambda: "b5440" in dlg.newest_note.text())
+    assert "8 commits after" in dlg.newest_note.text() and dlg.name.text() == "ik_llama.cpp-b5440-cpu"
+    dlg.newest.setChecked(True)
+    assert dlg.go.text() == "Build" and dlg.switch.isChecked() and "coder" in dlg.switch.text()
+    dlg.name.setText("ik-pinned-new")
+    dlg.go.click()
+    _wait(qapp, lambda: dlg.result_runner is not None)
+    assert calls == [("ik-pinned", "bbbbbbb234", "ik-pinned-new")] and "compiling 1/1" in dlg.log.toPlainText()
+    # In place.
+    dlg2 = RebuildRunnerDialog(cfg, "ik-pinned", folder, [], client=object())
+    dlg2.go.click()
+    _wait(qapp, lambda: dlg2.result_runner is not None)
+    assert calls[-1] == ("ik-pinned", "", None) and dlg2.result_runner[0] == "ik-pinned"
+    # Not built here: nothing to rebuild.
+    (tmp_path / "runners" / "dl").mkdir()
+    dlg3 = RebuildRunnerDialog(cfg, "dl", tmp_path / "runners" / "dl", [], client=object())
+    assert "wasn't built here" in dlg3.about.text() and not dlg3.go.isEnabled()
+    for d in (dlg, dlg2, dlg3):
+        d.close()
+
+
+def test_options_rebuild_adds_the_new_runner_and_moves_models(tmp_path, qapp, monkeypatch):
+    from harness.client import options, runner_dialog
+    from harness.client.options import OptionsDialog
+    from harness.client.settings import Settings
+    from harness.config import PLATFORM, load_config
+    from harness.registry import load_registry
+    monkeypatch.setattr(options.QMessageBox, "warning", lambda *a, **k: (_ for _ in ()).throw(AssertionError(a[2])))
+    exe = tmp_path / "runners" / "ik-old" / "llama-server.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    (tmp_path / "harness.yaml").write_text(
+        "registry: models.yaml\nrunners_dir: runners\nrunners:\n"
+        f"  ik-old:\n    path: {{{PLATFORM}: runners/ik-old/llama-server.exe}}\n    kind: ik_llama.cpp\n"
+        f"    args: [-t, '24']\n    env: {{GGML_PIN_MAX_THREADS: '24'}}\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text("models:\n  - id: coder\n    path: c.gguf\n    runner: [ik-old]\n"
+                                          "  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
+    new_exe = tmp_path / "runners" / "ik-new" / "llama-server.exe"
+
+    class Stub:
+        def __init__(self, cfg, name, folder, models, parent=None, client=None):
+            assert name == "ik-old" and folder == exe.parent and models == ["coder"]
+            self.result_runner = ("ik-new", new_exe, "newer build")
+            self.switch = options.QCheckBox()
+            self.switch.setChecked(True)
+
+        def exec(self):
+            return options.QDialog.Accepted
+    monkeypatch.setattr(runner_dialog, "RebuildRunnerDialog", Stub)
+    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    assert dlg.r_table.item(0, dlg.R_ENV).text() == "GGML_PIN_MAX_THREADS=24"
+    dlg.r_table.setCurrentCell(0, dlg.R_NAME)
+    dlg._rebuild_runner()
+    r = dlg.runner_values()["ik-new"]
+    assert r["path"] == "runners/ik-new/llama-server.exe" and r["kind"] == "ik_llama.cpp"
+    assert r["args"] == ["-t", "24"] and r["env"] == {"GGML_PIN_MAX_THREADS": "24"}
+    assert dlg.models[0]["runner"] == ["ik-new"] and dlg.m_runner.currentText() in ("ik-new", "")
+    dlg.r_table.item(1, dlg.R_ENV).setText("GGML_PIN_MAX_THREADS=12 GGML_PIN_SOFT=1")
+    dlg.r_table.item(0, dlg.R_ENV).setText("not an assignment")          # keeps its last good value
+    dlg._save()
+    cfg = load_config(tmp_path / "harness.yaml")
+    assert cfg.runners["ik-new"].env == {"GGML_PIN_MAX_THREADS": "12", "GGML_PIN_SOFT": "1"}
+    assert cfg.runners["ik-old"].env == {"GGML_PIN_MAX_THREADS": "24"}
+    assert load_registry(tmp_path / "models.yaml").get("coder").runner == ["ik-new"]
+    dlg.close()
