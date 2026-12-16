@@ -84,7 +84,7 @@ models:
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload]
 
   - id: qwen4-35b-a3b
-    runner: [ik_llama.cpp-b5451-cpu, llama.cpp-b13171-cuda-12.4]
+    runner: [ik_llama.cpp-b5451-cpu-pinned, ik_llama.cpp-b5451-cpu, llama.cpp-b13171-cuda-12.4]   # pinned: generation 10.7-12.5 tok/s, unpinned 7.7-11.3
     vision_runner: llama.cpp-b13171-cuda-12.4   # ik's vision fails an assert on Qwen4's image tokens (b5451)
     description: "Trial (2026-12-16): Qwen4 MoE (35B, 3B active), experts in RAM; sees images. Pick it by name."
     repo: unsloth/Qwen4-35B-A3B-GGUF
@@ -100,6 +100,8 @@ models:
     # here: on the CPU each guessed token reads another 8 experts. llama.cpp CUDA (attention on
     # the GPU): 73 / 12, with MTP depth 2 68 / 16; its CPU build 59 / 9.9, Vulkan b13159 37 / 7.8.
     # -t 12: generation 12.0 tok/s, at -t 24 8.4-10.0 (more threads to sync per token).
+    # Unpinned, generation lands at ~11 or ~7.8 tok/s run to run (where Windows puts the threads); the
+    # pinned runner keeps the 12 generation threads on socket 0's cores: 10.7-12.5 (6 runs, 2026-12-16).
     # Thinking-mode sampling from Qwen (a request's own values win).
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 12, -tb, 46, --no-mmproj-offload, --temp, 1.0, --top-p, 0.95, --top-k, 20, --min-p, 0.0]
     runner_args:
