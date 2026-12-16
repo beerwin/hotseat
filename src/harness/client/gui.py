@@ -23,9 +23,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QEvent, QObject, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QRegularExpression, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QDesktopServices, QImage, QKeySequence, QPixmap, QSyntaxHighlighter,
+    QAction, QActionGroup, QColor, QDesktopServices, QImage, QKeySequence, QPixmap, QRegularExpressionValidator,
+    QSyntaxHighlighter,
     QTextCharFormat, QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
@@ -487,7 +488,11 @@ class MainWindow(QMainWindow):
         self.send_btn.setIconSize(QSize(17, 17))
         grid.addWidget(self.input, 0, 0, 2, 1)
         grid.addWidget(self.send_btn, 1, 1, Qt.AlignBottom)
-        # an image model's negative prompt: shown for models whose guidance uses one; kept per model
+        # image models' options under the message: the negative prompt (for models whose guidance uses
+        # one; kept per model) and the seed (empty: a random one; filled in with the one each picture used)
+        self.image_row = QWidget()
+        irow = QHBoxLayout(self.image_row)
+        irow.setContentsMargins(0, 0, 0, 0)
         self.negative_row = QWidget()
         nl = QHBoxLayout(self.negative_row)
         nl.setContentsMargins(0, 0, 0, 0)
@@ -499,8 +504,19 @@ class MainWindow(QMainWindow):
         self.negative_edit.textEdited.connect(self._negative_edited)
         nl.addWidget(nlabel)
         nl.addWidget(self.negative_edit, 1)
-        grid.addWidget(self.negative_row, 2, 0, 1, 2)
-        self.negative_row.hide()
+        slabel = QLabel("Seed:")
+        slabel.setEnabled(False)
+        self.seed_edit = QLineEdit(objectName="seed", placeholderText="random")
+        self.seed_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r"\d{0,18}"), self.seed_edit))
+        self.seed_edit.setClearButtonEnabled(True)
+        self.seed_edit.setFixedWidth(self.seed_edit.fontMetrics().horizontalAdvance("0" * 12) + 36)
+        self.seed_edit.setToolTip("The picture's seed: the same seed and settings make the same picture. Empty: a "
+                                  "random one. Filled in with the seed each picture used; clear it (×) for new ones.")
+        irow.addWidget(self.negative_row, 1)
+        irow.addWidget(slabel)
+        irow.addWidget(self.seed_edit)
+        grid.addWidget(self.image_row, 2, 0, 1, 2)
+        self.image_row.hide()
 
         # the composer's toolbar, above it: attach, compact, and the keys
         def tool(action):
@@ -1372,15 +1388,22 @@ class MainWindow(QMainWindow):
             return
         info = self.image_models.get(model, {})
         negative = self.negative_edit.text().strip() if info.get("negative_prompt") else ""
+        seed_text = self.seed_edit.text().strip()
+        if seed_text and not seed_text.isdigit():
+            self.status.showMessage("The seed is a whole number (or empty for a random one).", 8000)
+            return
+        seed = int(seed_text) if seed_text else None
         self._remember(text)
         self.input.clear()
-        self.entries.append(Entry("user", text, started=time.time(), note=f"avoid: {negative}" if negative else ""))
+        note = " · ".join(x for x in (f"avoid: {negative}" if negative else "",
+                                      f"seed {seed}" if seed is not None else "") if x)
+        self.entries.append(Entry("user", text, started=time.time(), note=note))
         self._step = Entry.working("assistant", model=model, route="image",
                                    note=f"making a {info.get('size', '')} picture".replace("a  ", "a "))
         self.entries.append(self._step)
         self._dirty = True
         self._save_chat()
-        self._picture_job = PictureJob(self.base_url, model, text, negative or None)
+        self._picture_job = PictureJob(self.base_url, model, text, negative or None, seed)
         self._run(self._picture_job.run)
 
     def compact_now(self) -> None:
@@ -1450,6 +1473,7 @@ class MainWindow(QMainWindow):
                 for note in ev.notes:
                     self._step.text += f"\n\n*Note: {note}.*"
                 self._step.attachments = [self._picture_meta(path, data) for path, data in ev.files]
+            self.seed_edit.setText(str(ev.seed))        # the seed used: send again to repeat it
         elif isinstance(ev, ContentReplaced):
             if self._step:
                 self._step.text = ev.text
@@ -1565,11 +1589,13 @@ class MainWindow(QMainWindow):
             self.settings.setValue(f"images/negative/{model}", text)
 
     def _show_negative(self, model: str) -> None:
-        """The Avoid field, for image models whose guidance uses a negative prompt."""
+        """The image options under the message: Seed for image models, Avoid for those whose guidance uses
+        a negative prompt."""
         info = self.image_models.get(model)
         self.input.setPlaceholderText("Describe the picture" if info else
                                       "Ask about your files, or tell the model what to change")
         uses = bool(info and info.get("negative_prompt"))
+        self.image_row.setVisible(bool(info))
         self.negative_row.setVisible(uses)
         if uses:
             self.negative_edit.setText(str(self.settings.value(f"images/negative/{model}", "") or ""))

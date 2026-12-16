@@ -372,6 +372,8 @@ edits it. It is read for every picture, so edits apply without a restart. Pictur
 - **Desktop client:** pick an image model in the model box; each message is then a picture prompt, and
   the picture is the answer (click it to open the file). Image prompts aren't sent to the language models;
   the chat keeps its language model for when you switch back. Stop cancels the picture.
+  The Seed field under the message is empty for a random seed; after each picture it holds the seed
+  used, so sending again repeats it (with the same settings, the same picture) until you clear it.
 - **Negative prompts** (what the picture should not show) work with models run at guidance (`cfg_scale`)
   above 1, such as `sdxl-1.0`; at 1 (`sd-turbo`) sd-cli skips the pass they steer, so the harness leaves
   them out and says so in the answer's `notes`. Each model may have a default (`negative_prompt` in

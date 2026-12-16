@@ -31,9 +31,12 @@ class PictureMade:
 class PictureJob:
     transport: httpx.BaseTransport | None = None     # tests: a scripted harness
 
-    def __init__(self, base_url: str, model: str, prompt: str, negative_prompt: str | None = None):
-        """negative_prompt: what the picture should not show (None: the model's default)."""
+    def __init__(self, base_url: str, model: str, prompt: str, negative_prompt: str | None = None,
+                 seed: int | None = None):
+        """negative_prompt: what the picture should not show (None: the model's default).
+        seed: None for a random one (the harness picks it and says which)."""
         self.base_url, self.model, self.prompt, self.negative_prompt = base_url, model, prompt, negative_prompt
+        self.seed = seed
         self.cancelled = False
         self.id = uuid.uuid4().hex
         self._http = httpx.Client(timeout=httpx.Timeout(10, read=None), transport=self.transport)
@@ -43,7 +46,8 @@ class PictureJob:
             r = self._http.post(self.base_url + "/v1/images/generations",
                                 json={"model": self.model, "prompt": self.prompt, "response_format": "b64_json",
                                       "id": self.id, **({"negative_prompt": self.negative_prompt}
-                                                        if self.negative_prompt is not None else {})})
+                                                        if self.negative_prompt is not None else {}),
+                                      **({"seed": self.seed} if self.seed is not None else {})})
             if self.cancelled:
                 emit(Finished(cancelled=True))
                 return

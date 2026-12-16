@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.name == "nt":  # the offscreen platform has no font database of its own
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 QtCore = pytest.importorskip("PySide6.QtCore")
-from PySide6 import QtGui  # noqa: E402
+from PySide6 import QtGui, QtTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QToolBar  # noqa: E402
 
 from harness.client.gui import MainWindow  # noqa: E402
@@ -696,7 +696,8 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
                 body = asked[-1]
                 return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png).decode(),
                                                            "path": str(saved)}],
-                                                 "model": body["model"], "runner": "sd-vulkan", "seed": 77, "seconds": 8.9,
+                                                 "model": body["model"], "runner": "sd-vulkan",
+                                                 "seed": body.get("seed", 77), "seconds": 8.9,
                                                  "negative_prompt": body.get("negative_prompt", "blurry")
                                                  if body["model"] == "sdxl" else None, "notes": []})
             if request.url.path == "/harness/images/cancel":
@@ -712,6 +713,7 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
     assert win.image_models.keys() == {"sd-turbo", "sdxl"}
     win.model_box.setCurrentText("sd-turbo")
     assert win.negative_row.isHidden()                    # guidance 1: a negative prompt would do nothing
+    assert not win.image_row.isHidden() and win.seed_edit.text() == ""    # Seed: for every image model
     assert win.input.placeholderText() == "Describe the picture"
     assert win.agent.model == "auto"                      # the conversation keeps its language model
     assert "makes a picture" in win.status.currentMessage()
@@ -720,6 +722,7 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
     wait_for(qapp, lambda: not win.busy and win._picture_job is None and "Seed 77" in win.transcript.toPlainText())
     assert asked[0].pop("id")
     assert asked[0] == {"model": "sd-turbo", "prompt": "a red fox in the snow", "response_format": "b64_json"}
+    assert win.seed_edit.text() == "77"                   # empty: the harness picked it; filled in after
     answer = win.entries[-1]
     assert answer.kind == "assistant" and answer.model == "sd-turbo" and answer.status == "done"
     assert answer.attachments[0]["path"] == str(saved) and answer.attachments[0]["thumb"]
@@ -728,21 +731,36 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
 
     win.model_box.setCurrentText("sdxl")                 # this one uses one: the Avoid field shows
     assert not win.negative_row.isHidden() and "blurry" in win.negative_edit.placeholderText()
+    win.seed_edit.clear()
     ask(win, "a lighthouse")                            # empty field: the model's default, shown with the picture
     wait_for(qapp, lambda: not win.busy and win._picture_job is None and len(asked) == 2)
-    assert "negative_prompt" not in asked[1]
+    assert "negative_prompt" not in asked[1] and "seed" not in asked[1]
     wait_for(qapp, lambda: "Avoided (the model's default): blurry" in win.transcript.toPlainText())
     win.negative_edit.setText("text, watermark")
     win.negative_edit.textEdited.emit("text, watermark")
     ask(win, "a harbour")
     wait_for(qapp, lambda: not win.busy and win._picture_job is None and len(asked) == 3)
     assert asked[2]["negative_prompt"] == "text, watermark"
-    assert win.entries[-2].note == "avoid: text, watermark"
+    assert asked[2]["seed"] == 77                         # the seed left in the field is used again
+    assert win.entries[-2].note == "avoid: text, watermark · seed 77"
+    win.seed_edit.setText("12345")
+    ask(win, "a harbour at night")
+    wait_for(qapp, lambda: not win.busy and win._picture_job is None and len(asked) == 4)
+    assert asked[3]["seed"] == 12345
+    wait_for(qapp, lambda: "Seed 12345" in win.transcript.toPlainText())
+    win.seed_edit.clear()
+    QtTest.QTest.keyClicks(win.seed_edit, "4a2b")
+    assert win.seed_edit.text() == "42"                   # digits only
+    win.seed_edit.setText("x1")                           # (only possible from code)
+    ask(win, "a boat")
+    assert len(asked) == 4 and "whole number" in win.status.currentMessage()
+    assert win.input.toPlainText() == "a boat"            # kept, to send once the seed is fixed
+    win.seed_edit.clear()
     win.model_box.setCurrentText("sd-turbo")
     win.model_box.setCurrentText("sdxl")
     assert win.negative_edit.text() == "text, watermark"       # kept for the model
     win.model_box.setCurrentText("auto")
-    assert win.negative_row.isHidden() and "Ask about your files" in win.input.placeholderText()
+    assert win.negative_row.isHidden() and win.image_row.isHidden() and "Ask about your files" in win.input.placeholderText()
     win.model_box.setCurrentText("sd-turbo")
 
     ask(win, "broken")
@@ -750,7 +768,7 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
              and "no runner for sd-turbo" in win.transcript.toPlainText())
 
     ask(win, "slow")                                    # Stop asks the harness to cancel the picture
-    wait_for(qapp, lambda: win.busy and len(asked) == 5)
+    wait_for(qapp, lambda: win.busy and len(asked) == 6)
     assert win.send_btn.property("mode") == "stop"
     win.send_btn.click()
     wait_for(qapp, lambda: not win.busy and win._picture_job is None and cancelled.is_set())
