@@ -1852,6 +1852,8 @@ class MainWindow(QMainWindow):
             self._start_mcp()
         if dlg.skills_changed:
             self._load_skills()
+        if dlg.images_changed:
+            self._models_loaded = False          # the model box lists the image models: fetch them again
         if not dlg.harness_changed:
             self.status.showMessage("Saved.", 5000)
             return

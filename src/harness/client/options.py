@@ -1,4 +1,5 @@
-"""Options dialog: every harness setting (harness.yaml) and the model list (models.yaml)."""
+"""Options dialog: every harness setting (harness.yaml), the model list (models.yaml) and the image
+models (images.yaml)."""
 
 from __future__ import annotations
 
@@ -269,6 +270,7 @@ class OptionsDialog(QDialog):
         self.harness_changed = False
         self.mcp_changed = False
         self.skills_changed = False
+        self.images_changed = False
         self.setWindowTitle("Options")
         self.resize(980, 700)
         self.saved = False
@@ -285,6 +287,7 @@ class OptionsDialog(QDialog):
         tabs.addTab(self._harness_tab(), "Harness")
         tabs.addTab(self._models_tab(), "Models")
         tabs.addTab(self._runners_tab(), "Runners")
+        tabs.addTab(self._images_tab(), "Images")
         if client is not None:
             tabs.addTab(self._client_tab(), "Client")
             tabs.addTab(self._tools_tab(), "Tools")
@@ -311,6 +314,21 @@ class OptionsDialog(QDialog):
             self.model_list.setCurrentRow(0)
 
     # ---- harness tab -------------------------------------------------------------
+
+    def _images_tab(self) -> QWidget:
+        from .image_options import ImagesTab
+        from .image_settings import ImageDoc
+        p = Path(str(self.settings.harness_values().get("images") or "images.yaml"))
+        path = p if p.is_absolute() else (self.settings.harness_path.parent / p).resolve()
+        try:
+            doc = ImageDoc.load(path)
+        except Exception as e:                      # unreadable YAML: say so, don't lose the other tabs
+            w = QWidget()
+            QVBoxLayout(w).addWidget(_hint(f"Can't read {path}: {e}"))
+            self.images = None
+            return w
+        self.images = ImagesTab(doc, self)
+        return self.images
 
     def _harness_tab(self) -> QWidget:
         missing = set(HARNESS_KEYS) - set(FIELDS)
@@ -1772,6 +1790,8 @@ class OptionsDialog(QDialog):
         harness = self.harness_values()
         runners = self.runner_values()
         errors = self.settings.validate(harness, self.models, runners)
+        if self.images is not None:
+            errors += self.images.errors()
         if errors:
             QMessageBox.warning(self, "Can't save", "Fix these first:\n\n" + "\n".join(errors))
             return
@@ -1795,6 +1815,13 @@ class OptionsDialog(QDialog):
             except Exception as e:  # disk errors
                 QMessageBox.warning(self, "Can't save", str(e))
                 return
+        if self.images is not None and self.images.changed():
+            try:
+                self.images.save()        # read for every picture: no restart needed
+            except Exception as e:
+                QMessageBox.warning(self, "Can't save", str(e))
+                return
+            self.images_changed = True
         if self.skills_dir is not None and self.client is not None:
             disabled = sorted(self._skills_disabled)
             if set(disabled) != self._skills_disabled_initial:

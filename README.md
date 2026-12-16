@@ -366,8 +366,8 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
 
 The harness also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 (official release builds in `runners/stable-diffusion.cpp-b1248-vulkan` and `-cpu`). `config/images.yaml`
-lists the builds and the models with their settings (size, steps, guidance, sampler); it is read for every
-picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
+lists the builds and the models with their settings (size, steps, guidance, sampler); Options › Images
+edits it. It is read for every picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
 
 - **Desktop client:** pick an image model in the model box; each message is then a picture prompt, and
   the picture is the answer (click it to open the file). Image prompts aren't sent to the language models;
