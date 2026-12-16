@@ -28,6 +28,9 @@ models:
     ctx: 16384
     vram_mb: 0
     capabilities: {chat: 3, tools: 2}
+    # Pinned ik (2026-12-16, 3 runs, tok/s prompt / generation): 385-394 / 35-37; ik unpinned 261-271 / 26-28,
+    # llama.cpp b13263 CPU 228-270 / 29-30, b8575 (the default runner) 114-135 / 25.
+    runner: [ik_llama.cpp-b5451-cpu-pinned, llama.cpp-b8575-vulkan]
     args: [-ngl, 0, --no-op-offload, -t, 24, --reasoning, "off"]  # no thinking: short, fast answers
 
   - id: qwen3.5-9b
@@ -65,7 +68,9 @@ models:
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, -fa, "on", -ctk, q8_0, -ctv, q8_0, --temp, 0.7, --top-p, 0.8, --top-k, 20, --repeat-penalty, 1.05, --spec-type, ngram-mod]
 
   - id: qwen3.5-35b-a3b
-    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-b8575-vulkan]   # ik CPU: ~2x b8575 here; b8575 if ik is missing or fails
+    # Pinned ik (2026-12-16, 3 runs): 189-194 / 17.1-17.9 tok/s; ik b5432 189-194 / 11.8-13.7, ik b5451
+    # 190-193 / 12.5-14.3; b8575 82 / 13.4. b8575 if ik is missing or fails.
+    runner: [ik_llama.cpp-b5451-cpu-pinned, ik_llama.cpp-b5432-cpu, llama.cpp-b8575-vulkan]
     vision_runner: llama.cpp-b8575-vulkan   # ik's vision crashes on Qwen3.5
     description: Largest general model (MoE, experts in RAM). Best reasoning; sees images.
     repo: unsloth/Qwen3.5-35B-A3B-GGUF
@@ -119,7 +124,9 @@ models:
     capabilities: {audio: 9, vision: 6, chat: 6, tools: 6, reasoning: 5, code: 4}
     # Its audio encoder needs a newer llama.cpp than the other models use: b13159 ran them 20-25%
     # slower on this machine (2026-12-11), so only this model uses it.
-    runner: {windows: llama.cpp-b13159-vulkan}
+    # CUDA b13361 (2026-12-16, 3 runs, text): 49-72 / 11.5-12.1 tok/s, b13159 Vulkan 56 / 11.0-11.5; it hears
+    # the same (speech transcript and sounds identical on a test clip).
+    runner: {windows: [llama.cpp-b13361-cuda-12.4, llama.cpp-b13159-vulkan]}
     # --load-mode none: with experts in RAM, mmap made prompts ~10% slower on b13159 (it says so).
     # Measured on the M4000: 53 tok/s prompts, 11-13 tok/s generation, an 11 s clip in ~9 s.
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, --no-mmproj-offload, --load-mode, none, -fa, "on", -ctk, q8_0, -ctv, q8_0]
@@ -135,7 +142,9 @@ models:
     # Below Qwen3-Omni everywhere: chosen only by name, or when Qwen3-Omni is missing. It hears speech
     # well but missed a quiet alarm under an announcement, and it thinks before answering.
     capabilities: {audio: 6, vision: 5, chat: 5, tools: 5, reasoning: 4, code: 3}
-    runner: {windows: llama.cpp-b13159-vulkan}
+    # CUDA b13361 (2026-12-16, on a hot card): prompts 137-196 tok/s vs 78-84 on b13159 Vulkan; generation
+    # was heat-limited on both (CUDA 7-8, Vulkan 5.8; Vulkan's one cool run 18.5). Hears the same.
+    runner: {windows: [llama.cpp-b13361-cuda-12.4, llama.cpp-b13159-vulkan]}
     # Measured on the M4000 (2026-12-11): 86 tok/s prompts with -ub 512 (30 with 256), 19 tok/s generation,
     # ~3.4 GB of VRAM. Fully on the GPU it heats the card: at 97 C it slowed to 4-5 tok/s.
     # ctx 16384 keeps a 512-token step's attention well below what tripped the watchdog on the MoE models.

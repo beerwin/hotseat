@@ -545,6 +545,27 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   unchanged; Qwen4 11.8 instead of 11.0, within its noise. The coder runs on that build
   (`ik_llama.cpp-b5451-cpu-pinned`).
 
+  More pairings (2026-12-16, Windows, 3 runs each, tok/s prompt / generation; `logs/e2e/runners-bench-untested.jsonl`):
+
+  | model | runner | prompt / generation |
+  |---|---|---|
+  | router | **ik b5451 pinned** (now used) | **385-394 / 35-37** |
+  | | ik b5451 | 261-271 / 26-28 |
+  | | llama.cpp b13263 CPU | 228-270 / 29-30 |
+  | | b8575 Vulkan (before) | 114-135 / 25 |
+  | Qwen3.5 35B | **ik b5451 pinned** (now used) | 189-194 / **17.1-17.9** |
+  | | ik b5451 | 190-193 / 12.5-14.3 |
+  | | ik b5432 (before) | 189-194 / 11.8-13.7 |
+  | Qwen3-Omni | **CUDA b13361** (now used) | 49-72 / 11.5-12.1 |
+  | | b13159 Vulkan (before) | 56 / 11.0-11.5 |
+  | Gemma 4 E4B | **CUDA b13361** (now used) | 137-196 / 7-8 (card at 94-98 C) |
+  | | b13159 Vulkan (before) | 78-84 / 5.8 (one cool run: 18.5) |
+  | Qwen3.5 9B | b8575 Vulkan (kept) | one cool run 27 / 13.9, then 22-24 / 4 |
+  | | CUDA b13361 | 19-40 / 2.1-2.3 |
+
+  The 9B and Gemma, fully on the GPU, ran with the card at its 98 C limit and its base clock, so their
+  generation numbers are mostly the heat; Omni and Gemma hear the same on CUDA as on Vulkan.
+
   Measured in WSL (2026-12-14; 24 of the 48 logical CPUs, prompt of ~3k tokens, tok/s prompt / generation,
   load in s):
 
