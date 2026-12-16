@@ -34,9 +34,9 @@ class KVCache:
 
     @staticmethod
     def signature(srv, plain_program: str | None = None) -> str:
-        """Model file (path, size, mtime), context, flags and the runner build. `plain_program`: the
-        harness's llama_server; a runner that is just that program signs like it (caches from before
-        runners stay valid, under any runner name)."""
+        """Model file (name, size, mtime: not its folder, so moving the models keeps their caches), context,
+        flags and the runner build. `plain_program`: the harness's llama_server; a runner that is just that
+        program signs like it (caches from before runners stay valid, under any runner name)."""
         parts = {"ctx": srv.spec.ctx, "args": list(getattr(srv, "model_args", srv.spec.args))}
         runner = getattr(srv, "runner", None)
         if runner is not None and runner.name != "default" and not (
@@ -45,9 +45,9 @@ class KVCache:
         p = srv.files.model
         try:
             st = Path(p).stat()
-            parts["model"] = [str(p), st.st_size, int(st.st_mtime)]
+            parts["model"] = [Path(p).name, st.st_size, int(st.st_mtime)]
         except OSError:
-            parts["model"] = [str(p)]
+            parts["model"] = [Path(p).name]
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
     def _manifest(self, model_id: str) -> dict:

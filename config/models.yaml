@@ -45,7 +45,7 @@ models:
     args: [-ngl, 99, -ub, 128, --no-mmproj-offload]
 
   - id: qwen3-coder-30b-a3b
-    runner: [ik_llama.cpp-b5451-cpu-pinned, ik_llama.cpp-b5432-cpu, llama.cpp-winget]   # pinned ik (Windows): 19 tok/s, ik: 16, ~2x b8575; winget if ik is missing or fails
+    runner: [ik_llama.cpp-b5451-cpu-pinned, ik_llama.cpp-b5432-cpu, llama.cpp-b8575-vulkan]   # pinned ik (Windows): 19 tok/s, ik: 16, ~2x b8575; b8575 if ik is missing or fails
     description: MoE coding model. Attention and KV cache on the GPU, experts in system RAM.
     repo: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF
     file: Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
@@ -65,8 +65,8 @@ models:
     args: [-ngl, 99, --n-cpu-moe, 99, --no-op-offload, -ub, 512, -t, 24, -tb, 46, -fa, "on", -ctk, q8_0, -ctv, q8_0, --temp, 0.7, --top-p, 0.8, --top-k, 20, --repeat-penalty, 1.05, --spec-type, ngram-mod]
 
   - id: qwen3.5-35b-a3b
-    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-winget]   # ik CPU: ~2x b8575 here; winget if ik is missing or fails
-    vision_runner: llama.cpp-winget   # ik's vision crashes on Qwen3.5
+    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-b8575-vulkan]   # ik CPU: ~2x b8575 here; b8575 if ik is missing or fails
+    vision_runner: llama.cpp-b8575-vulkan   # ik's vision crashes on Qwen3.5
     description: Largest general model (MoE, experts in RAM). Best reasoning; sees images.
     repo: unsloth/Qwen3.5-35B-A3B-GGUF
     file: Qwen3.5-35B-A3B-Q4_K_M.gguf

@@ -97,9 +97,12 @@ class HarnessConfig(BaseModel):
     # one with `runner:`. The default runner runs models that don't (else llama_server above does).
     runners: dict[str, RunnerSpec] = Field(default_factory=dict)
     default_runner: str | None = None
-    # Where `harness runners install` puts downloaded builds.
-    runners_dir: Path = Path("../runners")
-    # Relative paths below are resolved against the directory holding harness.yaml.
+    # The workspace's folders. Relative paths are resolved against the directory holding harness.yaml,
+    # so by default everything is in the workspace (the folder above it); missing ones are created.
+    runners_dir: Path = Path("../runners")     # every runner in its own folder: <runners_dir>/<name>
+    build_dir: Path = Path("../build")         # building runners: sources (src), build tools (tools), logs
+    temp_dir: Path = Path("../temp")           # downloads in progress, copies and builds before they are moved in
+    cache_dir: Path = Path("../cache")         # saved caches (what each runner supports; KV caches below)
     registry: Path = Path("models.yaml")
     models_dir: Path = Path("../models")
     log_dir: Path = Path("../logs")
@@ -169,6 +172,36 @@ class HarnessConfig(BaseModel):
     @property
     def runners_path(self) -> Path:
         return self.resolve(self.runners_dir)
+
+    @property
+    def build_path(self) -> Path:
+        return self.resolve(self.build_dir)
+
+    @property
+    def temp_path(self) -> Path:
+        return self.resolve(self.temp_dir)
+
+    @property
+    def cache_path(self) -> Path:
+        return self.resolve(self.cache_dir)
+
+    @property
+    def runner_info_file(self) -> Path:
+        """Where what each runner supports (version, flags) is cached, per system."""
+        return self.cache_path / f"runners-{PLATFORM}.json"
+
+    def ensure_dirs(self) -> list[str]:
+        """Create the workspace's folders that don't exist yet (a fresh install): runners, models, build,
+        temp, cache, logs. Returns the ones that can't be created."""
+        failed = []
+        for p in (self.runners_path, self.models_path, self.build_path, self.temp_path, self.cache_path,
+                  self.log_path):
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                log.warning("can't create %s: %s", p, e)
+                failed.append(str(p))
+        return failed
 
     def runner(self, name: str):
         """A named runner, or None if it has no program on this system (FileNotFoundError: missing)."""

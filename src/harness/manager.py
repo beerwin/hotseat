@@ -65,7 +65,7 @@ class ModelManager:
         self._reaper: asyncio.Task | None = None
         self.loads = 0
         self.kv = KVCache(cfg.kv_cache_path, _plain_program(cfg)) if cfg.save_kv_cache else None
-        self.probe = RunnerProbe(cfg.log_path / "runners.json")   # versions and flags of runner builds
+        self.probe = RunnerProbe(cfg.runner_info_file)   # versions and flags of runner builds
 
     # ---- lifecycle -------------------------------------------------------
 

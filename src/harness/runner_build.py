@@ -183,7 +183,7 @@ def toolchain(cfg: HarnessConfig, client: httpx.Client, echo=print, *, fetch: bo
     """The tools to build with. Windows: the portable ones in <runners_dir>/.tools (downloaded the first
     time when `fetch`). Elsewhere: the system's cmake and compiler."""
     if PLATFORM == "windows":
-        tools = cfg.runners_path / ".tools"
+        tools = cfg.build_path / "tools"
         dirs = {}
         for name, repo, pattern in WINDOWS_TOOLS:
             d = _tool_dir(tools, name)
@@ -225,7 +225,7 @@ def toolchain(cfg: HarnessConfig, client: httpx.Client, echo=print, *, fetch: bo
                          f"system cmake, {Path(cxx).name}")
     if PLATFORM != "linux":
         raise FileNotFoundError("building needs cmake: brew install cmake")
-    tools = cfg.runners_path / ".tools"          # no cmake: portable CMake and Ninja (no root needed)
+    tools = cfg.build_path / "tools"          # no cmake: portable CMake and Ninja (no root needed)
     dirs = {}
     for name, repo, pattern in LINUX_TOOLS:
         d = _tool_dir(tools, name)
@@ -257,16 +257,18 @@ def build_variants(tc: Toolchain | None = None) -> list[str]:
 
 
 def fetch_source(cfg: HarnessConfig, kind: str, src: SourceRef, client: httpx.Client, echo=print) -> Path:
-    """The source at that commit, in <runners_dir>/.src/<kind>-<sha7> (kept for later builds)."""
-    root = cfg.runners_path / ".src"
+    """The source at that commit, in <build_dir>/src/<kind>-<sha7> (kept for later builds)."""
+    root = cfg.build_path / "src"
     folder = root / f"{kind}-{src.sha[:7]}"
     if (folder / ".ok").exists():
         return folder
     root.mkdir(parents=True, exist_ok=True)
+    temp = cfg.temp_path
+    temp.mkdir(parents=True, exist_ok=True)
     echo(f"getting {src.repo} at {src.sha[:9]} (build {src.number})")
-    archive = root / f"{kind}-{src.sha[:7]}.zip"
+    archive = temp / f"{kind}-{src.sha[:7]}.zip"
     _fetch(f"https://api.github.com/repos/{src.repo}/zipball/{src.sha}", archive, client, echo)
-    tmp = root / f".{kind}-{src.sha[:7]}.tmp"
+    tmp = temp / f"{kind}-{src.sha[:7]}.unpack"
     shutil.rmtree(tmp, ignore_errors=True)
     _safe_extract(archive, tmp)
     archive.unlink(missing_ok=True)
@@ -274,11 +276,16 @@ def fetch_source(cfg: HarnessConfig, kind: str, src: SourceRef, client: httpx.Cl
     if len(top) != 1:
         raise RuntimeError(f"unexpected source archive layout: {[p.name for p in tmp.iterdir()]}")
     shutil.rmtree(folder, ignore_errors=True)
-    top[0].rename(folder)
+    shutil.move(str(top[0]), str(folder))
     shutil.rmtree(tmp, ignore_errors=True)
     stamp_build_info(folder, src)
     (folder / ".ok").write_text(json.dumps({"repo": src.repo, "ref": src.ref, "sha": src.sha, "number": src.number}))
     return folder
+
+
+def build_log(cfg: HarnessConfig, name: str) -> Path:
+    """A runner's build log: <build_dir>/logs/<name>-<system>.log (one build folder serves every system)."""
+    return cfg.build_path / "logs" / f"{name}-{PLATFORM}.log"
 
 
 def stamp_build_info(folder: Path, src: SourceRef) -> None:
@@ -386,16 +393,16 @@ def _version(exe: Path) -> list[str]:
 
 def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name: str | None, echo=print,
           client: httpx.Client | None = None, cancel: threading.Event | None = None,
-          jobs: int | None = None, patches: list[Path] = ()) -> tuple[str, Path, str]:
-    """Build llama-server from `repo` at `ref`, with local `patches` applied, into <runners_dir>/<name>.
-    Returns (name, its path, a description)."""
+          jobs: int | None = None, patches: list[Path] = (), dest: Path | None = None) -> tuple[str, Path, str]:
+    """Build llama-server from `repo` at `ref`, with local `patches` applied, into <runners_dir>/<name>
+    (or `dest`). Returns (name, its path, a description)."""
     client = client or httpx.Client(timeout=httpx.Timeout(30, read=300))
     tc = toolchain(cfg, client, echo)
     if variant not in build_variants(tc):
         raise ValueError(f"can't build {variant!r} here; can build: {', '.join(build_variants(tc))}")
     src = resolve_source(repo, ref, client)
     name = name or f"{kind}-b{src.number}-{variant}"
-    folder = cfg.runners_path / name
+    folder = dest or cfg.runners_path / name
     if folder.exists():
         raise FileExistsError(f"{folder} already exists; pick another name or delete it")
     patches = [Path(x) for x in patches]
@@ -404,13 +411,12 @@ def build(cfg: HarnessConfig, kind: str, repo: str, ref: str, variant: str, name
             raise FileNotFoundError(f"patch {pf} not found")
     source = fetch_source(cfg, kind, src, client, echo)
     if patches:
-        source = patched_source(source, patches, echo)
+        source = patched_source(source, patches, echo, cfg.temp_path)
     if cancel is not None and cancel.is_set():
         raise BuildCancelled("cancelled")
     build_dir = source / f"build-{PLATFORM}-{variant}"
-    logs = cfg.runners_path / ".builds"
-    logs.mkdir(parents=True, exist_ok=True)
-    log = logs / f"{name}.log"
+    log = build_log(cfg, name)
+    log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(f"{kind} {repo} {src.sha} (build {src.number}), {variant}, tools: {tc.description}"
                    + (f", patches: {', '.join(pf.name for pf in patches)}" if patches else "") + "\n", encoding="utf-8")
     env = dict(tc.env, GIT_DIR=str(source / ".no-git"))   # never pick up a repository around the folder
@@ -556,14 +562,15 @@ def _find_block(body: list[str], block: list[str], near: int) -> int | None:
     return None
 
 
-def patched_source(source: Path, patches: list[Path], echo=print) -> Path:
+def patched_source(source: Path, patches: list[Path], echo=print, temp: Path | None = None) -> Path:
     """A copy of `source` with the patches applied, beside it: <source>-p<hash of the patches> (kept, like
-    the source, for later builds)."""
+    the source, for later builds); made in `temp` first."""
     digest = hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in patches)).hexdigest()[:8]
     folder = source.parent / f"{source.name}-p{digest}"
     if (folder / ".ok").exists():
         return folder
-    tmp = source.parent / f".{folder.name}.tmp"
+    tmp = (temp or source.parent) / f"{folder.name}.patching"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(tmp, ignore_errors=True)
     def skip(folder, names):          # the source's own build folders and marker, not cmake/build-info.cmake
         if Path(folder) != source:
@@ -578,7 +585,7 @@ def patched_source(source: Path, patches: list[Path], echo=print) -> Path:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     shutil.rmtree(folder, ignore_errors=True)
-    tmp.rename(folder)
+    shutil.move(str(tmp), str(folder))
     (folder / ".ok").write_text(json.dumps({"source": source.name, "patches": [p.name for p in patches]}))
     return folder
 
@@ -646,32 +653,29 @@ def rebuild(cfg: HarnessConfig, name: str, folder: Path, ref: str = "", new_name
         return build(cfg, r.kind, r.repo, src.sha, r.variant, target, echo, client, cancel, jobs, r.patches)
     if ref and ref != r.commit:
         echo(f"{name} is already at the newest commit of {r.repo} (b{src.number}); building it again")
-    # Same commit: build beside it, then swap the folders (fails while a model runs on it).
-    tmp_name = f".{name}.rebuild"
-    shutil.rmtree(cfg.runners_path / tmp_name, ignore_errors=True)
-    patch_copies = cfg.runners_path / f".{name}.patches"
+    # Same commit: build in the temp folder, then swap the folders (fails while a model runs on it).
+    new = cfg.temp_path / f"{name}.rebuild"
+    shutil.rmtree(new, ignore_errors=True)
+    patch_copies = cfg.temp_path / f"{name}.patches"
     shutil.rmtree(patch_copies, ignore_errors=True)
     if r.patches:                          # the build copies them in; keep them out of the folder it replaces
         patch_copies.mkdir(parents=True)
         for p in r.patches:
             shutil.copy2(p, patch_copies / p.name)
     try:
-        _, exe, desc = build(cfg, r.kind, r.repo, src.sha, r.variant, tmp_name, echo, client, cancel, jobs,
-                             [patch_copies / p.name for p in r.patches])
+        _, exe, desc = build(cfg, r.kind, r.repo, src.sha, r.variant, name, echo, client, cancel, jobs,
+                             [patch_copies / p.name for p in r.patches], dest=new)
     finally:
         shutil.rmtree(patch_copies, ignore_errors=True)
-    new, old = cfg.runners_path / tmp_name, cfg.runners_path / f".{name}.old"
+    old = cfg.temp_path / f"{name}.old"
     shutil.rmtree(old, ignore_errors=True)
     try:
-        os.replace(folder, old)
+        shutil.move(str(folder), str(old))
     except OSError as e:
         shutil.rmtree(new, ignore_errors=True)
         raise RuntimeError(f"can't replace {folder} (is a model running on it? stop the harness first): {e}")
-    os.replace(new, folder)
+    shutil.move(str(new), str(folder))
     shutil.rmtree(old, ignore_errors=True)
-    logs = cfg.runners_path / ".builds"
-    if (logs / f"{tmp_name}.log").exists():
-        os.replace(logs / f"{tmp_name}.log", logs / f"{name}.log")
     exe = folder / exe.name
     echo(f"rebuilt {exe}")
     return name, exe, desc

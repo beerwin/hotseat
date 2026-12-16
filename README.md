@@ -94,18 +94,36 @@ libxcb-cursor0`).
 **WSL** (Windows Subsystem for Linux) is Linux: install uv inside it, `uv sync` from the same checkout
 (`/mnt/e/...`), and get runners with `harness runners install` (Linux builds of llama.cpp, ik_llama.cpp
 built from source). `config/harness.yaml` here is shared by both sides: per-system values give WSL its
-own `runners_dir`, `kv_cache_dir` and the models folder as `/mnt/e/models/gguf`, and a model whose
-runners are all Windows-only starts on the `default_runner` instead. The client opens through WSLg. The
-GPU is reached through CUDA only (WSL has no GPU Vulkan or OpenGL; llama.cpp's official CUDA 12.8 build
-runs on the M4000). Here the Linux runners live on WSL's own disk (`~/llm/runners`: compiling on `/mnt/e`
-is several times slower), the KV caches on E: (WSL's disk image is on C:, which is nearly full), and models
-are read from `/mnt/e`, so loading the coder takes about 4 minutes the first time. WSL also gets only
-the processors `.wslconfig` gives it (24 here, half of Windows' 48).
+own `runners_dir` (`runners-linux`: the runner names are the same as Windows') and `kv_cache_dir`
+(`cache/kv-linux`), and a model whose runners are all Windows-only starts on the `default_runner` instead;
+models, build sources and tools (named per system) are shared. The client opens through WSLg. The GPU is
+reached through CUDA only (WSL has no GPU Vulkan or OpenGL; llama.cpp's official CUDA 12.8 build runs on
+the M4000). Everything is in the workspace on E: (WSL's own disk image is on C:, which is nearly full), so
+WSL reads it through `/mnt/e`: loading the coder takes about 4 minutes the first time, and compiling a
+runner is several times slower than on WSL's own disk. WSL also gets only the processors `.wslconfig`
+gives it (24 here, half of Windows' 48).
 
 Routing only picks models that are already downloaded, so pull the ones you want. With
 `auto_download: true`, a request that needs a missing model downloads it first instead, which can take many
-minutes for the large ones. Files go to `models_dir` (here `E:\models\gguf` on Windows and
-`~/models/gguf` elsewhere; see per-system settings below).
+minutes for the large ones. Files go to `models_dir` (`models/` in the workspace).
+
+**The workspace.** Everything the harness keeps is in folders beside `config/`, created when missing (a
+fresh checkout makes them on its first start):
+
+| folder | setting | what |
+|---|---|---|
+| `runners/` | `runners_dir` | every runner (llama-server build) in its own folder: `runners/<name>/` |
+| `models/` | `models_dir` | model files, one folder per Hugging Face repository |
+| `cache/` | `cache_dir`, `kv_cache_dir` | saved caches: KV caches (`cache/kv`), what each runner supports (`cache/runners-<system>.json`) |
+| `build/` | `build_dir` | building runners: sources (`build/src`), build tools (`build/tools`), logs (`build/logs`) |
+| `temp/` | `temp_dir` | downloads in progress, copies and builds before they are moved into place |
+| `logs/` | `log_dir` | each model's llama-server output, the harness's own log |
+
+Runner paths in `harness.yaml` are absolute. A runner that lives elsewhere (a winget install, a program
+picked with Options › Runners › Choose program…) is copied into `runners/<name>` (the original stays):
+`harness runners tidy` does it for every runner of this system, `harness runners list` marks any outside.
+KV caches are tied to a model file's name, size and date and the runner build's, not their folders, so
+moving the workspace keeps them.
 
 ## Using it
 
@@ -330,6 +348,8 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `harness runners list [--refresh]` | runners (llama-server builds), their version and backend, which models use them |
 | `harness runners check` | per model: the runner it starts on and flags that runner doesn't know |
 | `harness runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B] [--patch F…]` | get a runner and add it: the official release build when the project publishes them for this system (SHA-256 checked), else built here from its source, with local patches if given; without `--build` it says which and lists the builds |
+| `harness runners tidy` | copy this system's runners that live elsewhere into the runners folder, make every runner path absolute |
+| `harness runners rename <old> <new>` | rename a runner everywhere: harness.yaml, the models that use it, its folder |
 | `harness runners rebuild <runner> [--latest \| --ref R] [--name N] [--no-switch]` | build a source-built runner again from its recipe (commit, build type, patches): in place, or the newest source as a new runner with the same args and environment, its models moved to it |
 | `harness runners bench <model> -r <runner> [-r <runner>…]` | start the model on each runner in turn: load time, prompt and generation speed |
 
@@ -342,10 +362,10 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
   Set `HARNESS_CONFIG` to use a different file. Any setting can differ per system, so one file serves a
   machine that dual-boots or a repo shared between them:
   ```yaml
-  models_dir:
-    windows: E:/models/gguf
-    macos: ~/Models/gguf
-    default: ~/models/gguf      # anything not listed (here: Linux)
+  runners_dir:
+    windows: ../runners
+    linux: ../runners-linux     # WSL beside Windows: its own builds
+    default: ../runners         # anything not listed
   ```
   Options › Harness shows and edits this system's value only.
 - `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
@@ -365,23 +385,23 @@ per model (Options › **Runners** and Options › Models › Runner do the same
 ```yaml
 # harness.yaml
 runners:
-  llama.cpp-winget:           {path: llama-server}     # a bare name: PATH, then winget/Homebrew folders
-  llama.cpp-b13171-cuda-12.4: {path: {windows: ../runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
-  ik_llama.cpp-b5432-cpu:     {path: {windows: ../runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
+  llama.cpp-b8575-vulkan:     {path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b8575-vulkan/llama-server.exe}}
+  llama.cpp-b13171-cuda-12.4: {path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
+  ik_llama.cpp-b5432-cpu:     {path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
   ik_llama.cpp-b5451-cpu-pinned:                       # built here with a local patch
-    path: {windows: ../../runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
+    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
     kind: ik_llama.cpp
     args: {windows: [--cpu-range, "0,2,4,…,46,1,3,…,47"]}
     env: {windows: {GGML_PIN_MAX_THREADS: "24"}}        # environment variables for its llama-server
-default_runner: llama.cpp-winget   # optional: models without a runner use it (else llama_server)
+default_runner: llama.cpp-b8575-vulkan   # optional: models without a runner use it (else llama_server)
 
 # models.yaml
   - id: qwen3-coder-30b-a3b
-    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-winget]   # in order: missing here or fails to start -> the next
+    runner: [ik_llama.cpp-b5432-cpu, llama.cpp-b8575-vulkan]   # in order: missing here or fails to start -> the next
     runner_args: {ik_llama.cpp: [-rtr], llama.cpp-b13171-cuda-12.4: [-ub, 1024]}   # for one runner or kind only
   - id: qwen3.5-35b-a3b
     runner: ik_llama.cpp-b5432-cpu
-    vision_runner: llama.cpp-winget    # requests with images start on another build
+    vision_runner: llama.cpp-b8575-vulkan    # requests with images start on another build
 ```
 
 - **Flags follow the runner.** The harness reads each runner's `--help` once (cached per build in
@@ -404,16 +424,16 @@ default_runner: llama.cpp-winget   # optional: models without a runner use it (e
   `harness runners install <project>`) looks up the project's official repository first. If its releases
   have builds for this system (llama.cpp, github.com/ggml-org/llama.cpp), it downloads the one you pick,
   with the CUDA runtime it needs, checks the SHA-256 GitHub publishes for each file, unpacks it into
-  `runners_dir` and adds it as a runner; a released project is never built. llamafile releases are one
+  `runners/<name>` and adds it as a runner; a released project is never built. llamafile releases are one
   program, `full` (with its GPU libraries) or `thin` (CPU only). If not (ik_llama.cpp,
   github.com/ikawrakow/ik_llama.cpp, publishes none), it builds llama-server from the official source: the
-  commit (default: the main branch) is downloaded into `runners_dir/.src`, stamped with its build number
+  commit (default: the main branch) is downloaded into `build/src`, stamped with its build number
   (commits up to it) and hash so `--version` reports them, compiled for this CPU (`GGML_NATIVE`) at low
-  priority, and written to `runners_dir/<name>` with a `build-info.json`; the full compiler output goes to
-  `runners_dir/.builds/<name>.log`. Building takes a few minutes and can be cancelled.
+  priority, and written to `runners/<name>` with a `build-info.json`; the full compiler output goes to
+  `build/logs/<name>-<system>.log`. Building takes a few minutes and can be cancelled.
 - **Local patches.** A build from source can carry patches (unified diffs, as `git diff` or `diff -u`
   write them): `harness runners install ik_llama.cpp --build cpu --patch my.patch`, or the Patches field
-  of Download or build…. They are applied to a copy of the source (`runners_dir/.src/<kind>-<commit>-p<hash>`;
+  of Download or build…. They are applied to a copy of the source (`build/src/<kind>-<commit>-p<hash>`;
   the downloaded source stays clean), each change matched by its context so it may have moved; one that no
   longer matches stops the build and names the file and line. The patches are copied into
   `<runner>/patches` and listed, with their SHA-256, in its `build-info.json`. `patches/` in this repository
@@ -427,7 +447,7 @@ default_runner: llama.cpp-winget   # optional: models without a runner use it (e
   `runner` lists, or goes before it when the old one also runs on other systems (it stays their
   fallback there). Downloaded runners are updated by getting a newer release instead.
 - **Build tools.** On Windows the tools are portable and downloaded on the first build into
-  `runners_dir/.tools` (about 330 MB, 1.5 GB unpacked, SHA-256 checked, no administrator rights, nothing
+  `build/tools` (about 330 MB, 1.5 GB unpacked, SHA-256 checked, no administrator rights, nothing
   on C:): GCC (WinLibs' MinGW-w64 build), CMake and Ninja. GCC rather than clang because these projects are
   developed with GCC and their code relies on headers GCC's C++ library includes indirectly. Two settings
   make GCC's Windows builds work: the assembler turns aligned AVX moves into unaligned ones
@@ -436,11 +456,11 @@ default_runner: llama.cpp-winget   # optional: models without a runner use it (e
   (GCC's libgomp wakes threads so slowly on Windows that ik generated 2.4 instead of 15 tok/s). Elsewhere the
   system's compiler is used (`build-essential`, or Xcode's tools), with the system's `cmake` if it has one;
   on Linux without it, portable CMake and Ninja are downloaded the same way (about 60 MB, no root needed).
-  Tool folders are named per system, so one `runners_dir` can't mix Windows and Linux tools.
+  Tool folders are named per system, so Windows and Linux share `build/`.
   Only CPU builds are offered on Windows (on macOS they include Metal): NVIDIA's compiler there works only
   with Microsoft's, whose Build Tools need several GB on C:. On Linux, CUDA and Vulkan builds are offered
   when `nvcc` or `glslc` is found.
-- **Comparing.** `harness runners bench qwen3-coder-30b-a3b -r llama.cpp-winget -r ik_llama.cpp-b5432-cpu --rounds 2` starts the model on
+- **Comparing.** `harness runners bench qwen3-coder-30b-a3b -r llama.cpp-b8575-vulkan -r ik_llama.cpp-b5432-cpu --rounds 2` starts the model on
   each runner in turn, with a short random pause between runs (the GPU stays warm, as in use), and prints
   load time, prompt and generation speed. Stop the harness first: both would share the GPU.
 
@@ -456,7 +476,7 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
 
 - **Runners.** The coder and the 35B run on ik_llama.cpp's CPU build (`ik_llama.cpp-b5432-cpu`, built here
   from source; about twice winget's prompt speed, tables below), the 35B's image requests and the 9B and router on the
-  winget llama.cpp (`llama.cpp-winget`, b8575, Vulkan), and Qwen3-Omni and Gemma on
+  llama.cpp b8575 (`llama.cpp-b8575-vulkan`, Vulkan; first installed with winget), and Qwen3-Omni and Gemma on
   `llama.cpp-b13159-vulkan`, the first build with Qwen3-Omni's audio encoder; b8575 runs the rest 20-25%
   faster than b13159. Runners compared with `harness runners bench` (2026-12-12, tok/s, prompt /
   generation, one run each, the GPU warm; the ik rows are Thireus's MSVC builds of ik b5849, which the

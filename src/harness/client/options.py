@@ -12,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QTextBrowser,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTableWidget,
@@ -38,7 +38,10 @@ FIELDS: dict[str, tuple[str, str, str]] = {
                                      "system in harness.yaml ({windows: …, macos: …, linux: …, default: …}); this edits "
                                      "this system's value."),
     "registry": ("Files", "Model list file", "models.yaml, relative to the settings file's folder."),
-    "runners_dir": ("Files", "Runners folder", "Where `harness runners install` puts downloaded llama-server builds."),
+    "runners_dir": ("Files", "Runners folder", "Every runner (llama-server build) in its own folder here: downloaded, built, or copied in."),
+    "build_dir": ("Files", "Build folder", "Where runners are built from source: the sources (src), the build tools (tools) and the build logs (logs)."),
+    "temp_dir": ("Files", "Temp folder", "Temporary files: downloads in progress, copies and builds before they are moved into place."),
+    "cache_dir": ("Files", "Cache folder", "Saved caches, such as what each runner supports (read from its --help once per build)."),
     "default_runner": ("Models", "Default runner", "The runner (see the Runners tab) for models that don't name one. "
                                                     "Empty: the llama-server program under Files."),
     "models_dir": ("Files", "Models folder", "Where downloaded model files are stored."),
@@ -62,7 +65,7 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "dump_dir": ("Debugging", "Dump requests to", "If set, every incoming request body is written to this folder."),
 }
 SECTIONS = ("Server", "Files", "Models", "Routing", "Debugging")
-DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir", "runners_dir"}
+DIR_FIELDS = {"models_dir", "log_dir", "dump_dir", "kv_cache_dir", "runners_dir", "build_dir", "temp_dir", "cache_dir"}
 
 
 def _section(title: str, layout) -> QGroupBox:
@@ -1483,10 +1486,40 @@ class OptionsDialog(QDialog):
         row = self.r_table.currentRow()
         if row < 0:
             return
+        try:
+            cfg = self._runner_config()
+        except Exception as e:
+            QMessageBox.warning(self, "Can't choose a program", str(e))
+            return
+        cfg.ensure_dirs()
         path, _ = QFileDialog.getOpenFileName(self, "llama-server program", self.r_table.item(row, self.R_PROGRAM).text()
-                                              or str(self.settings.harness_path.parent))
+                                              or str(cfg.runners_path))
         if path:
-            self.r_table.item(row, self.R_PROGRAM).setText(path)
+            self._set_runner_program(row, path, cfg)
+
+    def _set_runner_program(self, row: int, path: str, cfg) -> None:
+        """A program in the runners folder is used where it is; one elsewhere is copied in (its folder, as
+        <runners folder>/<runner name>), so every runner lives there. Paths are absolute."""
+        from ..runner_tools import adopt, config_path, in_runners_dir
+        if not in_runners_dir(cfg, path):
+            name = (self.r_table.item(row, self.R_NAME).text() or "").strip()
+            folder = Path(path).parent
+            answer = QMessageBox.question(
+                self, "Copy into the runners folder?",
+                f"Runners live in the runners folder ({cfg.runners_path}), one folder each.\n\n"
+                f"Copy {folder} (the program and the files beside it) there as {name}? The original stays.")
+            if answer != QMessageBox.Yes:
+                return
+            try:
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                try:
+                    path = str(adopt(cfg, name, path, echo=lambda s: None))
+                finally:
+                    QApplication.restoreOverrideCursor()
+            except (OSError, ValueError) as e:
+                QMessageBox.warning(self, "Can't copy the runner", str(e))
+                return
+        self.r_table.item(row, self.R_PROGRAM).setText(config_path(path))
 
     def _runners_changed(self, *_) -> None:
         """Keep the runner choices elsewhere in the dialog in step with the table."""
@@ -1514,7 +1547,7 @@ class OptionsDialog(QDialog):
             QMessageBox.warning(self, "Can't detect", str(e))
             return
         runners = self.runner_values()
-        probe = RunnerProbe(cfg.log_path / "runners.json")
+        probe = RunnerProbe(cfg.runner_info_file)
         self.r_detect.setEnabled(False)
 
         def work():

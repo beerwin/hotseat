@@ -83,12 +83,16 @@ def palette_for(t: Theme) -> QPalette:
 
 def _arrows(t: Theme) -> dict[str, str]:
     """Small SVG arrows in the theme's colour (stylesheet-styled spin boxes and combo boxes need
-    their own arrow images). Written once per colour to the temp folder."""
+    their own arrow images). Written once per colour to the workspace's temp folder."""
     import tempfile
     from pathlib import Path
 
-    folder = Path(tempfile.gettempdir()) / "local-model-harness-theme"
-    folder.mkdir(exist_ok=True)
+    try:
+        from ..config import load_config
+        folder = load_config(None).temp_path / "theme"
+    except Exception:                    # no readable settings: the system's temp folder
+        folder = Path(tempfile.gettempdir()) / "local-model-harness-theme"
+    folder.mkdir(parents=True, exist_ok=True)
     shapes = {"down": "M1 3 L5 7 L9 3", "up": "M1 7 L5 3 L9 7"}
     out = {}
     for name, d in shapes.items():

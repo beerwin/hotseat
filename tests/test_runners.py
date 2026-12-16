@@ -201,6 +201,7 @@ def test_kv_cache_is_tied_to_the_build(tmp_path):
         files = type("F", (), {"model": tmp_path / "m.gguf"})()
         model_args = []
     a, b = _exe(tmp_path, "a"), _exe(tmp_path, "b")
+    b.write_bytes(b"MZ another build")
     s1, s2, s3 = Srv(), Srv(), Srv()
     s1.runner, s2.runner, s3.runner = Runner("x", [str(a)]), Runner("x", [str(b)]), Runner("default", [str(a)])
     s4 = Srv()
@@ -212,6 +213,18 @@ def test_kv_cache_is_tied_to_the_build(tmp_path):
     assert KVCache.signature(s5) == KVCache.signature(s1)                  # renaming a runner keeps its caches
     plain = str(a)                                                         # a runner that is just llama_server
     assert KVCache.signature(s1, plain) == KVCache.signature(s4, plain) != KVCache.signature(s2, plain)
+    # Moving the runners or the models (to another folder; copies keep their times) keeps the caches.
+    import shutil
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    shutil.copy2(a, moved / a.name)
+    (tmp_path / "m.gguf").write_bytes(b"gguf")
+    s6, s7 = Srv(), Srv()
+    s6.runner, s7.runner = Runner("x", [str(a)]), Runner("x", [str(moved / a.name)])
+    before = KVCache.signature(s6)
+    shutil.copy2(tmp_path / "m.gguf", moved / "m.gguf")
+    s7.files = type("F", (), {"model": moved / "m.gguf"})()
+    assert KVCache.signature(s7) == before
 
 
 # ---- harness runners install / bench / list -------------------------------------------------------
@@ -263,7 +276,7 @@ def test_install_and_register(tmp_path, monkeypatch):
     name, exe = runner_tools.install(cfg, "llama.cpp", "latest", "win-cuda-12.4-x64", None, echo=lambda s: None, client=client)
     assert name == "llama.cpp-b9999-cuda-12.4" and exe == tmp_path / "runners" / name / "llama-server.exe"
     assert (exe.parent / "cudart64_12.dll").is_file() and detect_backend(str(exe)) == "cuda"   # with its CUDA runtime
-    assert not list((tmp_path / "runners" / ".downloads").iterdir())
+    assert not list((tmp_path / "temp" / "downloads").iterdir())
     with pytest.raises(FileExistsError):
         runner_tools.install(cfg, "llama.cpp", "latest", "win-cuda-12.4-x64", None, echo=lambda s: None, client=client)
 
@@ -274,7 +287,7 @@ def test_install_and_register(tmp_path, monkeypatch):
     assert "# keep this comment" in text and "runners:" in text and f"runners/{name}/llama-server.exe" in text
     from harness.config import load_config
     cfg2 = load_config(yml)
-    assert cfg2.runner(name).command == [str(exe)] and cfg2.runners[name].description == "official CUDA build"
+    assert cfg2.runner(name).command == [exe.as_posix()] and cfg2.runners[name].description == "official CUDA build"
 
 
 # ---- building from source ------------------------------------------------------------------------
@@ -386,10 +399,10 @@ def test_build_from_source(tmp_path, monkeypatch):
     assert "b5432 (abcdef123)" in desc and "built here from source" in desc
     info = json.loads((exe.parent / "build-info.json").read_text())
     assert info["commit"].startswith("abcdef") and info["build"] == 5432 and "-DGGML_NATIVE=ON" in info["cmake"]
-    src = tmp_path / "runners" / ".src" / "ik_llama.cpp-abcdef1"
+    src = tmp_path / "build" / "src" / "ik_llama.cpp-abcdef1"
     assert (src / ".ok").exists() and "-DGGML_NATIVE=ON" in (src / f"build-{runner_build.PLATFORM}-cpu" / "configure-args.txt").read_text()
     assert any("compiling 2/2" in s for s in lines)
-    assert (tmp_path / "runners" / ".builds" / f"{name}.log").exists()
+    assert runner_build.build_log(cfg, name).exists() and runner_build.build_log(cfg, name).parent == tmp_path / "build" / "logs"
     assert any("/zipball/abcdef" in u for u in seen)
     # The source is kept: a second build of the same commit doesn't download it again.
     seen.clear()
@@ -406,7 +419,7 @@ def test_build_failure_and_cancel(tmp_path, monkeypatch):
     cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
     fake_cmake(tmp_path, monkeypatch)
     client, _ = ik_github()
-    src = tmp_path / "runners" / ".src" / "ik_llama.cpp-abcdef1"
+    src = tmp_path / "build" / "src" / "ik_llama.cpp-abcdef1"
     runner_build.fetch_source(cfg, "ik_llama.cpp", runner_build.resolve_source("ikawrakow/ik_llama.cpp", "main", client),
                               client, echo=lambda s: None)
     (src / "fail").write_text("")
@@ -451,7 +464,7 @@ def test_portable_tools_are_fetched_once_and_checked(tmp_path, monkeypatch):
     assert tc.cmake.endswith("cmake.exe") and tc.generator == "Ninja" and "-DCMAKE_C_COMPILER=gcc" in tc.cmake_args
     assert "gcc-windows-v1" in tc.description
     assert "-DCMAKE_CXX_FLAGS=-D_WIN32_WINNT=0x0A00 -Wa,-muse-unaligned-vector-move" in tc.cmake_args
-    assert "-DGGML_OPENMP=OFF" in tc.cmake_args and (tmp_path / "runners" / ".tools" / "cmake-windows-v1" / ".ok").exists()
+    assert "-DGGML_OPENMP=OFF" in tc.cmake_args and (tmp_path / "build" / "tools" / "cmake-windows-v1" / ".ok").exists()
     seen.clear()
     runner_build.toolchain(cfg, client, echo=lambda s: None)           # already there: nothing downloaded
     assert seen == []
@@ -581,7 +594,7 @@ def test_portable_linux_tools(tmp_path, monkeypatch):
         return httpx.Response(200, content=files[req.url.path.lstrip("/")])
     tc = runner_build.toolchain(cfg, httpx.Client(transport=httpx.MockTransport(handler)), echo=lambda s: None)
     assert Path(tc.cmake).parts[-2:] == ("bin", "cmake") and tc.generator == "Ninja" and "g++" in tc.description
-    assert (tmp_path / "runners" / ".tools" / "cmake-linux-v1" / ".ok").exists()
+    assert (tmp_path / "build" / "tools" / "cmake-linux-v1" / ".ok").exists()
     if runner_build.os.name != "nt":
         import os as _os
         assert _os.access(tc.cmake, _os.X_OK)
@@ -737,7 +750,7 @@ def test_options_adds_a_runner_it_got(tmp_path, qapp, monkeypatch):
     dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
     dlg._get_runner()
     r = dlg.runner_values()["ik_llama.cpp-b5432-cpu"]
-    assert r["path"] == "runners/ik_llama.cpp-b5432-cpu/llama-server.exe" and r["kind"] == "ik_llama.cpp"
+    assert r["path"] == exe.as_posix() and r["kind"] == "ik_llama.cpp"       # absolute
     assert dlg.f_default_runner.findText("ik_llama.cpp-b5432-cpu") >= 0
     dlg.close()
 
@@ -745,14 +758,12 @@ def test_options_adds_a_runner_it_got(tmp_path, qapp, monkeypatch):
 from test_gui import qapp  # noqa: E402,F401  (the shared QApplication fixture)
 
 
-def test_config_paths_stay_readable(tmp_path, monkeypatch):
+def test_runner_paths_are_absolute(tmp_path):
     cfg_dir = tmp_path / "proj" / "config"; cfg_dir.mkdir(parents=True)
-    home = tmp_path / "home"; (home / "llm").mkdir(parents=True)
-    monkeypatch.setattr(runner_tools.Path, "home", classmethod(lambda cls: home))
-    assert runner_tools.config_path(tmp_path / "runners" / "a" / "llama-server", cfg_dir) == "../../runners/a/llama-server"
-    assert runner_tools.config_path(home / "llm" / "x", cfg_dir) == "~/llm/x"
-    far = tmp_path.parent / "elsewhere" / "x"
-    assert runner_tools.config_path(far, cfg_dir) == far.resolve().as_posix()
+    assert runner_tools.config_path(tmp_path / "runners" / "a" / "llama-server", cfg_dir) == \
+        (tmp_path / "runners" / "a" / "llama-server").as_posix()
+    assert runner_tools.config_path("~/llm/x") == (Path.home() / "llm" / "x").as_posix()
+    assert runner_tools.config_path(cfg_dir / ".." / "x") == (tmp_path / "proj" / "x").as_posix()
 
 
 def test_cpu_only_help_without_gpu_flags_is_still_a_full_list():
@@ -865,7 +876,7 @@ def test_build_with_patches_then_rebuild(tmp_path, monkeypatch):
     assert (folder / "patches" / "pin.patch").read_text() == CMAKE_PATCH
     info = json.loads((folder / "build-info.json").read_text())
     assert info["patches"][0]["file"] == "pin.patch" and len(info["patches"][0]["sha256"]) == 64
-    src = tmp_path / "runners" / ".src"
+    src = tmp_path / "build" / "src"
     patched = [p for p in src.iterdir() if p.name.startswith("ik_llama.cpp-abcdef1-p")]
     assert len(patched) == 1 and "# patched" in (patched[0] / "CMakeLists.txt").read_text()
     assert "# patched" not in (src / "ik_llama.cpp-abcdef1" / "CMakeLists.txt").read_text()   # the source stays clean
@@ -878,7 +889,7 @@ def test_build_with_patches_then_rebuild(tmp_path, monkeypatch):
     assert got[0] == "ik-pinned" and got[1] == folder / exe.name and not (folder / "old-marker").exists()
     assert (folder / "patches" / "pin.patch").exists() and runner_build.recipe(folder).patches
     assert sorted(p.name for p in (tmp_path / "runners").iterdir() if not p.name.startswith(".")) == ["ik-pinned"]
-    assert (tmp_path / "runners" / ".builds" / "ik-pinned.log").exists()
+    assert runner_build.build_log(cfg, "ik-pinned").exists()
     # A newer commit: a new runner named after it, with the same patches.
     newer, _ = ik_github(sha="bbbbbbb234567890", number=5440)
     got = runner_build.rebuild(cfg, "ik-pinned", folder, "latest", echo=lines.append, client=newer)
@@ -1007,7 +1018,7 @@ def test_options_rebuild_adds_the_new_runner_and_moves_models(tmp_path, qapp, mo
     dlg.r_table.setCurrentCell(0, dlg.R_NAME)
     dlg._rebuild_runner()
     r = dlg.runner_values()["ik-new"]
-    assert r["path"] == "runners/ik-new/llama-server.exe" and r["kind"] == "ik_llama.cpp"
+    assert r["path"] == new_exe.as_posix() and r["kind"] == "ik_llama.cpp"
     assert r["args"] == ["-t", "24"] and r["env"] == {"GGML_PIN_MAX_THREADS": "24"}
     assert dlg.models[0]["runner"] == ["ik-new"] and dlg.m_runner.currentText() in ("ik-new", "")
     dlg.r_table.item(1, dlg.R_ENV).setText("GGML_PIN_MAX_THREADS=12 GGML_PIN_SOFT=1")
@@ -1017,4 +1028,124 @@ def test_options_rebuild_adds_the_new_runner_and_moves_models(tmp_path, qapp, mo
     assert cfg.runners["ik-new"].env == {"GGML_PIN_MAX_THREADS": "12", "GGML_PIN_SOFT": "1"}
     assert cfg.runners["ik-old"].env == {"GGML_PIN_MAX_THREADS": "24"}
     assert load_registry(tmp_path / "models.yaml").get("coder").runner == ["ik-new"]
+    dlg.close()
+
+
+# ---- the runners folder: created when missing, every runner in it, absolute paths --------------------
+
+
+def test_the_workspace_folders_are_created_when_missing(tmp_path):
+    from harness.api.app import create_app
+    from fastapi.testclient import TestClient
+    app = tmp_path / "app"
+    cfg = make_config(tmp_path, runners_dir=app / "runners", build_dir=app / "build", temp_dir=app / "temp",
+                      cache_dir=app / "cache", models_dir=app / "models", log_dir=app / "logs")
+    assert not app.exists()
+    with TestClient(create_app(cfg, make_registry(tmp_path))):
+        pass
+    assert sorted(p.name for p in app.iterdir()) == ["build", "cache", "logs", "models", "runners", "temp"]
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    assert make_config(tmp_path, runners_dir=blocked / "runners").ensure_dirs() == [str(blocked / "runners")]   # can't: no crash
+
+
+def test_tidy_puts_every_runner_in_the_runners_folder(tmp_path):
+    from harness.config import PLATFORM, load_config
+    other = "linux" if PLATFORM != "linux" else "windows"
+    exe = "llama-server.exe" if PLATFORM == "windows" else "llama-server"
+    inside = tmp_path / "app" / "runners" / "ik" / exe
+    inside.parent.mkdir(parents=True)
+    inside.write_bytes(b"MZ")
+    away = tmp_path / "winget" / "pkg" / exe                 # e.g. a winget install, with its libraries
+    away.parent.mkdir(parents=True)
+    away.write_bytes(b"MZ away")
+    (away.parent / "ggml-base.dll").write_bytes(b"lib")
+    (tmp_path / "app" / "config").mkdir()
+    h = tmp_path / "app" / "config" / "harness.yaml"
+    h.write_text(
+        "registry: models.yaml\nrunners_dir: ../runners\nrunners:\n"
+        f"  ik:     # built here\n    path: {{{PLATFORM}: ../runners/ik/{exe}, {other}: /x/ik}}\n    kind: ik_llama.cpp\n"
+        f"  winget:\n    path: {away.as_posix()}\n"
+        f"  elsewhere-only:\n    path: {{{other}: /y/llama-server}}\n", encoding="utf-8")
+    (tmp_path / "app" / "config" / "models.yaml").write_text(
+        "models:\n  - {id: router, role: router, path: r.gguf, runner: winget}\n", encoding="utf-8")
+    cfg = load_config(h)
+    done = runner_tools.tidy(cfg, h, echo=lambda s: None)
+    assert len(done) == 2 and "copied from" in done[1]
+    cfg = load_config(h)
+    assert cfg.runners["ik"].path == {PLATFORM: inside.as_posix(), other: "/x/ik"}
+    copied = tmp_path / "app" / "runners" / "winget"
+    assert cfg.runners["winget"].path == {PLATFORM: (copied / exe).as_posix(), "default": away.as_posix()}
+    assert (copied / "ggml-base.dll").read_bytes() == b"lib" and away.exists()       # the original stays
+    assert cfg.runners["elsewhere-only"].path == {other: "/y/llama-server"}
+    assert "# built here" in h.read_text()
+    assert runner_tools.tidy(load_config(h), h, echo=lambda s: None) == []          # nothing more to do
+    assert runner_tools.in_runners_dir(cfg, copied / exe) and not runner_tools.in_runners_dir(cfg, away)
+    # A program in a big shared folder (/usr/bin) isn't copied.
+    big = tmp_path / "bin"
+    big.mkdir()
+    for i in range(runner_tools._ADOPT_MAX_FILES + 1):
+        (big / f"f{i}").write_bytes(b"")
+    with pytest.raises(ValueError, match="more than one program's folder"):
+        runner_tools.adopt(cfg, "x", big / "f0")
+
+
+def test_rename_runner_everywhere(tmp_path):
+    from harness.config import PLATFORM, load_config
+    from harness.registry import load_registry
+    exe = "llama-server.exe" if PLATFORM == "windows" else "llama-server"
+    other = "linux" if PLATFORM != "linux" else "windows"
+    prog = tmp_path / "runners" / "llama.cpp-winget" / exe
+    prog.parent.mkdir(parents=True)
+    prog.write_bytes(b"MZ")
+    h = tmp_path / "harness.yaml"
+    h.write_text("registry: models.yaml\nrunners_dir: runners\nrunners:\n"
+                 f"  first: {{path: {{{PLATFORM}: {prog.as_posix()}}}}}\n"
+                 f"  llama.cpp-winget:   # the Vulkan build\n    path: {{{PLATFORM}: {prog.as_posix()}}}\n"
+                 f"  last: {{path: {{{other}: x}}}}\n"
+                 f"default_runner: {{{PLATFORM}: llama.cpp-winget, {other}: last}}\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(
+        "models:\n  - id: coder   # main\n    path: c.gguf\n    runner: [first, llama.cpp-winget]\n"
+        "    vision_runner: llama.cpp-winget\n    runner_args: {llama.cpp-winget: [-ub, '256']}\n"
+        "  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
+    done = runner_tools.rename_runner(load_config(h), h, "llama.cpp-winget", "llama.cpp-b8575-vulkan")
+    assert done[0] == "folder llama.cpp-winget -> llama.cpp-b8575-vulkan" and "models: coder" in done
+    cfg = load_config(h)
+    assert list(cfg.runners) == ["first", "llama.cpp-b8575-vulkan", "last"]
+    assert cfg.default_runner == "llama.cpp-b8575-vulkan"
+    new_prog = tmp_path / "runners" / "llama.cpp-b8575-vulkan" / exe
+    assert new_prog.exists() and cfg.runner("llama.cpp-b8575-vulkan").program == new_prog.as_posix()
+    assert "# the Vulkan build" in h.read_text()
+    coder = load_registry(tmp_path / "models.yaml").get("coder")
+    assert coder.runner == ["first", "llama.cpp-b8575-vulkan"] and coder.vision_runner == ["llama.cpp-b8575-vulkan"]
+    assert coder.runner_args == {"llama.cpp-b8575-vulkan": ["-ub", "256"]} and "# main" in (tmp_path / "models.yaml").read_text()
+    with pytest.raises(ValueError, match="already a runner"):
+        runner_tools.rename_runner(load_config(h), h, "first", "last")
+    with pytest.raises(KeyError):
+        runner_tools.rename_runner(load_config(h), h, "nope", "x")
+
+
+def test_options_copies_a_chosen_program_into_the_runners_folder(tmp_path, qapp, monkeypatch):
+    from harness.client import options
+    from harness.client.options import OptionsDialog
+    from harness.client.settings import Settings
+    monkeypatch.setattr(options.QMessageBox, "warning", lambda *a, **k: (_ for _ in ()).throw(AssertionError(a[2])))
+    asked = []
+    monkeypatch.setattr(options.QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or options.QMessageBox.Yes)
+    (tmp_path / "harness.yaml").write_text("registry: models.yaml\nrunners_dir: runners\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text("models:\n  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
+    away = tmp_path / "Downloads" / "llama" / "llama-server.exe"
+    away.parent.mkdir(parents=True)
+    away.write_bytes(b"MZ")
+    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg._new_runner()
+    cfg = dlg._runner_config()
+    assert cfg.ensure_dirs() == [] and cfg.runners_path.is_dir()
+    dlg._set_runner_program(0, str(away), cfg)
+    copied = tmp_path / "runners" / "runner1" / "llama-server.exe"
+    assert copied.exists() and asked and "Copy" in asked[0]
+    assert dlg.runner_values()["runner1"]["path"] == copied.as_posix()
+    asked.clear()
+    dlg._set_runner_program(0, str(copied), cfg)                 # already there: used as it is, no question
+    assert not asked and dlg.runner_values()["runner1"]["path"] == copied.as_posix()
     dlg.close()

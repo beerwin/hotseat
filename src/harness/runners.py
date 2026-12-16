@@ -62,11 +62,11 @@ class Runner:
 
     def identity(self) -> str:
         """Changes when the program changes (another build): a saved KV cache is only restored into
-        the build that wrote it."""
+        the build that wrote it. Not its name or folder: renaming or moving a runner keeps its caches."""
         p = Path(self.program)
         try:
             st = p.stat()
-            return f"{p}:{st.st_size}:{int(st.st_mtime)}"      # not the name: renaming a runner keeps its caches
+            return f"{p.name}:{st.st_size}:{int(st.st_mtime)}"
         except OSError:
             return str(p)
 

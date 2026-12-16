@@ -208,10 +208,10 @@ def plan(cfg: HarnessConfig, kind: str, tag: str, client: httpx.Client) -> Plan:
         tc = None
         if PLATFORM == "windows":
             tools = ("build tools: GCC (WinLibs), CMake and Ninja are downloaded first (about 330 MB, into "
-                     f"{cfg.runners_path / '.tools'})")
+                     f"{cfg.build_path / 'tools'})")
         elif "is not in" in str(e):
             tools = f"build tools: the system's compiler; CMake and Ninja are downloaded first (about 60 MB, into " \
-                    f"{cfg.runners_path / '.tools'})"
+                    f"{cfg.build_path / 'tools'})"
         else:
             tools = str(e)
     return Plan(kind, "build", f"b{src.number} ({src.sha[:9]})", runner_build.build_variants(tc),
@@ -258,7 +258,7 @@ def install(cfg: HarnessConfig, kind: str, tag: str, build: str, name: str | Non
     folder = cfg.runners_path / name
     if folder.exists():
         raise FileExistsError(f"{folder} already exists; pick another --name or delete it")
-    dl = cfg.runners_path / ".downloads"
+    dl = cfg.temp_path / "downloads"
     dl.mkdir(parents=True, exist_ok=True)
     echo(f"{kind} {tag} ({src['repo']}), build {build} -> {folder}")
     for n in wanted:
@@ -315,7 +315,7 @@ def _install_single(cfg: HarnessConfig, kind: str, tag: str, build: str, name: s
     folder = cfg.runners_path / name
     if folder.exists():
         raise FileExistsError(f"{folder} already exists; pick another --name or delete it")
-    dl = cfg.runners_path / ".downloads"
+    dl = cfg.temp_path / "downloads"
     dl.mkdir(parents=True, exist_ok=True)
     echo(f"{kind} {tag} ({SOURCES[kind]['repo']}), {build} -> {folder}")
     _download(asset, dl / asset["name"], client, echo)
@@ -334,19 +334,180 @@ def default_name(kind: str, version: str, variant: str) -> str:
     return f"{kind}-{short}-{v}"
 
 
-def config_path(exe: Path, folder: Path) -> str:
-    """How harness.yaml (in `folder`) should name a program: ~/... when it is in the home folder and the
-    config isn't, relative when it is nearby (up to two levels up), otherwise absolute."""
-    exe, folder, home = Path(exe).resolve(), Path(folder).resolve(), Path.home().resolve()
-    if exe.is_relative_to(home) and not folder.is_relative_to(home):
-        return "~/" + exe.relative_to(home).as_posix()
+def config_path(exe: Path, folder: Path | None = None) -> str:
+    """How harness.yaml names a runner's program: its absolute path (with / separators)."""
+    return Path(os.path.abspath(os.path.expanduser(str(exe)))).as_posix()
+
+
+def in_runners_dir(cfg: HarnessConfig, program: str | Path) -> bool:
+    """Whether a program is in a runner's own folder under runners_dir (<runners_dir>/<name>/…)."""
     try:
-        rel = Path(os.path.relpath(exe, folder))
-        if rel.parts[:3].count("..") <= 2 and ".." not in rel.parts[3:]:
-            return rel.as_posix()
-    except ValueError:                               # another drive (Windows)
+        rel = Path(program).resolve().relative_to(cfg.runners_path.resolve())
+    except ValueError:
+        return False
+    return len(rel.parts) >= 2
+
+
+# Folders bigger than this aren't a runner's own (e.g. /usr/bin): copying them is refused.
+_ADOPT_MAX_FILES, _ADOPT_MAX_BYTES = 3000, 8 * 1024 ** 3
+
+
+def adopt(cfg: HarnessConfig, name: str, program: str | Path, echo=print) -> Path:
+    """Copy a runner that lives elsewhere (its program's folder, with the libraries beside it) into
+    <runners_dir>/<name>; returns the program's path there. The original is left as it is."""
+    program = Path(program).resolve()
+    src = program.parent
+    dest = cfg.runners_path / name
+    if dest.exists():
+        raise FileExistsError(f"{dest} already exists")
+    files = [f for f in src.rglob("*") if f.is_file()]
+    size = sum(f.stat().st_size for f in files)
+    if len(files) > _ADOPT_MAX_FILES or size > _ADOPT_MAX_BYTES:
+        raise ValueError(f"{src} holds {len(files)} files ({size / 1024 ** 3:.1f} GB), more than one program's "
+                         f"folder; copy the runner's files into {dest} yourself")
+    echo(f"copying {src} ({size / 1024 ** 2:.0f} MB) to {dest}")
+    cfg.ensure_dirs()
+    tmp = cfg.temp_path / f"{name}.copy"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(src, tmp, symlinks=True)
+    shutil.move(str(tmp), str(dest))
+    return dest / program.name
+
+
+def tidy(cfg: HarnessConfig, harness_yaml: Path, echo=print) -> list[str]:
+    """Put this system's runners in the runners folder with absolute paths: one that lives elsewhere is
+    copied into <runners_dir>/<name>; a path given relatively, with ~ or as a bare name becomes absolute.
+    Other systems' paths are kept. Returns what changed."""
+    from ruamel.yaml.comments import CommentedMap
+
+    from .client.settings import Settings, _scalar
+    from .config import PLATFORM, for_platform, is_per_platform
+    s = Settings.load(harness_yaml)
+    runners = s.harness_doc.get("runners") or {}
+    done = []
+    for name, entry in runners.items():
+        if not isinstance(entry, dict):
+            continue
+        raw = for_platform(entry.get("path"))
+        if raw in (None, "") or isinstance(raw, list):      # not on this system, or a command line
+            continue
+        try:
+            r = cfg.runner(str(name))
+        except (KeyError, FileNotFoundError) as e:
+            echo(f"{name}: skipped ({e})")
+            continue
+        if r is None:
+            continue
+        program = Path(r.program)
+        if in_runners_dir(cfg, program):
+            new = config_path(program)
+            what = "absolute path"
+        else:
+            new = config_path(adopt(cfg, str(name), program, echo))
+            what = f"copied from {program.parent}"
+        if str(raw) == new:
+            continue
+        path = entry.get("path")
+        if is_per_platform(path) and PLATFORM in path:
+            path[PLATFORM] = _scalar(new)
+        else:                         # shared by every system (or their default): this system's own now
+            m = CommentedMap()
+            m[PLATFORM] = _scalar(new)
+            if is_per_platform(path):
+                m.update(path)
+            elif path:
+                m["default"] = path
+            m.fa.set_flow_style()
+            entry["path"] = m
+        done.append(f"{name}: {what} -> {new}")
+    if done:
+        s.save_harness_doc()
+    return done
+
+
+def rename_runner(cfg: HarnessConfig, harness_yaml: Path, old: str, new: str) -> list[str]:
+    """Rename runner `old` to `new` everywhere: its entry (same place and comments), default_runner, the
+    models' runner, vision_runner and runner_args, and its folder under runners_dir. Returns what changed."""
+    from .client.settings import Settings, _scalar
+    from .config import PLATFORM, is_per_platform
+    s = Settings.load(harness_yaml)
+    runners = s.harness_doc.get("runners")
+    if not runners or old not in runners:
+        raise KeyError(f"no runner called {old!r}")
+    if new in runners:
+        raise ValueError(f"there is already a runner called {new!r}")
+    done = []
+    entry = runners[old]
+    program = None
+    try:
+        r = cfg.runner(old)
+        program = Path(r.program) if r is not None else None
+    except (KeyError, FileNotFoundError):
         pass
-    return exe.as_posix()
+    if program is not None and in_runners_dir(cfg, program):
+        top = cfg.runners_path / program.resolve().relative_to(cfg.runners_path.resolve()).parts[0]
+        if top.name == old:
+            dest = cfg.runners_path / new
+            if dest.exists():
+                raise FileExistsError(f"{dest} already exists")
+            try:
+                os.replace(top, dest)
+            except OSError as e:
+                raise RuntimeError(f"can't rename {top} (is a model running on it? stop the harness first): {e}")
+            new_path = config_path(dest / program.resolve().relative_to(top.resolve()))
+            path = entry.get("path")
+            if is_per_platform(path):
+                path[PLATFORM] = _scalar(new_path)
+            else:
+                entry["path"] = _scalar(new_path)
+            done.append(f"folder {top.name} -> {dest.name}")
+    pos = list(runners).index(old)
+    comment = runners.ca.items.pop(old, None)
+    del runners[old]
+    runners.insert(pos, new, entry)
+    if comment is not None:
+        runners.ca.items[new] = comment
+    done.append(f"runner {old} -> {new}")
+    d = s.harness_doc.get("default_runner")
+    if d == old:
+        s.harness_doc["default_runner"] = new
+        done.append("default_runner")
+    elif is_per_platform(d):
+        for k in list(d):
+            if d[k] == old:
+                d[k] = new
+                done.append(f"default_runner ({k})")
+    s.save_harness_doc()
+    models = []
+
+    def swap(container, key) -> bool:
+        v = container[key]
+        if isinstance(v, list):
+            hit = old in v
+            for i, x in enumerate(v):
+                if x == old:
+                    v[i] = new
+            return hit
+        if isinstance(v, dict) and is_per_platform(v):
+            return any([swap(v, k) for k in list(v)])
+        if v == old:
+            container[key] = new
+            return True
+        return False
+    for m in s.models_doc.get("models") or []:
+        hit = any([swap(m, k) for k in ("runner", "vision_runner") if k in m])
+        ra = m.get("runner_args")
+        if isinstance(ra, dict) and old in ra:
+            pos = list(ra).index(old)
+            val = ra.pop(old)
+            ra.insert(pos, new, val)
+            hit = True
+        if hit:
+            models.append(str(m.get("id")))
+    if models:
+        s.save_models_doc()
+        done.append(f"models: {', '.join(models)}")
+    return done
 
 
 def register(harness_yaml: Path, name: str, exe: Path, kind: str, description: str = "", *,

@@ -154,6 +154,7 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
     async def lifespan(app: FastAPI):
         asyncio.get_running_loop().set_exception_handler(_quiet_connection_resets)
         http = httpx.AsyncClient(timeout=httpx.Timeout(connect=10, read=None, write=60, pool=None))
+        cfg.ensure_dirs()
         mgr = manager or ModelManager(cfg, registry)
         classifier = Classifier(mgr, http, cfg.classifier_timeout_s) if cfg.classifier else None
         app.state.http = http

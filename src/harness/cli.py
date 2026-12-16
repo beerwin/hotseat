@@ -22,6 +22,7 @@ ConfigOpt = typer.Option(None, "--config", "-c", help="Path to harness.yaml (def
 
 def _load(config: Optional[Path]):
     cfg = load_config(config)
+    cfg.ensure_dirs()
     return cfg, load_registry(cfg.registry_path)
 
 
@@ -140,20 +141,20 @@ def status(config: Optional[Path] = ConfigOpt):
 
 
 runners_app = typer.Typer(no_args_is_help=True, add_completion=False,
-                          help="llama-server builds (runners): list, check, install, rebuild, benchmark.")
+                          help="llama-server builds (runners): list, check, install, rebuild, tidy, rename, benchmark.")
 app.add_typer(runners_app, name="runners")
 
 
 def _probe(cfg):
     from .runners import RunnerProbe
-    return RunnerProbe(cfg.log_path / "runners.json")
+    return RunnerProbe(cfg.runner_info_file)
 
 
 @runners_app.command("list")
 def runners_list(config: Optional[Path] = ConfigOpt,
                  refresh: bool = typer.Option(False, help="Ask each program for its version again.")):
     """Runners, their version and backend, and the models that start on them."""
-    from .runner_tools import runner_rows
+    from .runner_tools import in_runners_dir, runner_rows
     cfg, reg = _load(config)
     default = cfg.default_runner or "default"
     rows = runner_rows(cfg, reg, _probe(cfg), refresh)
@@ -163,10 +164,11 @@ def runners_list(config: Optional[Path] = ConfigOpt,
         state = f"{r.version or '?'} {r.backend}".strip() if r.available == "yes" else f"unavailable: {r.available}"
         typer.echo(f"{mark} {r.name:<{w}} {r.kind:<13} {state}")
         if r.program:
-            typer.echo(f"  {'':<{w}} {r.program}")
+            away = "" if in_runners_dir(cfg, r.program) else "   (outside the runners folder: harness runners tidy)"
+            typer.echo(f"  {'':<{w}} {r.program}{away}")
         if r.models:
             typer.echo(f"  {'':<{w}} models: {', '.join(r.models)}")
-    typer.echo("(* the default runner)")
+    typer.echo(f"(* the default runner; runners folder: {cfg.runners_path})")
 
 
 @runners_app.command("check")
@@ -272,6 +274,42 @@ def runners_rebuild(
     if switch:
         moved = switch_models(harness_yaml, runner, got)
         typer.echo(f"models now on {got}: {', '.join(moved)}" if moved else f"no model used {runner}")
+
+
+@runners_app.command("tidy")
+def runners_tidy(config: Optional[Path] = ConfigOpt):
+    """Put this system's runners in the runners folder, each in its own folder, with absolute paths: a
+    runner that lives elsewhere (e.g. one installed by winget) is copied in; the original stays."""
+    from .config import default_config_path
+    from .runner_tools import tidy
+    cfg = load_config(config)
+    cfg.ensure_dirs()
+    try:
+        done = tidy(cfg, Path(config) if config else default_config_path(), echo=typer.echo)
+    except (ValueError, FileExistsError, OSError) as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    for line in done:
+        typer.echo(line)
+    typer.echo("nothing to change" if not done else f"runners folder: {cfg.runners_path}")
+
+
+@runners_app.command("rename")
+def runners_rename(old: str = typer.Argument(..., help="The runner's name."),
+                   new: str = typer.Argument(..., help="Its new name."),
+                   config: Optional[Path] = ConfigOpt):
+    """Rename a runner everywhere: harness.yaml, the models that use it (runner, vision_runner,
+    runner_args) and its folder in the runners folder."""
+    from .config import default_config_path
+    from .runner_tools import rename_runner
+    cfg = load_config(config)
+    try:
+        done = rename_runner(cfg, Path(config) if config else default_config_path(), old, new)
+    except (KeyError, ValueError, FileExistsError, RuntimeError) as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    for line in done:
+        typer.echo(line)
 
 
 @runners_app.command("bench")

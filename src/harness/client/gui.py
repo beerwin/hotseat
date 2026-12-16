@@ -2007,6 +2007,11 @@ def main(argv: list[str] | None = None) -> int:
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)  # QtWebEngine (HTML preview) needs it first
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Harness")
+    try:                                  # a fresh install: make the workspace's folders
+        from ..config import load_config
+        load_config(None).ensure_dirs()
+    except Exception:
+        pass
     win = MainWindow(args.url, args.workspace, auto_start=not args.no_start)
     win.show()
     return app.exec()

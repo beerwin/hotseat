@@ -6,3 +6,8 @@ logs/
 models/
 dist/
 /cache/
+# The workspace's folders (see harness.yaml)
+/runners/
+/runners-linux/
+/build/
+/temp/
