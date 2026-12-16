@@ -43,6 +43,8 @@ models:
     vram_mb: 7200
     # Measured on the M4000: same generation speed as the MoE models, but 2-3x slower prompts.
     capabilities: {chat: 7, reasoning: 6, code: 5, vision: 6, tools: 6}
+    # b8575 Vulkan: 27 / 13.9 tok/s on a cool card (2026-12-16); CUDA b13361 untested cool (both ~2-4 once hot).
+    runner: {windows: llama.cpp-b8575-vulkan}
     # --no-mmproj-offload: images are encoded on the CPU. On the GPU one encoder step can run past
     # Windows' 2 s watchdog (TDR) on this card, which resets the GPU and crashes llama-server.
     args: [-ngl, 99, -ub, 128, --no-mmproj-offload]
