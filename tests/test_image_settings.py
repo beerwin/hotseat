@@ -129,7 +129,12 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
 
     dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
     tab = dlg.images
-    assert "Not used at guidance 1" in tab.f_negative_hint.text()          # sd-turbo
+    cfg_now = tab.f_cfg.value()                                          # sd-turbo, as the file has it
+    tab.f_cfg.setValue(1.0)
+    assert "Not used at guidance 1" in tab.f_negative_hint.text()
+    tab.f_cfg.setValue(1.5)
+    assert "unless the request gives its own" in tab.f_negative_hint.text()
+    tab.f_cfg.setValue(cfg_now)
     tab.list.setCurrentRow(1)
     assert "unless the request gives its own" in tab.f_negative_hint.text()   # sdxl, guidance 6
     tab.f_negative.setText("blurry, watermark")

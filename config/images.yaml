@@ -19,14 +19,16 @@ models:
     model: ../models/stabilityai__sd-turbo/sd_turbo.safetensors
     tae: ../models/madebyollin__taesd/diffusion_pytorch_model.safetensors   # tiny decoder, for fast pictures
     runner: [stable-diffusion.cpp-b1248-vulkan, stable-diffusion.cpp-b1248-cpu]
-    # Turbo models are trained for very few steps and no guidance: cfg 1 skips the unconditional pass.
+    # Turbo models are trained for very few steps and no guidance (cfg 1 skips the unconditional pass).
+    # 1.5 (compared 2026-12-16, same seed, 4 steps): crisper and more vivid, still natural, and negative
+    # prompts work (weakly); about 1.3x the time on the CPU. 2 looks over-sharpened; 3+ burns colours.
     # Measured 2026-12-16 (512x512, 1 step): GPU 8.9 s per picture warm (1.6 s sampling, 3.3 s decoding;
     # the first run after a while ~22 s), 6.0 s fast; CPU 18.9 s, 8.2 s fast (the tiny decoder looks
     # almost the same). 4 steps: a little more detail, GPU 13.4 s.
     width: 512
     height: 512
-    steps: 1
-    cfg_scale: 1.0
+    steps: 4
+    cfg_scale: 1.5
     sampler: euler_a
 
   sdxl-1.0:
