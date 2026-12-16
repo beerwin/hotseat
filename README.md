@@ -422,6 +422,19 @@ Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture)
   vision and audio), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
   `runner` picks the llama-server build that runs it (below); `llama_server` (optional, may differ per system)
   gives a model its own program instead, the older way.
+- `config/prompts.yaml` (Options › System prompts): system prompts the harness adds to every chat request,
+  from the desktop client, Claude Code or any other tool, after the caller's own system prompt. `default` is
+  for every model without its own; a model's own prompt (under `models`, by id) replaces it. The prompt is
+  for the model the harness picked (or the one asked for); the router gets none. The file is read again
+  when it changes, so edits apply to the next request without a restart. No file: no prompts. Each
+  answer's `X-Harness-System-Prompt` header says which was used (`model`, `default` or `none`).
+  ```yaml
+  default: |
+    Answer in English. Keep answers short.
+  models:
+    qwen3-coder-30b-a3b: |
+      Prefer small, focused changes.
+  ```
 
 ### Runners (llama-server builds)
 

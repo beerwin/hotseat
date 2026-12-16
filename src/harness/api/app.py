@@ -19,6 +19,7 @@ from ..config import HarnessConfig
 from ..downloader import ModelNotDownloaded
 from ..images import ImageError, ImageRequest, ImageSettings, generate, load_images
 from ..manager import Lease, ModelManager
+from ..prompts import PromptFile, add_system_anthropic, add_system_openai
 from ..registry import CAPABILITIES, Registry
 from ..router import (
     BadRoute,
@@ -156,6 +157,8 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
                images: Callable[[], ImageSettings] | None = None) -> FastAPI:
     # Image models are read from images.yaml for every request, so edits apply without a restart.
     image_settings = images or (lambda: load_images(cfg.images_path))
+    # System prompts (prompts.yaml) are read again when the file changes, so edits apply at once too.
+    prompt_file = PromptFile(cfg.prompts_path)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -217,6 +220,12 @@ def create_app(cfg: HarnessConfig, registry: Registry, *, manager: ModelManager 
 
         normalize = normalize_anthropic if fmt == "anthropic" else normalize_openai
         upstream = dict(normalize(body), model=decision.model_id)
+        # The user's system prompt for this model (or the default), after the caller's own.
+        spec = registry.models.get(decision.model_id)
+        extra, source = prompt_file.get().for_model(decision.model_id) if spec and spec.role == "main" else ("", "")
+        if extra:
+            upstream = (add_system_anthropic if fmt == "anthropic" else add_system_openai)(upstream, extra)
+        headers["X-Harness-System-Prompt"] = source or "none"
 
         async def open_upstream() -> tuple[Lease, httpx.Response]:
             """Load the model and send the request. Raises UpstreamError with a status and message."""

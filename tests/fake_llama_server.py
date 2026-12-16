@@ -122,6 +122,8 @@ async def chat(request: Request):
     if isinstance(first, str) and first.startswith("You route tasks"):  # the classifier
         m = re.search(r"\[cap:(\w+)\]", text)
         content = m.group(1) if m else "chat"
+    elif text == "[echo-system]":           # what system prompt arrived, as the content
+        content = json.dumps(first if body.get("messages", [{}])[0].get("role") == "system" else None)
     else:
         content = f"{args.alias}: {text}"
     if body.get("stream"):
@@ -157,6 +159,8 @@ async def messages(request: Request):
                             status_code=int(body["fake_status"]))
     remember(last_user_text(body.get("messages", [])))
     content = f"{args.alias}: {last_user_text(body.get('messages', []))}"
+    if last_user_text(body.get("messages", [])) == "[echo-system]":
+        content = json.dumps(body.get("system"))
     msg = {"id": "msg_fake", "type": "message", "role": "assistant", "model": args.alias,
            "content": [{"type": "text", "text": content}], "stop_reason": "end_turn",
            "usage": {"input_tokens": 1, "output_tokens": 1}}

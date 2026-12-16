@@ -48,6 +48,8 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "images": ("Files", "Image model list file", "images.yaml (stable-diffusion.cpp builds and image models), relative "
                                                   "to the settings file's folder. Read for every picture: edits apply at once."),
     "images_dir": ("Files", "Pictures folder", "Where the pictures the image models make are saved."),
+    "prompts": ("Files", "System prompt file", "prompts.yaml (the System prompts tab), relative to the settings "
+                                               "file's folder. Read again when it changes: edits apply at once."),
     "runners_dir": ("Files", "Runners folder", "Every runner (llama-server build) in its own folder here: downloaded, built, or copied in."),
     "build_dir": ("Files", "Build folder", "Where runners are built from source: the sources (src), the build tools (tools) and the build logs (logs)."),
     "temp_dir": ("Files", "Temp folder", "Temporary files: downloads in progress, copies and builds before they are moved into place."),
@@ -271,6 +273,8 @@ class OptionsDialog(QDialog):
         self.mcp_changed = False
         self.skills_changed = False
         self.images_changed = False
+        self.prompts_changed = False
+        self.prompts = None
         self.setWindowTitle("Options")
         self.resize(980, 700)
         self.saved = False
@@ -288,6 +292,7 @@ class OptionsDialog(QDialog):
         tabs.addTab(self._models_tab(), "Models")
         tabs.addTab(self._runners_tab(), "Runners")
         tabs.addTab(self._images_tab(), "Image generators")
+        tabs.addTab(self._prompts_tab(), "System prompts")
         if client is not None:
             tabs.addTab(self._client_tab(), "Client")
             tabs.addTab(self._tools_tab(), "Tools")
@@ -314,6 +319,21 @@ class OptionsDialog(QDialog):
             self.model_list.setCurrentRow(0)
 
     # ---- harness tab -------------------------------------------------------------
+
+    def _prompts_tab(self) -> QWidget:
+        from .prompt_options import PromptDoc, PromptsTab
+        p = Path(str(self.settings.harness_values().get("prompts") or "prompts.yaml"))
+        path = p if p.is_absolute() else (self.settings.harness_path.parent / p).resolve()
+        try:
+            doc = PromptDoc.load(path)
+        except Exception as e:                      # unreadable YAML: say so, don't lose the other tabs
+            w = QWidget()
+            QVBoxLayout(w).addWidget(_hint(f"Can't read {path}: {e}"))
+            self.prompts = None
+            return w
+        ids = [m.get("id") for m in self.models if m.get("id") and m.get("role", "main") != "router"]
+        self.prompts = PromptsTab(doc, ids, self)
+        return self.prompts
 
     def _images_tab(self) -> QWidget:
         from .image_options import ImagesTab
@@ -1815,6 +1835,13 @@ class OptionsDialog(QDialog):
             except Exception as e:  # disk errors
                 QMessageBox.warning(self, "Can't save", str(e))
                 return
+        if self.prompts is not None and self.prompts.changed():
+            try:
+                self.prompts.save()       # read again when it changes: no restart needed
+            except Exception as e:
+                QMessageBox.warning(self, "Can't save", str(e))
+                return
+            self.prompts_changed = True
         if self.images is not None and self.images.changed():
             try:
                 self.images.save()        # read for every picture: no restart needed

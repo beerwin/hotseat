@@ -108,6 +108,7 @@ class HarnessConfig(BaseModel):
     registry: Path = Path("models.yaml")
     images: Path = Path("images.yaml")        # image models (stable-diffusion.cpp); a missing file: none
     images_dir: Path = Path("../images")       # pictures the image models made
+    prompts: Path = Path("prompts.yaml")      # system prompts added to chat requests; a missing file: none
     models_dir: Path = Path("../models")
     log_dir: Path = Path("../logs")
 
@@ -170,6 +171,10 @@ class HarnessConfig(BaseModel):
     @property
     def images_path(self) -> Path:
         return self.resolve(self.images)
+
+    @property
+    def prompts_path(self) -> Path:
+        return self.resolve(self.prompts)
 
     @property
     def images_out_path(self) -> Path:
