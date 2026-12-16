@@ -163,9 +163,10 @@ models about the files in one folder:
   cached, speeds, context in use), a tool call's arguments and the result the model got back, and
   a compaction's summary.
 - **Message box:** Send is the round button inside it (it turns into Stop while a reply runs). Above
-  it: **Attach files**, **Compact**, and the keys. **↑ / ↓** step through your earlier messages (from
-  the first / last line; your draft comes back), **Ctrl+R** searches them backwards like a shell
-  (Ctrl+R again: older match, Enter: use it, Esc: cancel). The last 200 messages are kept.
+  it: **Attach files**, **Compact**, and the keys. **↑ / ↓** step through the messages you sent in
+  this chat (from the first / last line as shown; your draft comes back), **Ctrl+R** searches them
+  backwards like a shell (Ctrl+R again: older match, Enter: use it, Esc: cancel). Each chat has its
+  own: they're its saved messages, so a new chat starts with none.
 - **Attachments:** Attach files (Ctrl+Shift+A), dropping files onto the chat or the message box
   (also from the Files tree), or pasting files or a screenshot (Ctrl+V). They show as chips above the
   message box until sent. Text files go into the message as fenced code (up to 256 KB each); images go

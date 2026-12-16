@@ -204,7 +204,7 @@ class MessageBox(QPlainTextEdit):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.history: list[str] = []   # sent messages, oldest first
+        self.history: list[str] = []   # this chat's sent messages, oldest first
         self._hist: int | None = None   # position while browsing with Up/Down
         self._draft = ""
         self._programmatic = False
@@ -220,6 +220,11 @@ class MessageBox(QPlainTextEdit):
         self.setPlainText(text)
         self.moveCursor(QTextCursor.End)
         self._programmatic = False
+
+    def set_history(self, items: list[str]) -> None:
+        """Another chat's messages: Up/Down and the search go through these now."""
+        self.history = items
+        self._hist = None
 
     def history_step(self, direction: int) -> None:
         """-1: an older message, +1: a newer one (past the newest: back to the draft)."""
@@ -491,7 +496,6 @@ class MainWindow(QMainWindow):
         self.input.focus_changed.connect(self._composer_focus)
         self.input.setMaximumHeight(160)
         self.input.submitted.connect(self.send)
-        self.input.history = self._load_history()
 
         # the composer: a rounded box holding the message and, inside it, Send (Stop while busy)
         self.composer = QFrame(objectName="composer")
@@ -941,21 +945,27 @@ class MainWindow(QMainWindow):
         self.composer.style().unpolish(self.composer)
         self.composer.style().polish(self.composer)
 
-    def _load_history(self) -> list[str]:
-        v = self.settings.value("message_history", [])
-        v = [v] if isinstance(v, str) else list(v or [])
-        return [x for x in v if x][-self.HISTORY_SIZE:]
+    def _chat_history(self) -> list[str]:
+        """The messages typed in this chat (saved with it), oldest first; repeats in a row once."""
+        out: list[str] = []
+        for e in self.entries:
+            if e.kind == "user" and e.text and (not out or out[-1] != e.text):
+                out.append(e.text)
+        return out[-self.HISTORY_SIZE:]
+
+    def _load_chat_history(self) -> None:
+        """Each chat has its own message history: Up/Down and Ctrl+R go through the open chat's."""
+        self.input.set_history(self._chat_history())
 
     def _remember(self, text: str) -> None:
         h = self.input.history
         if text and (not h or h[-1] != text):
             h.append(text)
             del h[:-self.HISTORY_SIZE]
-            self.settings.setValue("message_history", h)
 
     def open_history_search(self) -> None:
         if not self.input.history:
-            self.status.showMessage("No earlier messages yet", 4000)
+            self.status.showMessage("No earlier messages in this chat yet", 4000)
             return
         self._search_original = self.input.toPlainText()
         self._search_matches: list[int] = []
@@ -1224,6 +1234,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{ws.root.name} — Harness")
         self.chat_id = None
         self.entries = []
+        self._load_chat_history()
         self._info(f"Workspace: `{ws.root}`")
         self._refresh_chats()
         self._update_context()
@@ -1271,6 +1282,7 @@ class MainWindow(QMainWindow):
         self.agent.reset()
         self.chat_id = None
         self.entries = []
+        self._load_chat_history()
         self._info(f"New chat. Workspace: `{self.workspace.root}`")
         self._refresh_chats()
         self._update_context()
@@ -1333,6 +1345,7 @@ class MainWindow(QMainWindow):
         if data.get("model"):
             self.model_box.setCurrentText(data["model"])
         self.entries = [Entry.from_dict(e) for e in data.get("entries", [])]
+        self._load_chat_history()
         self.chat_id, self._title = chat_id, data.get("title", "")
         self.settings.setValue("last_chat", chat_id)
         self._dirty = True

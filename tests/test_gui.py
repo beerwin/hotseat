@@ -584,9 +584,41 @@ def test_message_history_up_down_and_draft(tmp_path, qapp):
     box.history.pop()
     win.close()
 
-    # History survives a restart (same settings).
+
+
+def test_each_chat_has_its_own_message_history(tmp_path, qapp):
+    from PySide6.QtTest import QTest
+
+    fake = FakeHarness(*(sse(text_chunk(x)) for x in "abc"))
+    win, _ = window(tmp_path, fake, qapp)
+    for text in ("first question", "second question"):
+        ask(win, text)
+        wait_for(qapp, lambda: not win.busy)
+    first_chat = win.chat_id
+    box = win.input
+    win.new_chat()                                      # a new chat starts with none
+    assert box.history == []
+    box.setFocus()
+    QTest.keyClick(box, QtCore.Qt.Key_Up)
+    assert box.toPlainText() == ""
+    ask(win, "other chat question")
+    wait_for(qapp, lambda: not win.busy)
+    assert box.history == ["other chat question"]
+    second_chat = win.chat_id
+
+    win.open_chat(first_chat)                           # back: its own messages
+    assert box.history == ["first question", "second question"]
+    QTest.keyClick(box, QtCore.Qt.Key_Up)
+    assert box.toPlainText() == "second question"
+    box.clear()
+    win.open_chat(second_chat)
+    assert box.history == ["other chat question"]
+    win.close()
+
+    # Saved with the chat: a new window reopening it has its messages again.
     win2, _ = window(tmp_path, FakeHarness(), qapp)
-    assert win2.input.history[-2:] == ["first question", "second question"]
+    win2.open_chat(first_chat)
+    assert win2.input.history == ["first question", "second question"]
     win2.close()
 
 
