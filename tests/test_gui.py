@@ -203,7 +203,7 @@ def test_lines_show_status_time_and_speed(qapp):
         Entry("assistant", "x", model="35b", status=DONE, reasoning="# plan\n1. one <b>two</b>", started=1, ended=2),
     ]
     html = render(entries, now)
-    assert html.count('src="status:busy"') == 3 and "✓" in html and "✗" in html
+    assert html.count('src="status:busy"') == 3 and 'src="status:done"' in html and 'src="status:failed"' in html
     assert "1:40 · 7.4 tok/s" in html            # live: elapsed and measured speed
     assert "30 s · 7.2 tok/s" in html            # finished: llama-server's own speed
     assert "waiting for the model" in html       # no token yet

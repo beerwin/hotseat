@@ -22,6 +22,9 @@ from .widgets import _MONO_CSS, fix_mono, shade_code
 
 WORKING, DONE, FAILED = "working", "done", "failed"
 BUSY_URL = QUrl("status:busy")
+DONE_URL = QUrl("status:done")
+FAILED_URL = QUrl("status:failed")
+GREEN, RED = QColor("#2f9e44"), QColor("#e03131")
 BLUE = QColor("#3b82f6")
 _MD_FEATURES = QTextDocument.MarkdownFeature(
     QTextDocument.MarkdownFeature.MarkdownDialectGitHub.value | QTextDocument.MarkdownFeature.MarkdownNoHTML.value)
@@ -119,11 +122,10 @@ def md_html(text: str) -> str:
 
 
 def marker(e: Entry) -> str:
-    if e.status == WORKING:
-        return f'<img src="{BUSY_URL.toString()}" width="16" height="16"> '
-    if e.status == FAILED:
-        return '<span style="color:#e03131; font-weight:bold">✗</span> '
-    return '<span style="color:#2f9e44; font-weight:bold">✓</span> '
+    """The entry's status icon: images drawn for the screen (Transcript), not font glyphs, which
+    Windows may take from a bitmap font at this size."""
+    url = BUSY_URL if e.status == WORKING else FAILED_URL if e.status == FAILED else DONE_URL
+    return f'<img src="{url.toString()}" width="16" height="16" style="vertical-align: middle"> '
 
 
 def _grey(text: str) -> str:
@@ -335,28 +337,47 @@ def render(entries: list[Entry], now: float | None = None) -> str:
 # ---- the widget, with the animated "working" dot ------------------------------------------
 
 class Transcript(QTextBrowser):
-    """QTextBrowser whose status:busy image is redrawn every frame (a pulsing blue dot)."""
+    """QTextBrowser with the status icons: a spinning blue dot (redrawn every frame), a green tick and a
+    red cross. They are drawn at the screen's pixel ratio: Qt scales text-document images without
+    smoothing, so an image of any other size looks jagged."""
 
     FRAMES = 16      # at the window's 60 ms tick: one turn in about a second
-    SIZE = 16        # shown at 16 px, drawn at 3x
+    SIZE = 16        # logical pixels
 
     def __init__(self):
         super().__init__(openExternalLinks=True)
         self.document().setDefaultStyleSheet(f"code, pre {{ font-family: {_MONO_CSS}; }}")
         self.frame = 0
-        self._images = [self._draw(i) for i in range(self.FRAMES)]
+        self._ratio = 0.0
+        self._redraw_icons()
 
-    def _draw(self, i: int) -> QImage:
-        """A blue dot with an arc spinning around it on a faint track."""
-        scale = 3
-        size = self.SIZE * scale
-        c = size / 2
-        img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    def _screen_ratio(self) -> float:
+        return max(1.0, self.devicePixelRatioF())
+
+    def _redraw_icons(self) -> None:
+        self._ratio = self._screen_ratio()
+        self._images = [self._draw(self._busy, i) for i in range(self.FRAMES)]
+        self._done = self._draw(self._tick)
+        self._failed = self._draw(self._cross)
+
+    def _draw(self, paint, *args) -> QImage:
+        """An icon drawn in 16x16 logical units onto exactly as many pixels as the screen shows."""
+        px = max(self.SIZE, round(self.SIZE * self._ratio))
+        img = QImage(px, px, QImage.Format_ARGB32_Premultiplied)
         img.fill(Qt.transparent)
         p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing)
-        width = 1.8 * scale
-        radius = c - width / 2 - 0.5 * scale
+        p.scale(px / self.SIZE, px / self.SIZE)
+        paint(p, *args)
+        p.end()
+        img.setDevicePixelRatio(px / self.SIZE)
+        return img
+
+    def _busy(self, p: QPainter, i: int) -> None:
+        """A blue dot with an arc spinning around it on a faint track."""
+        c = self.SIZE / 2
+        width = 1.8
+        radius = c - width / 2 - 0.5
         box = QRectF(c - radius, c - radius, 2 * radius, 2 * radius)
         track = QColor(BLUE)
         track.setAlphaF(0.22)
@@ -371,15 +392,45 @@ class Transcript(QTextBrowser):
         breath = (1 - math.cos(4 * math.pi * i / self.FRAMES)) / 2       # two breaths a turn
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(BLUE).lighter(100 + int(30 * breath)))
-        r = (2.6 + 0.5 * breath) * scale
+        r = 2.6 + 0.5 * breath
         p.drawEllipse(QPointF(c, c), r, r)
-        p.end()
-        img.setDevicePixelRatio(scale)
-        return img
+
+    @staticmethod
+    def _stroke(color: QColor) -> QPen:
+        pen = QPen(color, 2.1)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        return pen
+
+    def _tick(self, p: QPainter) -> None:
+        p.setPen(self._stroke(GREEN))
+        p.drawPolyline([QPointF(3.4, 8.6), QPointF(6.6, 11.8), QPointF(12.8, 4.6)])
+
+    def _cross(self, p: QPainter) -> None:
+        p.setPen(self._stroke(RED))
+        p.drawLine(QPointF(4.4, 4.4), QPointF(11.6, 11.6))
+        p.drawLine(QPointF(11.6, 4.4), QPointF(4.4, 11.6))
+
+    def _check_ratio(self) -> None:
+        """Moved to a screen with other scaling: redraw the icons for it."""
+        if self._screen_ratio() != self._ratio:
+            self._redraw_icons()
+            doc = self.document()
+            for url, img in ((BUSY_URL, self._images[self.frame]), (DONE_URL, self._done), (FAILED_URL, self._failed)):
+                doc.addResource(QTextDocument.ImageResource, url, img)
+            doc.markContentsDirty(0, doc.characterCount())
+
+    def paintEvent(self, event) -> None:
+        self._check_ratio()
+        super().paintEvent(event)
 
     def loadResource(self, kind, url):
         if url == BUSY_URL:
             return self._images[self.frame]
+        if url == DONE_URL:
+            return self._done
+        if url == FAILED_URL:
+            return self._failed
         if url.scheme() == "thumb" and url.path() in THUMBS:
             import base64
             return QImage.fromData(base64.b64decode(THUMBS[url.path()]))
