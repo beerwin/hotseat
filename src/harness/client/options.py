@@ -9,13 +9,14 @@ import shlex
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QPersistentModelIndex, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QTextBrowser,
-    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTableWidget,
+    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStyledItemDelegate,
+    QTableWidget,
     QTableWidgetItem, QTabWidget,
     QVBoxLayout, QWidget,
 )
@@ -26,7 +27,12 @@ from ..registry import CAPABILITIES, ModelSpec
 from .settings import HARNESS_KEYS, Settings, field_kind
 from .mcp_client import ServerConfig, load_servers, parse_import, probe, save_servers
 from .skills import SkillError, create_skill, discover, import_skill
+from .value_editors import (
+    edit_args, edit_list, edit_pairs, editor_button, join_command, join_list, split_command, split_list,
+)
 from .widgets import Hint, TwoLineDelegate
+
+RUNNER_KINDS = ("llama.cpp", "ik_llama.cpp", "llamafile")
 
 # key: (section, label, help). Every HarnessConfig field must be listed.
 FIELDS: dict[str, tuple[str, str, str]] = {
@@ -105,7 +111,8 @@ def _with_hint(field, text: str) -> QWidget:
         row.addLayout(field)
     else:
         # text fields (and editable lists such as runner names) take the width; small controls don't
-        wide = isinstance(field, (QLineEdit, _PathEdit)) or (isinstance(field, QComboBox) and field.isEditable())
+        wide = isinstance(field, (QLineEdit, _PathEdit, _EditorRow, _ListEdit)) or (
+            isinstance(field, QComboBox) and field.isEditable())
         row.addWidget(field, 1 if wide else 0)
         if not wide:
             row.addStretch(1)
@@ -156,6 +163,85 @@ class _PathEdit(QWidget):
 
     def setText(self, t: str) -> None:
         self.edit.setText(t)
+
+    def add_button(self, button) -> None:
+        self.layout().addWidget(button)
+
+
+class _EditorRow(QWidget):
+    """A field with a "…" button that opens a window to edit its values."""
+
+    def __init__(self, field: QWidget, on_click, tooltip: str = "Edit in a window"):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.field = field
+        self.button = editor_button(on_click, tooltip)
+        lay.addWidget(field, 1)
+        lay.addWidget(self.button, 0, Qt.AlignTop if isinstance(field, QPlainTextEdit) else Qt.AlignVCenter)
+        if isinstance(field, QPlainTextEdit):          # as tall as the box it holds, not the form row
+            self.setMaximumHeight(field.maximumHeight())
+
+
+class _ListEdit(QWidget):
+    """A comma-separated list in a line, with a "…" button for a list editor."""
+
+    def __init__(self, text: str, title: str, hint: str = ""):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit(text)
+        self.title, self.hint = title, hint
+        self.button = editor_button(self._open)
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(self.button)
+
+    def _open(self) -> None:
+        values = edit_list(self, self.title, split_list(self.edit.text()), hint=self.hint)
+        if values is not None:
+            self.edit.setText(join_list(values))
+
+    def text(self) -> str:
+        return self.edit.text()
+
+    def setText(self, t: str) -> None:
+        self.edit.setText(t)
+
+
+class _CellEditorDelegate(QStyledItemDelegate):
+    """Table cells edited in place, with a "…" button that opens `open_fn(text) -> new text | None`."""
+
+    def __init__(self, parent, open_fn):
+        super().__init__(parent)
+        self.open_fn = open_fn
+
+    def createEditor(self, parent, option, index):
+        w = QWidget(parent)
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        w.line = QLineEdit()
+        lay.addWidget(w.line, 1)
+        target = QPersistentModelIndex(index)
+
+        def open_window():
+            text = w.line.text()
+            self.closeEditor.emit(w)                 # the window takes over; the cell shows the result
+            new = self.open_fn(text)
+            if new is not None and target.isValid():
+                target.model().setData(target.model().index(target.row(), target.column()), new)
+        lay.addWidget(editor_button(open_window))
+        w.setFocusProxy(w.line)
+        return w
+
+    def setEditorData(self, w, index):
+        w.line.setText(index.data() or "")
+
+    def setModelData(self, w, model, index):
+        model.setData(index, w.line.text())
+
+    def updateEditorGeometry(self, w, option, index):
+        w.setGeometry(option.rect)
 
 
 class _ProbeBridge(QObject):
@@ -299,10 +385,12 @@ class OptionsDialog(QDialog):
             return w
         if kind == "command":
             w = _PathEdit(False, base)
-            w.setText(value if isinstance(value, str) else shlex.join(value))
+            w.setText(value if isinstance(value, str) else join_command(value))
+            w.add_button(editor_button(lambda: self._edit_command(w, FIELDS[key][1]),
+                                       "Edit the program and its arguments in a window"))
             return w
         if kind == "list":
-            return QLineEdit(", ".join(value))
+            return _ListEdit(", ".join(value), FIELDS[key][1], FIELDS[key][2])
         return QLineEdit(str(value))
 
     def harness_values(self) -> dict:
@@ -323,8 +411,8 @@ class OptionsDialog(QDialog):
             elif kind == "list":
                 out[key] = [x.strip() for x in w.text().split(",") if x.strip()]
             elif kind == "command":
-                parts = shlex.split(w.text(), posix=os.name != "nt") or ["llama-server"]
-                out[key] = parts[0].strip('"') if len(parts) == 1 else [p.strip('"') for p in parts]
+                parts = split_command(w.text()) or ["llama-server"]
+                out[key] = parts[0] if len(parts) == 1 else parts
             elif kind == "optional_path":
                 out[key] = w.text() or None
             else:
@@ -742,11 +830,13 @@ class OptionsDialog(QDialog):
         form.addRow("Type", self.s_type)
         self.stdio_rows = [
             ("Command", _with_hint(self.s_command, "The program that runs the server.")),
-            ("Arguments", _with_hint(self.s_args, "Quoted like a command line. ${workspace} is replaced by the open folder.")),
+            ("Arguments", _with_hint(_EditorRow(self.s_args, self._edit_mcp_args), "Quoted like a command line. ${workspace} is replaced by the open folder.")),
             ("Working folder", self.s_cwd),
-            ("Environment", self.s_env),
+            ("Environment", _EditorRow(self.s_env, lambda: self._edit_text_pairs(
+                self.s_env, "=", "Environment variables", "Name", "Value"))),
         ]
-        self.http_rows = [("URL", self.s_url), ("Headers", self.s_headers)]
+        self.http_rows = [("URL", self.s_url), ("Headers", _EditorRow(self.s_headers, lambda: self._edit_text_pairs(
+            self.s_headers, ":", "Headers", "Header", "Value")))]
         for label, w in self.stdio_rows + self.http_rows:
             form.addRow(label, w)
         form.addRow("Calls", _with_hint(self.s_ask, "On: every call asks, even with 'apply file changes without asking'. "
@@ -977,11 +1067,15 @@ class OptionsDialog(QDialog):
         self.m_vram = QSpinBox(maximum=1_000_000, singleStep=100, suffix=" MB")
         self.m_size = QSpinBox(maximum=10_000_000, singleStep=100, suffix=" MB")
         self.m_caps = {c: QSpinBox(maximum=10) for c in CAPABILITIES}
+        caps_grid = QGridLayout()           # 4 per line: one long line made the form wider than the window
+        caps_grid.setContentsMargins(0, 0, 0, 0)
+        for n, (c, sb) in enumerate(self.m_caps.items()):
+            sb.setMaximumWidth(72)
+            caps_grid.addWidget(QLabel(c), n // 4, (n % 4) * 2)
+            caps_grid.addWidget(sb, n // 4, (n % 4) * 2 + 1)
+        caps_grid.setColumnStretch(8, 1)
         caps_row = QHBoxLayout()
-        for c, sb in self.m_caps.items():
-            caps_row.addWidget(QLabel(c))
-            caps_row.addWidget(sb)
-        caps_row.addStretch(1)
+        caps_row.addLayout(caps_grid, 1)
         self.m_args = QLineEdit(placeholderText="-ngl 99 -ub 128")
         self.m_server = _PathEdit(False, base)
         self.m_server.edit.setPlaceholderText("optional: overrides the runner")
@@ -1019,16 +1113,17 @@ class OptionsDialog(QDialog):
         form.addRow("Download size", self.m_size)
         form.addRow("Scores", _with_hint(caps_row, "0-10 per kind of task; 0 = can't. The best-scoring model for a "
                                          "task wins. tools: can call tools. vision: can read images, audio: can hear sound and speech (both need the model's media file)."))
-        form.addRow("llama-server args", _with_hint(self.m_args, "Extra flags, e.g. -ngl 99 (layers on the GPU), "
+        form.addRow("llama-server args", _with_hint(_EditorRow(self.m_args, self._edit_model_args), "Extra flags, e.g. -ngl 99 (layers on the GPU), "
                                                     "--n-cpu-moe 99 (MoE experts in RAM), -t 24 (threads)."))
-        form.addRow("Runner", _with_hint(self.m_runner, "Which llama-server build runs this model (Runners tab). "
+        form.addRow("Runner", _with_hint(_EditorRow(self.m_runner, lambda: self._edit_runner_list(self.m_runner, "Runner")), "Which llama-server build runs this model (Runners tab). "
                                          "Several, comma-separated, are tried in order: the next when one is missing on "
                                          "this system or the model fails to start on it. Empty: the default runner. "
                                          "Flags a runner doesn't know are left out. This edits this system's value."))
-        form.addRow("Runner for images", _with_hint(self.m_vision_runner, "Runner(s) for requests with images, "
+        form.addRow("Runner for images", _with_hint(_EditorRow(self.m_vision_runner, lambda: self._edit_runner_list(
+            self.m_vision_runner, "Runner for images")), "Runner(s) for requests with images, "
                                                     "if not the same: e.g. when the fast build's vision support "
                                                     "fails for this model. Only for models with a vision file."))
-        form.addRow("Args per runner", _with_hint(self.m_runner_args, "Extra flags on one runner or kind only, one "
+        form.addRow("Args per runner", _with_hint(_EditorRow(self.m_runner_args, self._edit_runner_args), "Extra flags on one runner or kind only, one "
                                                   "per line as 'name: flags', e.g. 'ik_llama.cpp: -rtr'. They replace "
                                                   "the same flags in the args above."))
         form.addRow("llama-server", _with_hint(self.m_server, "This model's own llama-server program, used instead of "
@@ -1329,12 +1424,17 @@ class OptionsDialog(QDialog):
                                                 "Detected"])
         self.r_table.horizontalHeaderItem(self.R_ENV).setToolTip(
             "Environment variables for this runner's llama-server, as NAME=value separated by spaces "
-            "(e.g. GGML_PIN_MAX_THREADS=24). This system's.")
+            "(e.g. GGML_PIN_MAX_THREADS=24). This system's. Double-click, then … to edit them in a window.")
+        self.r_table.horizontalHeaderItem(self.R_ARGS).setToolTip(
+            "Flags this runner always gets, before the model's. This system's. Double-click, then … to edit them "
+            "in a window.")
         hdr = self.r_table.horizontalHeader()
         hdr.setSectionResizeMode(self.R_PROGRAM, QHeaderView.Stretch)
         for c in (self.R_NAME, self.R_KIND, self.R_ARGS, self.R_ENV, self.R_DESC, self.R_FOUND):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         self.r_table.verticalHeader().hide()
+        self.r_table.setItemDelegateForColumn(self.R_ARGS, _CellEditorDelegate(self.r_table, self._edit_runner_cell_args))
+        self.r_table.setItemDelegateForColumn(self.R_ENV, _CellEditorDelegate(self.r_table, self._edit_runner_cell_env))
         for name, r in self.runners.items():
             self._add_runner_row(name, r)
         self.r_table.itemChanged.connect(self._runners_changed)
@@ -1376,6 +1476,90 @@ class OptionsDialog(QDialog):
         found.setFlags(found.flags() & ~Qt.ItemIsEditable)
         t.setItem(i, self.R_FOUND, found)
         t.blockSignals(False)
+
+    # --- "…" windows for fields with several values ---
+
+    def _runner_names(self) -> list[str]:
+        """The runners as on the Runners tab (with unsaved additions)."""
+        return list(self.runner_values()) if hasattr(self, "r_table") else list(self.runners)
+
+    def _warn_unreadable(self, what: str, e: Exception) -> None:
+        QMessageBox.warning(self, what, f"Can't read the current value ({e}). Fix the quoting in the field first.")
+
+    def _edit_command(self, w: "_PathEdit", title: str) -> None:
+        try:
+            args = split_command(w.text())
+        except ValueError as e:
+            return self._warn_unreadable(title, e)
+        new = edit_args(self, title, args, "The program first (a row without a flag), then its arguments.")
+        if new is not None:
+            w.setText(join_command(new))
+
+    def _edit_model_args(self) -> None:
+        try:
+            args = shlex.split(self.m_args.text())
+        except ValueError as e:
+            return self._warn_unreadable("llama-server args", e)
+        new = edit_args(self, f"llama-server args: {self.m_id.text()}", args)
+        if new is not None:
+            self.m_args.setText(shlex.join(new))
+
+    def _edit_runner_list(self, combo: QComboBox, title: str) -> None:
+        new = edit_list(self, f"{title}: {self.m_id.text()}", split_list(combo.currentText()),
+                        choices=self._runner_names(), label="Runner",
+                        hint="Tried in order: the next when one isn't set up on this system or the model fails "
+                             "to start on it. Empty: the default runner.")
+        if new is not None:
+            combo.setCurrentText(join_list(new))
+            combo.lineEdit().setCursorPosition(0)
+
+    def _edit_runner_args(self) -> None:
+        pairs = []
+        for line in self.m_runner_args.toPlainText().splitlines():
+            if line.strip():
+                key, _, flags = line.partition(":")
+                pairs.append((key.strip(), flags.strip()))
+        new = edit_pairs(self, f"Args per runner: {self.m_id.text()}", pairs, "Runner or kind", "Flags",
+                         key_choices=[*self._runner_names(), *RUNNER_KINDS],
+                         hint="Flags for one runner (by name) or every runner of a kind only. They replace the "
+                              "same flags in the model's args.")
+        if new is not None:
+            self.m_runner_args.setPlainText("\n".join(f"{k}: {v.strip()}" for k, v in new))
+
+    def _edit_mcp_args(self) -> None:
+        try:
+            args = shlex.split(self.s_args.text(), posix=True)
+        except ValueError as e:
+            return self._warn_unreadable("Arguments", e)
+        new = edit_args(self, f"Arguments: {self.s_name.text()}", args,
+                        "One flag per row, with its value; a row without a flag is a plain argument. "
+                        "${workspace} is replaced by the open folder.")
+        if new is not None:
+            self.s_args.setText(shlex.join(new))
+
+    def _edit_text_pairs(self, box: QPlainTextEdit, sep: str, title: str, key_label: str, value_label: str) -> None:
+        new = edit_pairs(self, title, list(_pairs(box.toPlainText(), sep).items()), key_label, value_label)
+        if new is not None:
+            joiner = "=" if sep == "=" else ": "
+            box.setPlainText("\n".join(f"{k}{joiner}{v}" for k, v in new))
+
+    def _edit_runner_cell_args(self, text: str) -> str | None:
+        try:
+            args = shlex.split(text)
+        except ValueError as e:
+            self._warn_unreadable("Extra args", e)
+            return None
+        new = edit_args(self, "Runner's extra args", args)
+        return None if new is None else shlex.join(new)
+
+    def _edit_runner_cell_env(self, text: str) -> str | None:
+        env = _parse_env(text)
+        if env is None:
+            QMessageBox.warning(self, "Environment", "Can't read the current value: it should be NAME=value words.")
+            return None
+        new = edit_pairs(self, "Runner's environment", list(env.items()), "Name", "Value",
+                         hint="Environment variables for this runner's llama-server (this system's).")
+        return None if new is None else shlex.join(f"{k}={v}" for k, v in new)
 
     def runner_values(self) -> dict[str, dict]:
         out = {}

@@ -373,7 +373,11 @@ HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages
     linux: ../runners-linux     # WSL beside Windows: its own builds
     default: ../runners         # anything not listed
   ```
-  Options › Harness shows and edits this system's value only.
+  Options › Harness shows and edits this system's value only. Fields that hold several values (runner
+  lists, llama-server args, args per runner, a runner's args and environment, MCP arguments, environment
+  and headers, background model names, the llama-server command) have a **…** button that opens them in
+  a window, one value or flag per row (add, remove, reorder; runner names from a list). In the Runners
+  table it appears when a cell is being edited (double-click).
 - `config/models.yaml`: the registry. Each model has a Hugging Face `repo` + `file` (+ optional `mmproj` for
   vision and audio), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
   `runner` picks the llama-server build that runs it (below); `llama_server` (optional, may differ per system)
