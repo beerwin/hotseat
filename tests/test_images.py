@@ -230,6 +230,12 @@ def test_cli_runs_directly_without_a_harness(tmp_path):
     assert run.exit_code == 0, run.output
     assert "running sd-cli directly" in run.output and "seed 3" in run.output
     assert out.read_bytes().startswith(b"\x89PNG") and len(list((tmp_path / "pictures").iterdir())) == 1
+    run = CliRunner().invoke(app, ["image", "turbo", "a fox", "--guidance", "2.5", "--negative", "trees",
+                                   "-o", str(out), "-c", str(cfg_file)])
+    args = json.loads(out.read_bytes()[4:])
+    assert args[args.index("--cfg-scale") + 1] == "2.5" and args[args.index("-n") + 1] == "trees"
+    run = CliRunner().invoke(app, ["image", "turbo", "a fox", "--negative", "trees", "-c", str(cfg_file)])
+    assert "note: negative prompt not used" in run.output          # guidance 1
     run = CliRunner().invoke(app, ["image", "turbo", "fail", "-c", str(cfg_file)])
     assert run.exit_code == 1
 

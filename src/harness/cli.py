@@ -110,6 +110,8 @@ def make_image(
     size: Optional[str] = typer.Option(None, help="WIDTHxHEIGHT (default: the model's)."),
     steps: Optional[int] = typer.Option(None, help="Sampling steps (default: the model's)."),
     seed: Optional[int] = typer.Option(None, help="Seed (default: random; printed)."),
+    guidance: Optional[float] = typer.Option(None, help="Guidance, cfg scale (default: the model's). Above 1 "
+                                             "follows the prompt more closely and uses negative prompts; ~2x slower."),
     n: int = typer.Option(1, "-n", help="Number of pictures."),
     negative: Optional[str] = typer.Option(None, help="What the picture should not show (default: the model's "
                                            "own; \"\" for none). Only models run with guidance above 1 use it."),
@@ -126,7 +128,8 @@ def make_image(
     cfg = _config(config)
     body = {"model": model, "prompt": prompt, "n": n, "fast": fast, **({"negative_prompt": negative} if negative is not None else {}),
             "response_format": "url", **({"size": size} if size else {}), **({"steps": steps} if steps else {}),
-            **({"seed": seed} if seed is not None else {}), **({"runner": runner} if runner else {})}
+            **({"seed": seed} if seed is not None else {}), **({"runner": runner} if runner else {}),
+            **({"cfg_scale": guidance} if guidance is not None else {})}
     base = url or f"http://{cfg.host}:{cfg.port}"
     try:
         r = httpx.post(base + "/v1/images/generations", json=body, timeout=httpx.Timeout(10, read=None))
