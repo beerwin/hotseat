@@ -293,7 +293,7 @@ def runners_check(config: Optional[Path] = ConfigOpt):
 
 @runners_app.command("install")
 def runners_install(
-    kind: str = typer.Argument(..., help="llama.cpp or ik_llama.cpp"),
+    kind: str = typer.Argument(..., help="llama.cpp, ik_llama.cpp or llamafile"),
     tag: str = typer.Option("latest", help="A release tag (e.g. b13171) for projects that publish builds; "
                                            "a branch, tag or commit for ones built from source."),
     build: Optional[str] = typer.Option(None, help="Which build: a release's (e.g. win-cuda-12.4-x64, win-vulkan-x64) "

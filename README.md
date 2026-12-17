@@ -48,8 +48,13 @@ uv run hotseat gui            # the desktop client, in another terminal (it star
 Then point a client at it: `scripts/claude-local.sh` (or `scripts\claude-local.cmd` on Windows) starts
 Claude Code on it, and any OpenAI-compatible tool can use `http://127.0.0.1:8642/v1` with the model
 `auto`. Without llama.cpp from a package manager, `uv run hotseat runners install llama.cpp` downloads
-an official release build into `runners/` instead (it lists the builds for your system; add
-`--build <name>` to pick one).
+an official release build into `runners/` instead; see [Installing runners](#installing-runners).
+
+> [!WARNING]
+> Hotseat downloads and runs what you tell it to: model files from Hugging Face and llama-server
+> programs (runners) from GitHub, or built from their source. **Choosing and vetting them is your own
+> responsibility**, as are their licenses. See [Adding models](#adding-models) and
+> [Installing runners](#installing-runners).
 
 **Your settings are yours.** `config/` is not tracked by git: the first run writes it from
 `src/hotseat/defaults/`, and every change from the Options window or the `hotseat` commands goes
@@ -77,6 +82,16 @@ bigger one, lower the MoE models' `--n-cpu-moe` (expert layers kept in system RA
 Models edits all of it, and `scripts/bench.py` measures a model through the running Hotseat.
 
 ## Adding models
+
+> [!WARNING]
+> **Choosing and vetting model files is your own responsibility.** Hotseat downloads whatever repository
+> and file you name and does not check who published it or what is in it. Model files are data, but
+> they are read by native code (llama.cpp, stable-diffusion.cpp), and a crafted file can exploit a bug
+> in a reader; a model can also be fine-tuned to give wrong or harmful answers, or to misuse the tools
+> it is given. Prefer the model's original publisher or well-known quantizers, check the model card, and
+> prefer `.gguf` and `.safetensors` to `.ckpt` (a Python pickle format, which can carry code for tools
+> that load it with Python). Each model has its own license (on its Hugging Face page), and some limit
+> commercial use.
 
 ### From the list
 
@@ -145,7 +160,8 @@ Image models are listed in `config/images.yaml` and run with stable-diffusion.cp
 [Image models](#image-models). stable-diffusion.cpp runs models that come as one checkpoint file
 (Stable Diffusion 1.x, 2.x, SDXL and their fine-tunes, as `.safetensors`, `.ckpt` or `.gguf`). Download
 the file (`uv run hf download <owner>/<repo> <file> --local-dir models/<owner>__<repo>`, or from wherever it
-is published) and add it in Options › Image generators › Add, or in `images.yaml`:
+is published; [vetting it is up to you](#adding-models)) and add it in Options › Image generators › Add,
+or in `images.yaml`:
 
 ```yaml
 models:
@@ -163,6 +179,102 @@ models:
 
 The model page usually gives its size, steps, guidance and sampler. `images.yaml` is read for every
 picture, so no restart is needed; `uv run hotseat images` says whether its files are present.
+
+## Installing runners
+
+A runner is one llama-server program: Hotseat starts it for each model. It needs at least one: a
+llama.cpp from a package manager on PATH (`winget install ggml.llamacpp`, `brew install llama.cpp`), or
+one installed into `runners/` with `hotseat runners install` (or Options › Runners › Download or build…).
+Image models use stable-diffusion.cpp's `sd-cli` instead, installed by hand (see [Image models](#image-models)).
+
+> [!WARNING]
+> **Choosing and vetting runners is your own responsibility.** A runner is a program that runs with
+> your user's rights. Hotseat only takes builds from each project's official GitHub repository and
+> checks the SHA-256 GitHub publishes for each file, which shows the download arrived intact, not that
+> the program is safe. Building from source runs the project's own build scripts and compiler on your
+> machine, and a `--patch` you add changes the code that runs. A program you pick yourself (Options ›
+> Runners › Choose program…) is run as it is, with no check at all. Hotseat's authors don't review or
+> vouch for any of them.
+
+### Download an official build
+
+llama.cpp publishes builds for Windows, Linux and macOS with every release. Without `--build`, the
+command lists the builds of the latest release for this system:
+
+```sh
+uv run hotseat runners install llama.cpp
+#   llama.cpp: official release b13412 of ggml-org/llama.cpp
+#   download b13412, one of:
+#     win-cpu-x64  win-cuda-12.4-x64  win-cuda-13.5-x64  win-vulkan-x64  ...
+uv run hotseat runners install llama.cpp --build win-vulkan-x64
+uv run hotseat runners install llama.cpp --tag b13171 --build win-cuda-12.4-x64   # an older release
+```
+
+| build | for |
+|---|---|
+| `vulkan` | any recent GPU (NVIDIA, AMD, Intel); the safe first choice |
+| `cuda-12.x` | NVIDIA; the one for older cards (CUDA 13 dropped Maxwell, Pascal and Volta) |
+| `cuda-13.x` | NVIDIA, Turing (RTX 20) and newer |
+| `rocm`, `sycl`, `openvino` | AMD (ROCm), Intel (SYCL, OpenVINO) |
+| `cpu` (Windows), `x64` (Linux) | no GPU |
+| `macos-arm64` | Apple silicon, with Metal |
+
+The build is unpacked into `runners/<name>` (default name `<project>-<build number>-<backend>`, e.g.
+`llama.cpp-b13412-vulkan`; `--name` sets another), with the CUDA runtime it needs, and added to
+`config/hotseat.yaml`. [llamafile](https://github.com/mozilla-ai/llamafile) works the same way
+(`hotseat runners install llamafile`, builds `full` or `thin`).
+
+### Build from source
+
+A project that publishes no builds for this system is built from its official source instead:
+[ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (faster CPU and hybrid MoE kernels) on every
+system. The source is downloaded as an archive (no git needed) into `build/src`, compiled for this CPU,
+and installed into `runners/<name>` with a `build-info.json` recording the commit, build type and patches.
+
+```sh
+uv run hotseat runners install ik_llama.cpp                      # the commit it would build, and the builds
+uv run hotseat runners install ik_llama.cpp --build cpu
+uv run hotseat runners install ik_llama.cpp --build cpu --tag <commit or branch> --patch my.patch
+```
+
+What the build needs:
+
+- **Windows:** nothing installed. The first build downloads portable GCC (WinLibs), CMake and Ninja into
+  `build/tools` (about 330 MB, 1.5 GB unpacked; no administrator rights). Only `cpu` builds.
+- **Linux:** a C/C++ compiler (`sudo apt install build-essential`, or your distribution's). The
+  system's CMake is used if it has one; otherwise portable CMake and Ninja are downloaded into
+  `build/tools` (about 60 MB, no root needed). `cuda` builds are offered
+  when `nvcc` (the CUDA toolkit) is on PATH, `vulkan` when `glslc` (the Vulkan SDK) is.
+- **macOS:** Xcode's command line tools (`xcode-select --install`) and CMake (`brew install cmake`);
+  CPU builds include Metal.
+
+A build takes a few minutes (much longer on a slow disk, such as WSL reading a Windows drive), runs at
+low priority and can be cancelled; the compiler's output goes to `build/logs/<name>-<system>.log`.
+`patches/` holds the patches the author uses, with notes on what each does.
+
+To build again later: `uv run hotseat runners rebuild <runner>` (the same commit, in place) or
+`--latest` (the newest source, as a new runner; the models using the old one move to it).
+
+A llama-server you built yourself, or got elsewhere: Options › Runners › Add, then Choose program…, or
+add it to `config/hotseat.yaml` by hand:
+
+```yaml
+runners:
+  my-llama.cpp-cuda:
+    path: /home/me/llama.cpp/build/bin/llama-server     # or {windows: ..., linux: ...}
+```
+
+### Use a runner
+
+- **For every model:** `default_runner: <name>` in `config/hotseat.yaml` (Options: Default runner).
+  Models that name no runner start on it, else on `llama_server` (the one on PATH).
+- **For one model:** `runner: <name>` in its `models.yaml` entry, or a list tried in order
+  (`runner: [ik_llama.cpp-b5461-cpu, llama.cpp-b13412-vulkan]`: the next one when a runner is missing on
+  this system or the model fails to start on it).
+- **Check them:** `uv run hotseat runners list` shows each runner's version and backend and which models
+  use it; `uv run hotseat runners check` shows the flags a runner doesn't know (Hotseat leaves those
+  out); `uv run hotseat runners bench <model> -r <runner> -r <other>` compares speeds.
+- Restart `hotseat serve` to use a new runner. More in [Runners](#runners-llama-server-builds).
 
 ## How a model is chosen
 
@@ -533,7 +645,8 @@ workspace has none; to start from the example:
    It has sd-turbo and SDXL 1.0, run by `stable-diffusion.cpp-b1248-vulkan` (falling back to `-cpu`).
 2. Download those builds from [stable-diffusion.cpp's releases](https://github.com/leejet/stable-diffusion.cpp/releases)
    (`master-1248-c48ce01`, or a newer one) and unpack each into `runners/<name>/`. The example's paths are
-   Windows ones (`sd-cli.exe`); on other systems, change them or add `linux:` / `macos:` values.
+   Windows ones (`sd-cli.exe`); on other systems, change them or add `linux:` / `macos:` values. Vetting
+   these builds is your responsibility, as for [any runner](#installing-runners).
 3. Download the model files into `models/` at the paths `images.yaml` names, for example
    `uv run hf download stabilityai/sd-turbo sd_turbo.safetensors --local-dir models/stabilityai__sd-turbo`
    (and `madebyollin/taesd` for fast pictures). `uv run hotseat images` says which files are missing.
