@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 import yaml
@@ -129,6 +129,17 @@ class Registry:
         return [m for m in self.models.values() if m.role == "main"]
 
 
+def resolve_paths(spec: ModelSpec, base: Path) -> ModelSpec:
+    """A model's relative `path` / `mmproj_path` read from base (the folder of models.yaml), as the
+    other settings' relative paths are."""
+    # A Windows path (D:/...) in a file shared with WSL counts as absolute everywhere: left as it is.
+    update = {f: base / p for f in ("path", "mmproj_path")
+              if (p := getattr(spec, f)) is not None
+              and not p.is_absolute() and not PureWindowsPath(p).is_absolute()}
+    return spec.model_copy(update=update) if update else spec
+
+
 def load_registry(path: str | Path) -> Registry:
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    return Registry([ModelSpec(**m) for m in data.get("models", [])])
+    path = Path(path)
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return Registry([resolve_paths(ModelSpec(**m), path.parent) for m in data.get("models", [])])

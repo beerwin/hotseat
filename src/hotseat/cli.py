@@ -182,7 +182,10 @@ def pull(
         raise typer.BadParameter("give model ids or --all")
     for mid in targets:
         spec = reg.get(mid)
-        typer.echo(f"{mid}: {spec.repo}/{spec.file}" + (f" + {spec.mmproj}" if spec.mmproj else ""))
+        if spec.path is not None:
+            typer.echo(f"{mid}: a file on disk, nothing to download")
+        else:
+            typer.echo(f"{mid}: {spec.repo}/{spec.file}" + (f" + {spec.mmproj}" if spec.mmproj else ""))
         ensure_downloaded(spec, cfg.models_path, allow_download=True)
         typer.echo(f"  -> {expected_files(spec, cfg.models_path).model}")
 

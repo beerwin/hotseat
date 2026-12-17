@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from ..config import HotseatConfig
 from ..downloader import ensure_downloaded, expected_files, is_downloaded, local_dir
-from ..registry import CAPABILITIES, ModelSpec
+from ..registry import CAPABILITIES, ModelSpec, resolve_paths
 from .settings import HOTSEAT_KEYS, Settings, field_kind
 from .mcp_client import ServerConfig, load_servers, parse_import, probe, save_servers
 from .skills import SkillError, create_skill, discover, import_skill
@@ -1362,7 +1362,7 @@ class OptionsDialog(QDialog):
 
     def _spec(self, m: dict) -> ModelSpec | None:
         try:
-            return ModelSpec(**Settings._clean_model(m))
+            return resolve_paths(ModelSpec(**Settings._clean_model(m)), self.settings.models_path.parent)
         except Exception:
             return None
 

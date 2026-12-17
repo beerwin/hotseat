@@ -10,7 +10,8 @@
 #   computes those on the CPU for prompts too, instead of copying them to the GPU for every batch.
 #   -t / -tb: threads for generation / prompts (llama-server picks them if left out).
 # runner: which llama-server build (hotseat.yaml's runners) runs it; a list is tried in order.
-# Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have.
+# Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have (absolute, or
+# relative to this folder).
 
 models:
   - id: router

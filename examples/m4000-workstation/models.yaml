@@ -16,7 +16,8 @@
 #   runner doesn't know are left out. runner_args: {<runner or kind>: [flags]} for one runner only.
 #   vision_runner: the build for requests with images, if not the same.
 # llama_server: this model's own llama-server program instead (the older way), per system if needed.
-# Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have.
+# Use `path:` (and `mmproj_path:`) instead of repo/file for a GGUF you already have (absolute, or
+# relative to this folder).
 
 models:
   - id: router

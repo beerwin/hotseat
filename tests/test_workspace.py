@@ -71,3 +71,22 @@ def test_a_missing_llama_server_says_how_to_get_one(tmp_path):
         assert "hotseat runners install llama.cpp" in str(e)
     else:
         raise AssertionError("expected FileNotFoundError")
+
+
+def test_a_model_file_on_disk_can_be_added(tmp_path, monkeypatch):
+    """README › Adding models: a GGUF you already have, by `path:` relative to config/."""
+    empty = _no_checkout(tmp_path, monkeypatch)
+    assert CliRunner().invoke(cli.app, ["models"]).exit_code == 0       # writes the default config/
+    (empty / "mine").mkdir()
+    (empty / "mine" / "my-model.gguf").write_bytes(b"GGUF")
+    models = empty / "config" / "models.yaml"
+    models.write_text(models.read_text(encoding="utf-8") + (
+        "  - id: my-model\n"
+        "    path: ../mine/my-model.gguf\n"
+        "    capabilities: {chat: 3}\n"), encoding="utf-8")
+    res = CliRunner().invoke(cli.app, ["pull", "my-model"])
+    assert res.exit_code == 0, res.output
+    assert "a file on disk, nothing to download" in res.output and "None" not in res.output
+    listed = CliRunner().invoke(cli.app, ["models"]).output
+    line = next(l for l in listed.splitlines() if l.startswith("my-model"))
+    assert "missing" not in line

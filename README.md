@@ -37,7 +37,7 @@ uv sync --all-extras          # --all-extras adds the desktop client (Qt); leave
 uv run hotseat models
 uv run hotseat runners list   # shows the llama-server it found
 
-# 4. Models: the router (1.2 GB, needed) and one main model
+# 4. Models: the router (1.2 GB, needed) and one main model (any other: see "Adding models")
 uv run hotseat pull router qwen3.5-9b
 
 # 5. Run it
@@ -75,6 +75,94 @@ Set `vram_budget_mb` in `config/hotseat.yaml` a little below your GPU's memory: 
 are never picked. On a smaller GPU, lower a model's `-ngl` (layers on the GPU) in `models.yaml`; on a
 bigger one, lower the MoE models' `--n-cpu-moe` (expert layers kept in system RAM) or drop it. Options ›
 Models edits all of it, and `scripts/bench.py` measures a model through the running Hotseat.
+
+## Adding models
+
+### From the list
+
+`uv run hotseat models` lists the models in `config/models.yaml` and whether each is downloaded.
+`uv run hotseat pull <id> [<id>…]` downloads them (`--all` for every one) into
+`models/<owner>__<repo>/`, or use Options › Models › Download in the client. Routing only picks
+downloaded models, so a model you haven't pulled is never chosen (unless `auto_download: true`).
+
+### Any GGUF model
+
+Hotseat runs anything llama.cpp runs, as a GGUF file. To add one:
+
+1. **Find it on Hugging Face.** Search for the model name plus "GGUF" (unsloth, bartowski and
+   ggml-org publish most of them). A repository holds the same model at several quantizations: `Q4_K_M`
+   is a good default, `Q5_K_M` / `Q6_K` are closer to the original and bigger, and below `Q4` quality
+   drops quickly. The file size is roughly the memory the weights take.
+2. **Add it to `config/models.yaml`** under `models:`, or with Options › Models › Add (Hugging Face
+   repository and file, the rest of the fields below):
+
+   ```yaml
+     - id: llama-3.1-8b                   # the name you pick it by
+       description: Llama 3.1 8B Instruct, general and tools.
+       repo: bartowski/Meta-Llama-3.1-8B-Instruct-GGUF
+       file: Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf      # 4.9 GB
+       # mmproj: mmproj-F16.gguf           # the vision (or audio) file, if the repository has one
+       ctx: 16384                          # context window to load it with
+       vram_mb: 6500                       # GPU memory it needs, checked against vram_budget_mb
+       capabilities: {chat: 6, tools: 6, reasoning: 4, code: 4}
+       args: [-ngl, 99]                    # extra llama-server flags
+   ```
+
+3. **Download and check it:** `uv run hotseat pull llama-3.1-8b`, then `uv run hotseat models`.
+   `uv run hotseat route "write a sorting function"` shows which model a task would go to.
+4. **Restart `hotseat serve`** (in the client: Restart Hotseat), which reads `models.yaml` at start.
+
+What the fields do:
+
+- **`capabilities`** (0-10 each: `chat`, `code`, `reasoning`, `vision`, `audio`, `tools`) decide
+  routing. A task needing `code` goes to the downloaded model with the highest `code` score that fits.
+  `tools`, `vision` and `audio` are also requirements: a model without a `tools` score never gets a
+  request that has tool definitions (Claude Code always sends them), and `vision` / `audio` need the
+  `mmproj` file. Give a new model scores below the existing ones if you want it only by name.
+- **By name.** Any model can be asked for directly with `"model": "<id>"` (or picked in the client's
+  model box), whatever its scores.
+- **`vram_mb` and `args`.** A model fully on the GPU (`-ngl 99`) needs about its file size plus 1-2 GB
+  for the context. If it doesn't fit, lower `-ngl` (fewer layers on the GPU) or, for an MoE model ("A3B"
+  and the like), keep the experts in system RAM with `--n-cpu-moe 99 --no-op-offload`, as the shipped
+  30B models do; then `vram_mb` is only a few GB. `-ngl 0` runs it on the CPU (`vram_mb: 0`).
+- **Split files** (`…-00001-of-00003.gguf`): name the first part in `file`; `pull` gets all parts.
+- **`runner`** picks a llama-server build when you have several (see [Runners](#runners-llama-server-builds));
+  a model new enough to need a newer llama.cpp than winget's or Homebrew's can name one installed with
+  `hotseat runners install llama.cpp`.
+
+**A file you already have** (downloaded by hand, or by LM Studio): use `path:` instead of `repo`/`file`,
+absolute or relative to `config/`, and `mmproj_path:` for its vision file. `pull` only checks it is there.
+
+**Gated models** (Llama, some Gemma and Mistral releases): accept the license on the model's Hugging Face
+page, create an access token there, and run `uv run hf auth login` once; `pull` then uses it.
+
+**Replacing the router:** the model with `role: router` classifies tasks and answers background calls.
+There is one; it should be small and fast on the CPU (the shipped one is Qwen3.5 2B, `-ngl 0`).
+
+### A new image model
+
+Image models are listed in `config/images.yaml` and run with stable-diffusion.cpp's `sd-cli`; see
+[Image models](#image-models). stable-diffusion.cpp runs models that come as one checkpoint file
+(Stable Diffusion 1.x, 2.x, SDXL and their fine-tunes, as `.safetensors`, `.ckpt` or `.gguf`). Download
+the file (`uv run hf download <owner>/<repo> <file> --local-dir models/<owner>__<repo>`, or from wherever it
+is published) and add it in Options › Image generators › Add, or in `images.yaml`:
+
+```yaml
+models:
+  my-sdxl-finetune:
+    description: An SDXL fine-tune.
+    model: ../models/someone__my-sdxl-finetune/model.safetensors   # relative to config/
+    vae: ../models/madebyollin__sdxl-vae-fp16-fix/sdxl_vae.safetensors   # optional
+    runner: [stable-diffusion.cpp-b1248-vulkan, stable-diffusion.cpp-b1248-cpu]
+    width: 1024
+    height: 1024
+    steps: 20
+    cfg_scale: 6.0
+    sampler: dpm++2m
+```
+
+The model page usually gives its size, steps, guidance and sampler. `images.yaml` is read for every
+picture, so no restart is needed; `uv run hotseat images` says whether its files are present.
 
 ## How a model is chosen
 
