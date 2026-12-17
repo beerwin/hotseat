@@ -12,3 +12,6 @@ dist/
 /build/
 /temp/
 /images/
+
+# Your own settings (examples/ has a worked example; a fresh checkout writes defaults here)
+/config/

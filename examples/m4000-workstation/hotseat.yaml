@@ -1,3 +1,8 @@
+# A worked example: the author's own setup, on a Dell Precision 7810 (2 x Xeon E5-2670 v3, 128 GB RAM,
+# Quadro M4000 8 GB), used on Windows 10 and in WSL. Copy this folder's files into your workspace's
+# config/ to start from it; the runners it names must be installed first (`hotseat runners install`)
+# or removed. See the README's "Notes for this machine" for the measurements behind these choices.
+#
 # Hotseat settings. Relative paths are resolved against this folder.
 
 # Any setting can differ per system: {windows: ..., macos: ..., linux: ..., default: ...}.
@@ -12,48 +17,48 @@ llama_server: llama-server
 # source. Paths are per system.
 runners:
   llama.cpp-b8575-vulkan:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b8575-vulkan/llama-server.exe}
+    path: {windows: ../runners/llama.cpp-b8575-vulkan/llama-server.exe}
     description: llama.cpp b8575, official Vulkan build (copied from winget's ggml.llamacpp package)
   llama.cpp-b13159-vulkan:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b13159-vulkan/llama-server.exe}
+    path: {windows: ../runners/llama.cpp-b13159-vulkan/llama-server.exe}
     description: llama.cpp b13159, official Vulkan build; the first with Qwen3-Omni's audio encoder
   llama.cpp-b13171-cuda-12.4:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}
+    path: {windows: ../runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}
     description: llama.cpp b13171, official CUDA 12.4 build; slower than Vulkan on this card
   # ik_llama.cpp publishes no builds, so it is built here from its source (GCC, for this CPU). On the CPU
   # alone it reads prompts about twice as fast as b8575 and generates as fast or faster (2026-12-14,
   # README), and leaves the GPU free; its vision crashes on Qwen3.5.
   ik_llama.cpp-b5432-cpu:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/ik_llama.cpp-b5432-cpu/llama-server.exe, linux: /mnt/e/SoftwareProjects/llm/local-model-harness/runners-linux/ik_llama.cpp-b5432-cpu/llama-server}
+    path: {windows: ../runners/ik_llama.cpp-b5432-cpu/llama-server.exe, linux: ../runners-linux/ik_llama.cpp-b5432-cpu/llama-server}
     kind: ik_llama.cpp
     # WSL reads models from /mnt/e slowly through mmap (coder load 229 s; read whole: 57 s).
     args: {linux: [--no-mmap]}
     description: ik_llama.cpp b5432 (1052042db), CPU, built here from source for this CPU
   llama.cpp-b13263-cpu:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b13263-cpu/llama-server.exe, linux: /mnt/e/SoftwareProjects/llm/local-model-harness/runners-linux/llama.cpp-b13263-cpu/llama-b13263/llama-server}
+    path: {windows: ../runners/llama.cpp-b13263-cpu/llama-server.exe, linux: ../runners-linux/llama.cpp-b13263-cpu/llama-b13263/llama-server}
     description: llama.cpp b13263, official CPU-only builds (win-cpu-x64, ubuntu-x64)
   llama.cpp-b13263-openvino-2026.5.1:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b13263-openvino-2026.5.1/llama-server.exe}
+    path: {windows: ../runners/llama.cpp-b13263-openvino-2026.5.1/llama-server.exe}
     description: llama.cpp b13263, official win-openvino-2026.5.1-x64 build
   # llamafile: Mozilla's one-file llama.cpp with its own CPU kernels. Its CUDA library needs compute
   # capability 7.5+ (the M4000 is 5.2: it aborts), so it runs on the CPU here.
   llamafile-0.10.7-full:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llamafile-0.10.7-full/llamafile.exe, linux: /mnt/e/SoftwareProjects/llm/local-model-harness/runners-linux/llamafile-0.10.7-full/llamafile}
+    path: {windows: ../runners/llamafile-0.10.7-full/llamafile.exe, linux: ../runners-linux/llamafile-0.10.7-full/llamafile}
     kind: llamafile
     args: [--device, none]
     description: llamafile 0.10.7, official full build, CPU only here
   llama.cpp-b13263-cuda-12.8:
-    path: {linux: /mnt/e/SoftwareProjects/llm/local-model-harness/runners-linux/llama.cpp-b13263-cuda-12.8/llama-b13263/llama-server}
+    path: {linux: ../runners-linux/llama.cpp-b13263-cuda-12.8/llama-b13263/llama-server}
     description: llama.cpp b13263, official ubuntu-cuda-12.8-x64 build
   ik_llama.cpp-b5451-cpu:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/ik_llama.cpp-b5451-cpu/llama-server.exe}
+    path: {windows: ../runners/ik_llama.cpp-b5451-cpu/llama-server.exe}
     kind: ik_llama.cpp
     description: ik_llama.cpp b5451 (30df28a3f), CPU, built here from source for this CPU
   llama.cpp-b13361-cuda-12.4:
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b13361-cuda-12.4/llama-server.exe}
+    path: {windows: ../runners/llama.cpp-b13361-cuda-12.4/llama-server.exe}
     description: llama.cpp b13361, official win-cuda-12.4-x64 build
   ik_llama.cpp-b5451-cpu-pinned:   # patches/ik_llama.cpp/windows-cpu-affinity.patch: generation 16 -> 19 tok/s
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
+    path: {windows: ../runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
     kind: ik_llama.cpp
     # Worker n on the n-th CPU listed: physical cores first (socket 0, socket 1), then their hyper-threads.
     args: {windows: [--cpu-range, "0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47"]}

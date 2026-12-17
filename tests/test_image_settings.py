@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def shipped(tmp_path):
     p = tmp_path / "config" / "images.yaml"
     p.parent.mkdir()
-    shutil.copy(ROOT / "config" / "images.yaml", p)
+    shutil.copy(ROOT / "examples" / "m4000-workstation" / "images.yaml", p)
     return p
 
 
@@ -109,7 +109,7 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
     QApplication.instance() or QApplication([])
     cfg = tmp_path / "config"
     cfg.mkdir()
-    shutil.copy(ROOT / "config" / "images.yaml", cfg / "images.yaml")
+    shutil.copy(ROOT / "examples" / "m4000-workstation" / "images.yaml", cfg / "images.yaml")
     (cfg / "hotseat.yaml").write_text("registry: models.yaml\n", encoding="utf-8")
     (cfg / "models.yaml").write_text("models:\n  - {id: router, role: router, path: r.gguf}\n"
                                      "  - {id: main, path: m.gguf}\n", encoding="utf-8")

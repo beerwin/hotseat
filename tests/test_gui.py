@@ -334,7 +334,7 @@ def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
     from hotseat.registry import load_registry
 
     for name in ("hotseat.yaml", "models.yaml"):
-        sh.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
+        sh.copy(PROJECT_ROOT / "examples" / "m4000-workstation" / name, tmp_path / name)
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
     client = QtCore.QSettings(str(tmp_path / "client.ini"), QtCore.QSettings.IniFormat)

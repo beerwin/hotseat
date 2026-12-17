@@ -50,8 +50,8 @@ def fake_runner(tmp_path: Path) -> Path:
     return p
 
 
-def test_the_shipped_images_yaml_reads():
-    s = load_images(ROOT / "config" / "images.yaml")
+def test_the_example_images_yaml_reads():
+    s = load_images(ROOT / "examples" / "m4000-workstation" / "images.yaml")
     assert {"sd-turbo", "sdxl-1.0"} <= set(s.models)
     for m in s.models.values():
         assert m.runner and all(r in s.runners for r in m.runner), m.id

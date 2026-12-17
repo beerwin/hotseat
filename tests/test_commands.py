@@ -159,7 +159,7 @@ def test_options_tools_tab(tmp_path, qapp):
     from hotseat.config import PROJECT_ROOT
 
     for name in ("hotseat.yaml", "models.yaml"):
-        shutil.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
+        shutil.copy(PROJECT_ROOT / "examples" / "m4000-workstation" / name, tmp_path / name)
     client = QSettings(str(tmp_path / "c.ini"), QSettings.IniFormat)
     fresh = command_settings(client)
     assert fresh.approval == "allowlist" and "git status" in fresh.allowlist and fresh.guard

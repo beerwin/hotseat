@@ -152,7 +152,7 @@ def test_options_mcp_tab(tmp_path, qapp, monkeypatch):
     from test_gui import wait_for
 
     for name in ("hotseat.yaml", "models.yaml"):
-        sh.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
+        sh.copy(PROJECT_ROOT / "examples" / "m4000-workstation" / name, tmp_path / name)
     mcp_path = tmp_path / "client" / "mcp.json"
     dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), mcp_path=mcp_path, workspace=str(tmp_path))
     dlg.show()
