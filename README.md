@@ -59,8 +59,8 @@ an official release build into `runners/` instead; see [Installing runners](#ins
 **Your settings are yours.** `config/` is not tracked by git: the first run writes it from
 `src/hotseat/defaults/`, and every change from the Options window or the `hotseat` commands goes
 there. Model files, runners, caches and logs go to folders beside it (`models/`, `runners/`, `cache/`,
-`logs/`), also untracked. [`examples/m4000-workstation/`](examples/m4000-workstation/) is the author's
-own setup (Windows and WSL on a Quadro M4000): copy its `images.yaml` into `config/` to get the image
+`logs/`), also untracked. [`examples/m4000-workstation/`](examples/m4000-workstation/) is the setup of
+the test machine (Windows and WSL): copy its `images.yaml` into `config/` to get the image
 models, or any of its files to start from it.
 
 ### Model sizes
@@ -250,7 +250,7 @@ What the build needs:
 
 A build takes a few minutes (much longer on a slow disk, such as WSL reading a Windows drive), runs at
 low priority and can be cancelled; the compiler's output goes to `build/logs/<name>-<system>.log`.
-`patches/` holds the patches the author uses, with notes on what each does.
+`patches/` holds the patches used on the test machine, with notes on what each does.
 
 To build again later: `uv run hotseat runners rebuild <runner>` (the same commit, in place) or
 `--latest` (the newest source, as a new runner; the models using the old one move to it).
@@ -678,10 +678,10 @@ While a picture is made Hotseat has the machine to itself: it waits for running 
 the main model (as for a model swap; the router stays) and holds other requests until it is done. Each
 picture is one sd-cli run (the model loads in a second or two); its output goes to `logs/images.log`.
 
-| model | size | here (2026-12-16) |
+| model | size | on the test machine (2026-12-16) |
 |---|---|---|
 | `sd-turbo` | 512×512, 1 step | GPU 9 s (6 s fast), CPU 19 s (8 s fast) |
-| `sdxl-1.0` (with the fp16-fixed VAE) | 1024×1024, 20 steps | GPU ~10 min (28 s a step, card at 97-100 C), CPU 41-49 s a step |
+| `sdxl-1.0` (with the fp16-fixed VAE) | 1024×1024, 20 steps | GPU ~10 min (28 s a step), CPU 41-49 s a step |
 
 Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture).
 
@@ -818,161 +818,37 @@ and sees, entirely on the GPU, used when picked by name (`gemma-4-e4b`) or when 
 Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware; `scripts/bench.py` measures a model through
 the running Hotseat, and `llama-bench` (shipped with llama.cpp) compares raw settings quickly.
 
-## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
+## Notes from a test machine
 
-The author's machine, a Dell Precision 7810 (2 × Xeon E5-2670 v3, 24 cores; 128 GB RAM; Quadro M4000
-8 GB, Maxwell), on Windows 10 and WSL. Its settings are in
-[`examples/m4000-workstation/`](examples/m4000-workstation/); the measurements behind them follow.
+Hotseat is tested on an older workstation: two server CPUs with 24 cores in all, 128 GB of RAM and an
+8 GB GPU of an older generation, on Windows and in WSL. Its settings, with the measurements behind them,
+are in [`examples/m4000-workstation/`](examples/m4000-workstation/). What it showed that may help on
+other machines:
 
-- **Runners.** The coder and the 35B run on ik_llama.cpp's CPU build (`ik_llama.cpp-b5432-cpu`, built here
-  from source; about twice winget's prompt speed, tables below), the 35B's image requests and the 9B and router on the
-  llama.cpp b8575 (`llama.cpp-b8575-vulkan`, Vulkan; first installed with winget), and Qwen3-Omni and Gemma on
-  `llama.cpp-b13159-vulkan`, the first build with Qwen3-Omni's audio encoder; b8575 runs the rest 20-25%
-  faster than b13159. Runners compared with `hotseat runners bench` (2026-12-12, tok/s, prompt /
-  generation, one run each, the GPU warm; the ik rows are Thireus's MSVC builds of ik b5849, which the
-  build from source replaced):
-
-  | runner | coder 3k | coder 15k | 35B 3k | 35B 15k |
-  |---|---|---|---|---|
-  | b8575 Vulkan (winget) | 75 / 11.6 | 43 / 8.7 | 82 / 13.2 | 60 / 9.9 |
-  | b13171 CUDA 12.4 (official) | 48 / 11.1 | | 77 / 13.9 | |
-  | ik_llama.cpp b5849, CPU only | **166 / 20.6** | **86 / 13.6** | 168 / 14.7 | 125 / **15.8** |
-  | ik_llama.cpp b5849, CUDA, experts on the CPU (`-op -1,0`) | 107 / 11.1 | 81 / 5.2 | **201 / 15.0** | **153** / 12.4 |
-  | ik_llama.cpp b5849, CUDA, default offload | 76 / 10.9 | | | |
-
-  Again on 2026-12-14 (3k prompts), with the build from source and the other official builds:
-
-  | runner | coder | 35B |
-  |---|---|---|
-  | b8575 Vulkan (winget) | 76-82 / 10.9-13.4 | 82 / 13.4 |
-  | ik_llama.cpp b5432 (1052042db), CPU, built here | **165 / 15.8** | **150 / 12.1** |
-  | ik_llama.cpp b5849, CPU (Thireus's build) | 163-173 / 20.5-21.2 | 165 / 17.5 |
-  | llama.cpp b13263, CPU only (official) | 57 / 11.3 | 90 / 12.0 |
-  | llama.cpp b13263, OpenVINO (official) | 51 / 0.9, load 235 s | |
-  | llamafile 0.10.7, CPU (`--device none`) | 56 / 9.3 | 69 / 8.8 |
-
-  The build from source reads prompts as fast as Thireus's but generates about a quarter slower. Thireus's
-  build comes from Thireus's fork (467 commits not in ik's main branch, 50 of main's missing) and is
-  compiled with MSVC and LLVM's OpenMP, so it is a different program; only official sources are used here.
-
-  **Qwen4-35B-A3B** (trial, 2026-12-16; `qwen4-35b-a3b`, picked by name only): unsloth's UD-Q4_K_M is two
-  files (36 GB, the second an 11.5 GB n-gram table; `hotseat pull` fetches every part of a split GGUF). It
-  runs on ik_llama.cpp b5451 (built from main the same day, with its Qwen4 kernels) on the CPU, and on
-  llama.cpp CUDA b13171 for images (ik's vision fails an assert on its image tokens). 3k prompt, tok/s:
-
-  | runner | prompt / generation |
-  |---|---|
-  | ik_llama.cpp b5451, CPU, pinned (`ik_llama.cpp-b5451-cpu-pinned`, the entry) | 83-151 / **10.7-12.5** (6 runs) |
-  | ik_llama.cpp b5451, CPU, `-t 12` | 55-148 / 7.7-12.0 (runs land at ~11 or ~7.8) |
-  | same, `-t 24` | 114-142 / 8.4-10.0 |
-  | same, MTP depth 2 + `-mtprot iq4_ks` | 124 / 10.6 |
-  | same, MTP depth 1 / 2 / 3 | 103-113 / 3.9-7.7 |
-  | llama.cpp CUDA b13171 (b13361 the same), attention on the GPU | 73 / 12.0 |
-  | same, MTP depth 2 (`--spec-type draft-mtp --spec-draft-n-max 2`) | 68 / **16.3** |
-  | llama.cpp b13263, CPU, MTP depth 2 | 59 / 9.9 |
-  | llama.cpp b13159, Vulkan, MTP depth 2 | 37 / 7.8 |
-
-  Multi-token prediction (built into every Qwen4 GGUF) is accepted 50-75% of the time, but on the CPU each
-  guessed token wakes another 8 of the 256 experts, so checking guesses costs as much as it saves; with
-  the GPU it gains a third. ik without it has the shortest turns (a 3k prompt and 300 tokens: 51 s, CUDA
-  with MTP 62 s), but the Qwen3.5 35B is still faster here (45 s). ik b5451 runs the coder and the 35B
-  as fast as b5432 (170 / 16 and 189 / 12).
-
-  **Threads and pinning** (2026-12-16, Windows; two sockets, CPUs 0-23 and 24-47, hyper-thread pairs
-  (0,1), (2,3)…). Generation reads memory, so thread count barely matters for the coder (15-16 tok/s from
-  8 to 24 threads) and 48, every hyper-thread, collapses it to 3.2; Qwen4 does best with 12 (more to
-  synchronize per token). Pinning the whole process to one socket gained the coder 9% in generation and
-  cost 40% in prompts. ik_llama.cpp pins its worker threads only on Linux, so
-  `patches/ik_llama.cpp/windows-cpu-affinity.patch` adds it on Windows, limited to generation
-  (`GGML_PIN_MAX_THREADS`: pinning prompt batches too made Qwen4's prompts 4x slower). With one thread per
-  physical core, the coder generates **19.2** tok/s instead of 16.2 (three runs each, 18.7-19.5), prompts
-  unchanged; Qwen4 11.8 instead of 11.0, within its noise. The coder runs on that build
-  (`ik_llama.cpp-b5451-cpu-pinned`).
-
-  More pairings (2026-12-16, Windows, 3 runs each, tok/s prompt / generation; `logs/e2e/runners-bench-untested.jsonl`):
-
-  | model | runner | prompt / generation |
-  |---|---|---|
-  | router | **ik b5451 pinned** (now used) | **385-394 / 35-37** |
-  | | ik b5451 | 261-271 / 26-28 |
-  | | llama.cpp b13263 CPU | 228-270 / 29-30 |
-  | | b8575 Vulkan (before) | 114-135 / 25 |
-  | Qwen3.5 35B | **ik b5451 pinned** (now used) | 189-194 / **17.1-17.9** |
-  | | ik b5451 | 190-193 / 12.5-14.3 |
-  | | ik b5432 (before) | 189-194 / 11.8-13.7 |
-  | Qwen3-Omni | **CUDA b13361** (now used) | 49-72 / 11.5-12.1 |
-  | | b13159 Vulkan (before) | 56 / 11.0-11.5 |
-  | Gemma 4 E4B | **CUDA b13361** (now used) | 137-196 / 7-8 (card at 94-98 C) |
-  | | b13159 Vulkan (before) | 78-84 / 5.8 (one cool run: 18.5) |
-  | Qwen3.5 9B | b8575 Vulkan (kept) | one cool run 27 / 13.9, then 22-24 / 4 |
-  | | CUDA b13361 | 19-40 / 2.1-2.3 |
-
-  The 9B and Gemma, fully on the GPU, ran with the card at its 98 C limit and its base clock, so their
-  generation numbers are mostly the heat; Omni and Gemma hear the same on CUDA as on Vulkan.
-
-  Measured in WSL (2026-12-14; 24 of the 48 logical CPUs, prompt of ~3k tokens, tok/s prompt / generation,
-  load in s):
-
-  | runner (Linux build) | coder | 35B |
-  |---|---|---|
-  | ik_llama.cpp b5432, CPU (`--no-mmap`) | 52 / 17.1, load 57 | 50 / 14.4, load 61 |
-  | llama.cpp b13263, CPU | 31 / 9.0 | |
-  | llama.cpp b13263, CUDA 12.8 (attention on the M4000) | 45 / 8.9 | 72 / 6.6 |
-  | llamafile 0.10.7, CPU (`--device none`) | 18 / 6.7 | |
-
-  ik's CPU kernels win again, and in WSL it generates faster than any Windows runner did (13 tok/s). With
-  mmap, reading the models from `/mnt/e` took about 4 minutes per load (ik: 229 s; llama.cpp's
-  `--load-mode none` didn't help it), so ik runs with `--no-mmap` there. llamafile's CUDA library needs
-  compute capability 7.5+ and aborts on the M4000; in WSL it must be started through `sh`, or WSL hands
-  the file (which also starts like a Windows program) to Windows, where Linux paths don't exist.
-
-  Other runners considered (2026-12-14): llama.cpp's official CPU-only and OpenVINO builds and llamafile
-  0.10.7 fit (llama-server's flags and API); the Windows builds are downloaded but not measured yet. OpenVINO's llama.cpp
-  backend is validated mainly on Intel Core Ultra laptops, not Xeons. KoboldCpp (and its fork croco.cpp)
-  runs the same llama.cpp engine behind its own command line, so it would add no speed; mistral.rs has
-  only a CPU build for Windows; KTransformers, fastllm, vLLM, SGLang and ExLlama need Linux, a newer GPU or
-  AVX-512/AMX.
-
-  ik's CPU kernels for these quantizations beat the M4000 even for attention, and with the CPU build the GPU
-  stays idle and cool (it reached 91 C during the GPU runs; generation then drops). `-rtr` made no
-  difference. ik's vision crashes on Qwen3.5 ("Failed to sample token" after any image), hence
-  `vision_runner: default`. Tool calls (OpenAI and Anthropic), KV cache save and restore and the coder's
-  n-gram speculation work on ik. CUDA 13 builds of llama.cpp no longer support Maxwell (sm_52).
-  Qwen3-Omni on the GPU: an 11 s speech clip in ~9 s, a 10 s video (5 frames and its sound) in ~45-60 s.
-- **Speculative decoding.** The coder uses `--spec-type ngram-mod`: when its answer repeats text already
-  in the chat, it checks a run of guessed tokens in one step (rewriting a 180-line file: 200 s -> 102 s,
-  identical output; prose unaffected). The 35B can't on b8575 (recurrent layers), and b13159, which can,
-  reads prompts ~29% slower. Tried without gain: `--numa distribute`, `-t 12`, b13159's `--moe-cache-mib`.
-- **GPU temperature.** The M4000's fan already runs at 100% under load and the card reached 97 C (it slows
-  down at 99 C, targets 81 C) while Gemma kept it fully busy; generation fell from 19 to 4-5 tok/s. A hot card
-  runs at lower clocks, so each GPU step takes longer, which also brings steps closer to the 2 s watchdog.
-
-- **GPU watchdog (TDR).** Windows resets the GPU if a single dispatch runs longer than 2 s, and llama-server
-  dies with it (Event Viewer → System, event 4101 from "Display"). Long prompts with the default batch size
-  did that on the M4000, so GPU models use a smaller physical batch (`-ub 128` for the 9B, `-ub 512` for the
-  MoE models: a prompt step's attention work grows with the context before it, and a 1024-token step at
-  ~28k tokens crashed the 35B; 512 is as fast). Encoding images did it too
-  (a 4-screenshot request crashed the 35B), so the vision models encode images on the CPU
-  (`--no-mmproj-offload`); four screenshots then take about a minute. If a backend crashes,
-  Hotseat waits for it to exit (Windows error reporting holds a crashing process for a few seconds),
-  returns its exit code, a hint and the end of its log, and the next request starts it again. The lasting
-  fix is a longer watchdog (`TdrDelay` in `HKLM\System\CurrentControlSet\Control\GraphicsDrivers`, a
-  reboot, and administrator rights), which this project doesn't change for you.
-- **Speed on b8575** (`scripts/bench.py`, prompt speed at ~3k / ~15k tokens; see Runners above for ik):
-
-  | model | load | generation | prompt 3k | prompt 15k | VRAM |
-  |---|---|---|---|---|---|
-  | qwen3.5-35b-a3b | 17 s | 10 tok/s | 78 tok/s | 57 tok/s | ~5.5 GB |
-  | qwen3-coder-30b-a3b | 12 s | 10 tok/s | 72 tok/s | 40 tok/s | ~4.7 GB |
-  | qwen3.5-9b | 11 s | 11 tok/s | 26 tok/s | 21 tok/s | ~7 GB |
-
-  Vulkan on Maxwell has no fp16 or matrix cores, so the 24 CPU cores beat the GPU on the MoE experts.
-  `--no-op-offload` keeps them on the CPU for prompts too: without it llama.cpp copies the expert
-  weights over PCIe for every batch, and prompts ran at 18 tok/s instead of 72. Claude Code's first
-  request is a ~15k-token prompt, so it takes 4–6 minutes on the MoE models; later turns reuse the cache.
-- **Thinking.** Qwen3.5 models think before answering by default. The router has `--reasoning off`. For a
-  main model, add `--reasoning off` to its `args`, or send `"chat_template_kwargs": {"enable_thinking": false}`
-  per request.
+- **MoE models on a small GPU.** Keep the expert weights in system RAM (`--n-cpu-moe 99`) and attention
+  and the KV cache on the GPU, and add `--no-op-offload`: without it llama.cpp copies the experts to the
+  GPU for every prompt batch, and prompts ran 4 times slower. On a GPU without fast fp16, the CPU cores
+  did the experts' work faster than the GPU.
+- **ik_llama.cpp on the CPU** read prompts about twice as fast as llama.cpp for the MoE models, generated
+  as fast or faster, and left the GPU free. Its vision support failed on some models, which is what
+  `vision_runner` is for. `hotseat runners bench` compares runners on your own machine.
+- **Threads.** Generation is limited by memory speed: 8 to 24 threads made little difference, and using
+  every hyper-thread made it much slower. One thread per physical core for generation (`-t`), more for
+  prompts (`-tb`). On a two-socket machine, keeping the generation threads on separate cores helped
+  (`patches/ik_llama.cpp/windows-cpu-affinity.patch`, for Windows).
+- **Speculative decoding.** `--spec-type ngram-mod` checks guessed tokens copied from the chat, which
+  halved the time to rewrite a file, with identical output. Multi-token prediction (Qwen4) helped with
+  the GPU and cost time on the CPU.
+- **WSL** reads models on a Windows drive slowly through mmap: `--no-mmap` made loads 4 times faster.
+- **Windows GPU resets.** Windows resets a GPU when one step takes longer than 2 s (TDR; Event Viewer
+  shows event 4101), and llama-server dies with it. On a slow GPU, a smaller physical batch (`-ub 128` or
+  `-ub 512`) and encoding images on the CPU (`--no-mmproj-offload`) avoid it. Hotseat reports the crash
+  with the end of the model's log and starts the model again on the next request.
+- **Claude Code's first request** is a prompt of about 15k tokens, which takes minutes on a CPU-bound
+  model; later turns reuse the cache.
+- **Thinking.** Qwen3.5 models think before answering by default. The router has `--reasoning off`. For
+  a main model, add `--reasoning off` to its `args`, or send `"chat_template_kwargs": {"enable_thinking":
+  false}` per request.
 
 ## Development
 

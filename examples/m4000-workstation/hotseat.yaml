@@ -1,7 +1,8 @@
 # A worked example: the author's own setup, on a Dell Precision 7810 (2 x Xeon E5-2670 v3, 128 GB RAM,
 # Quadro M4000 8 GB), used on Windows 10 and in WSL. Copy this folder's files into your workspace's
 # config/ to start from it; the runners it names must be installed first (`hotseat runners install`)
-# or removed. See the README's "Notes for this machine" for the measurements behind these choices.
+# or removed. The comments in these files give the measurements behind the choices; the README's
+# "Notes from a test machine" sums them up.
 #
 # Hotseat settings. Relative paths are resolved against this folder.
 
