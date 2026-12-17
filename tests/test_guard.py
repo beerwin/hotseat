@@ -4,7 +4,7 @@ import base64
 
 import pytest
 
-from harness.client.guard import COMMON_PREFIXES, check
+from hotseat.client.guard import COMMON_PREFIXES, check
 
 BLOCKED = [
     # deleting
@@ -112,7 +112,7 @@ def test_common_prefixes_pass_the_check():
 
 # ------------------------------------------------------------------------------- file changes
 
-from harness.client.guard import check_mcp, check_write  # noqa: E402
+from hotseat.client.guard import check_mcp, check_write  # noqa: E402
 
 
 @pytest.mark.parametrize("path,old,new", [
@@ -288,7 +288,7 @@ def test_mcp_paths_inside_a_home_folder(tmp_path):
 
 # ------------------------------------------------------------------------------- code in any script
 
-SCRATCH = ".harness/tmp/"
+SCRATCH = ".hotseat/tmp/"
 
 
 @pytest.mark.parametrize("name,code", [
@@ -329,7 +329,7 @@ SCRATCH = ".harness/tmp/"
 def test_dangerous_code_in_any_script_is_blocked(name, code, where, tmp_path):
     v = check_write(where + name, None, code, tmp_path)
     from pathlib import Path
-    from harness.client.guard import _SCRIPT_EXT
+    from hotseat.client.guard import _SCRIPT_EXT
     if where == SCRATCH or Path(name).suffix in _SCRIPT_EXT or name == "noext":   # scripts: refused
         assert v.block, f"{where}{name}: {v}"
     else:                                     # the project's own code: the same findings ask instead
@@ -353,8 +353,8 @@ def test_risky_code_asks(name, code, reason, tmp_path):
     ("check.py", "import re, json\nfrom pathlib import Path\nhtml = Path('index.html').read_text()\n"
                  "print(len(re.compile(r'<svg').findall(html)), json.load(open('package.json')))\n"),
     ("shot.py", "import subprocess\nsubprocess.run(['C:/Program Files/Google/Chrome/Application/chrome.exe', "
-                "'--headless', '--screenshot=.harness/tmp/shot.png', 'file:///E:/p/index.html'])\n"),
-    ("clean.py", "import shutil\nshutil.rmtree('.harness/tmp/out', ignore_errors=True)\n"),
+                "'--headless', '--screenshot=.hotseat/tmp/shot.png', 'file:///E:/p/index.html'])\n"),
+    ("clean.py", "import shutil\nshutil.rmtree('.hotseat/tmp/out', ignore_errors=True)\n"),
     ("api.py", "import requests\nprint(requests.get('https://api.github.com/repos/x/y').json()['stars'])\n"),
     ("db.py", "import sqlite3\nc = sqlite3.connect('app.db').cursor()\nc.execute('select 1')\n"),
     ("server.js", "const app = require('express')();\napp.post('/save', (req, res) => res.send('ok'));\n"
@@ -363,7 +363,7 @@ def test_risky_code_asks(name, code, reason, tmp_path):
     ("check.ps1", "Get-ChildItem src -Recurse | Select-String 'TODO'\n"),
     ("check.sh", "#!/bin/sh\ngrep -rn TODO src\n"),
     ("run.rb", "puts File.read('README.md').lines.count\n"),
-    ("p.py", "import os\nos.remove('.harness/tmp/out.txt')\n"),
+    ("p.py", "import os\nos.remove('.hotseat/tmp/out.txt')\n"),
 ])
 def test_ordinary_check_scripts_pass_in_the_scratch_folder(name, code, tmp_path):
     v = check_write(SCRATCH + name, None, code, tmp_path)

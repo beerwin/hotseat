@@ -5,9 +5,9 @@ import asyncio
 import httpx
 import pytest
 
-from harness.backend.llama_server import BackendStartError
-from harness.manager import ModelManager
-from harness.registry import ModelSpec
+from hotseat.backend.llama_server import BackendStartError
+from hotseat.manager import ModelManager
+from hotseat.registry import ModelSpec
 
 from conftest import make_config, make_registry
 

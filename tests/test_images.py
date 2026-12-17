@@ -11,10 +11,10 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from harness.api.app import create_app
-from harness.config import PLATFORM
-from harness.images import ImageRequest, command, load_images
-from harness.manager import ModelManager
+from hotseat.api.app import create_app
+from hotseat.config import PLATFORM
+from hotseat.images import ImageRequest, command, load_images
+from hotseat.manager import ModelManager
 
 from conftest import make_config, make_registry
 
@@ -93,7 +93,7 @@ def test_command_line(tmp_path):
 
 
 def test_negative_prompts_only_with_guidance(tmp_path):
-    from harness.images import negative_for
+    from hotseat.images import negative_for
     s = load_images(write_images_yaml(tmp_path, {"cpu": "cpu-sd"}))
     turbo, xl = s.models["turbo"], s.models["xl"]          # guidance 1.0, and the default 7.0
     assert not turbo.uses_negative() and xl.uses_negative() and turbo.uses_negative(2.0)
@@ -198,7 +198,7 @@ async def test_exclusive_unloads_the_main_model_and_holds_the_slot(tmp_path):
 
 @posix_only
 async def test_a_cancelled_picture_stops_sd_cli(tmp_path):
-    from harness.images import generate
+    from hotseat.images import generate
     s = load_images(write_images_yaml(tmp_path, {"fake": str(fake_runner(tmp_path))}))
     task = asyncio.create_task(generate(s, "turbo", ImageRequest(prompt="slow"), out_dir=tmp_path / "out",
                                         work_dir=tmp_path / "work", log_file=tmp_path / "images.log"))
@@ -210,12 +210,12 @@ async def test_a_cancelled_picture_stops_sd_cli(tmp_path):
 
 
 @posix_only
-def test_cli_runs_directly_without_a_harness(tmp_path):
+def test_cli_runs_directly_without_a_hotseat(tmp_path):
     from typer.testing import CliRunner
 
-    from harness.cli import app
+    from hotseat.cli import app
     images = write_images_yaml(tmp_path, {"fake": str(fake_runner(tmp_path))})
-    cfg_file = tmp_path / "harness.yaml"
+    cfg_file = tmp_path / "hotseat.yaml"
     cfg_file.write_text(yaml.safe_dump({
         "images": str(images), "images_dir": str(tmp_path / "pictures"), "models_dir": str(tmp_path / "models"),
         "log_dir": str(tmp_path / "logs"), "temp_dir": str(tmp_path / "temp"), "port": 9,   # nothing listens
@@ -242,7 +242,7 @@ def test_cli_runs_directly_without_a_harness(tmp_path):
 
 @posix_only
 def test_stopping_a_picture_in_the_client_stops_sd_cli(tmp_path, caplog):
-    """PictureJob.cancel asks the harness to cancel by id; it kills sd-cli and the request ends."""
+    """PictureJob.cancel asks Hotseat to cancel by id; it kills sd-cli and the request ends."""
     import logging
     import socket
     import threading
@@ -250,8 +250,8 @@ def test_stopping_a_picture_in_the_client_stops_sd_cli(tmp_path, caplog):
 
     import uvicorn
 
-    from harness.client.agent import Finished
-    from harness.client.pictures import PictureJob
+    from hotseat.client.agent import Finished
+    from hotseat.client.pictures import PictureJob
     images = write_images_yaml(tmp_path, {"fake": str(fake_runner(tmp_path))})
     cfg = make_config(tmp_path, images=images, images_dir=tmp_path / "pictures")
     with socket.socket() as s:
@@ -265,7 +265,7 @@ def test_stopping_a_picture_in_the_client_stops_sd_cli(tmp_path, caplog):
         events = []
         job = PictureJob(f"http://127.0.0.1:{port}", "turbo", "slow")
         worker = threading.Thread(target=job.run, args=(events.append,))
-        with caplog.at_level(logging.INFO, logger="harness.api"):
+        with caplog.at_level(logging.INFO, logger="hotseat.api"):
             worker.start()
             time.sleep(2)
             t0 = time.monotonic()

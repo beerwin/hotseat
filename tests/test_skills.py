@@ -9,11 +9,11 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtCore")
 
-from harness.client.agent import Agent  # noqa: E402
-from harness.client.skills import (  # noqa: E402
+from hotseat.client.agent import Agent  # noqa: E402
+from hotseat.client.skills import (  # noqa: E402
     SkillError, SkillSet, create_skill, discover, import_skill, instructions, read_file,
 )
-from harness.client.workspace import Workspace  # noqa: E402
+from hotseat.client.workspace import Workspace  # noqa: E402
 
 from test_client_core import Script, sse, text_chunk, tool_chunks  # noqa: E402
 from test_gui import qapp  # noqa: E402,F401  (the shared QApplication fixture)
@@ -108,11 +108,11 @@ def test_agent_loads_a_skill(tmp_path):
 
 
 def test_window_slash_and_menu(tmp_path, qapp):
-    from test_gui import FakeHarness, ask, settle, wait_for, window
+    from test_gui import FakeHotseat, ask, settle, wait_for, window
 
     write_skill(tmp_path / "skills", "pdf-forms")
     write_skill(tmp_path / "skills", "secret", description="Off.")
-    fake = FakeHarness(sse(text_chunk("Filled.")))
+    fake = FakeHotseat(sse(text_chunk("Filled.")))
     win, _ = window(tmp_path, fake, qapp)
     win.settings.setValue("skills/disabled", ["secret"])
     win._load_skills()
@@ -136,11 +136,11 @@ def test_options_skills_tab(tmp_path, qapp, monkeypatch):
     from PySide6.QtGui import QDesktopServices
     from PySide6.QtWidgets import QInputDialog, QMessageBox
 
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
-    from harness.config import PROJECT_ROOT
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
+    from hotseat.config import PROJECT_ROOT
 
-    for name in ("harness.yaml", "models.yaml"):
+    for name in ("hotseat.yaml", "models.yaml"):
         shutil.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
     skills = tmp_path / "skills"
     write_skill(skills, "pdf-forms")
@@ -151,7 +151,7 @@ def test_options_skills_tab(tmp_path, qapp, monkeypatch):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: next(answers))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
 
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), client=client, skills_dir=skills)
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), client=client, skills_dir=skills)
     dlg.show_tab("Skills")
     assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "Skills"
     dlg._skill_new()

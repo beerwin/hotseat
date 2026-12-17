@@ -4,7 +4,7 @@ import json
 
 from fastapi.testclient import TestClient
 
-from harness.api.app import create_app
+from hotseat.api.app import create_app
 
 from conftest import make_config
 
@@ -18,9 +18,9 @@ def test_openai_non_stream_and_headers(tmp_path, registry):
         r = c.post("/v1/chat/completions", json={
             "model": "auto", "messages": [{"role": "user", "content": "fix the bug in src/app.py function"}]})
         assert r.status_code == 200
-        assert r.headers["x-harness-model"] == "coder"
-        assert r.headers["x-harness-route"] == "rule:code"
-        assert "best for code" in r.headers["x-harness-reason"]
+        assert r.headers["x-hotseat-model"] == "coder"
+        assert r.headers["x-hotseat-route"] == "rule:code"
+        assert "best for code" in r.headers["x-hotseat-reason"]
         assert r.json()["choices"][0]["message"]["content"].startswith("coder:")
 
 
@@ -34,7 +34,7 @@ def test_openai_stream_passthrough(tmp_path, registry):
         pieces = [json.loads(line[6:])["choices"][0]["delta"]["content"]
                   for line in body.splitlines() if line.startswith("data: {")]
         assert "".join(pieces) == "general: hello"
-        assert c.get("/harness/status").json()["inflight"] == 0
+        assert c.get("/hotseat/status").json()["inflight"] == 0
 
 
 def test_anthropic_messages_and_stream(tmp_path, registry):
@@ -52,8 +52,8 @@ def test_background_call_does_not_touch_main_slot(tmp_path, registry):
     with client(tmp_path, registry) as c:
         r = c.post("/v1/messages", json={"model": "claude-haiku-4-5", "max_tokens": 50,
                                          "messages": [{"role": "user", "content": "title?"}]})
-        assert r.headers["x-harness-model"] == "router"
-        st = c.get("/harness/status").json()
+        assert r.headers["x-hotseat-model"] == "router"
+        st = c.get("/hotseat/status").json()
         assert st["main"] is None and st["router"]["model"] == "router"
 
 
@@ -61,8 +61,8 @@ def test_classifier_through_router_model(tmp_path, registry):
     with client(tmp_path, registry, classifier=True) as c:
         r = c.post("/v1/chat/completions", json={
             "messages": [{"role": "user", "content": "[cap:reasoning] how many weighings find the fake coin?"}]})
-        assert r.headers["x-harness-model"] == "thinker"
-        assert r.headers["x-harness-route"] == "classifier:reasoning"
+        assert r.headers["x-hotseat-model"] == "thinker"
+        assert r.headers["x-hotseat-route"] == "classifier:reasoning"
 
 
 def test_errors_use_client_format(tmp_path, registry):
@@ -83,7 +83,7 @@ def test_models_and_count_tokens(tmp_path, registry):
 
 
 def test_backend_crash_is_reported(tmp_path):
-    from harness.registry import ModelSpec
+    from hotseat.registry import ModelSpec
 
     from conftest import make_registry
 
@@ -97,7 +97,7 @@ def test_backend_crash_is_reported(tmp_path):
 
 
 def test_connection_resets_are_not_logged():
-    from harness.api.app import _quiet_connection_resets
+    from hotseat.api.app import _quiet_connection_resets
 
     class Loop:
         seen = []
@@ -118,12 +118,12 @@ def test_slow_stream_gets_keepalives(tmp_path, registry):
         body = {"model": "general", "max_tokens": 50, "stream": True, "fake_delay": 1.2,
                 "messages": [{"role": "user", "content": "hi"}]}
         with c.stream("POST", "/v1/messages", json=body) as r:
-            assert r.status_code == 200 and r.headers["x-harness-model"] == "general"
+            assert r.status_code == 200 and r.headers["x-hotseat-model"] == "general"
             text = "".join(r.iter_text())
         events = [line[7:] for line in text.splitlines() if line.startswith("event: ")]
         assert events[0] == "ping" and events.count("ping") >= 3
         assert events[events.index("message_start") - 1] == "ping" and events[-1] == "message_stop"
-        assert c.get("/harness/status").json()["inflight"] == 0
+        assert c.get("/hotseat/status").json()["inflight"] == 0
 
         with c.stream("POST", "/v1/chat/completions", json={
                 "model": "general", "stream": True, "fake_delay": 0.7,
@@ -139,11 +139,11 @@ def test_stream_errors_become_events(tmp_path, registry):
                 "messages": [{"role": "user", "content": "hi"}]}) as r:
             text = "".join(r.iter_text())
         assert "event: error" in text and "backend returned 400" in text and "context size" in text
-        assert c.get("/harness/status").json()["inflight"] == 0
+        assert c.get("/hotseat/status").json()["inflight"] == 0
 
 
 def test_stream_crash_becomes_error_event(tmp_path):
-    from harness.registry import ModelSpec
+    from hotseat.registry import ModelSpec
 
     from conftest import make_registry
 
@@ -166,9 +166,9 @@ def test_client_leaving_mid_wait_frees_the_model(tmp_path, registry):
             first = next(r.iter_bytes())
             assert first.startswith(b"event: ping")
         deadline = time.monotonic() + 5
-        while c.get("/harness/status").json()["inflight"] and time.monotonic() < deadline:
+        while c.get("/hotseat/status").json()["inflight"] and time.monotonic() < deadline:
             time.sleep(0.1)
-        assert c.get("/harness/status").json()["inflight"] == 0
+        assert c.get("/hotseat/status").json()["inflight"] == 0
         # and the model still serves the next request
         r = c.post("/v1/messages", json={"model": "general", "max_tokens": 5,
                                          "messages": [{"role": "user", "content": "again"}]})
@@ -177,18 +177,18 @@ def test_client_leaving_mid_wait_frees_the_model(tmp_path, registry):
 
 def test_shutdown_endpoint(tmp_path, registry):
     with client(tmp_path, registry) as c:
-        assert c.post("/harness/shutdown").status_code == 501  # not under `harness serve`
+        assert c.post("/hotseat/shutdown").status_code == 501  # not under `hotseat serve`
 
         class FakeServer:
             should_exit = False
 
         c.app.state.uvicorn_server = FakeServer()
-        assert c.post("/harness/shutdown").json() == {"status": "shutting down"}
+        assert c.post("/hotseat/shutdown").json() == {"status": "shutting down"}
         assert c.app.state.uvicorn_server.should_exit
 
 
 def test_crash_mid_stream_is_reported(tmp_path):
-    from harness.registry import ModelSpec
+    from hotseat.registry import ModelSpec
 
     from conftest import make_registry
 
@@ -201,11 +201,11 @@ def test_crash_mid_stream_is_reported(tmp_path):
         assert '"content": "cra' in text                      # the part that arrived
         assert "crashy backend error: llama-server for crashy exited with code 1." in text
         assert "encoding image slice" in text                  # the end of its log
-        assert c.get("/harness/status").json()["inflight"] == 0
+        assert c.get("/hotseat/status").json()["inflight"] == 0
 
 
 def test_a_slowly_exiting_crash_is_still_reported(tmp_path):
-    from harness.registry import ModelSpec
+    from hotseat.registry import ModelSpec
 
     from conftest import make_registry
 

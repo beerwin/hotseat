@@ -3,12 +3,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness.config import PROJECT_ROOT, load_config
-from harness.registry import ModelSpec, Registry, load_registry
+from hotseat.config import PROJECT_ROOT, load_config
+from hotseat.registry import ModelSpec, Registry, load_registry
 
 
 def test_shipped_config_and_registry_load():
-    cfg = load_config(PROJECT_ROOT / "config" / "harness.yaml")
+    cfg = load_config(PROJECT_ROOT / "config" / "hotseat.yaml")
     reg = load_registry(cfg.registry_path)
     assert reg.router.role == "router"
     assert len(reg.main_models()) >= 2
@@ -44,6 +44,6 @@ def test_args_are_strings():
 
 
 def test_relative_paths_resolve_against_config_dir(tmp_path: Path):
-    (tmp_path / "harness.yaml").write_text("models_dir: sub/models\n")
-    cfg = load_config(tmp_path / "harness.yaml")
+    (tmp_path / "hotseat.yaml").write_text("models_dir: sub/models\n")
+    cfg = load_config(tmp_path / "hotseat.yaml")
     assert cfg.models_path == (tmp_path / "sub" / "models").resolve()

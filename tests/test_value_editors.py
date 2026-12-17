@@ -7,7 +7,7 @@ import pytest
 from PySide6 import QtCore
 from PySide6.QtWidgets import QApplication
 
-from harness.client.value_editors import (
+from hotseat.client.value_editors import (
     TableEditor, group_args, is_flag, join_command, join_list, split_command, split_list, ungroup_args,
 )
 
@@ -64,21 +64,21 @@ def test_the_table_editor_adds_moves_and_removes_rows(qapp):
 
 @pytest.fixture
 def options_dialog(tmp_path, qapp):
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
-    (tmp_path / "harness.yaml").write_text(
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
+    (tmp_path / "hotseat.yaml").write_text(
         "registry: models.yaml\nbackground_model_patterns: [haiku]\n"
         "runners:\n  a: {path: a, args: [-t, '12'], env: {X: '1'}}\n  b: {path: b}\n", encoding="utf-8")
     (tmp_path / "models.yaml").write_text(
         "models:\n  - {id: router, role: router, path: r.gguf, runner: [a], args: [-ngl, '0'],"
         " runner_args: {ik_llama.cpp: [-rtr]}}\n", encoding="utf-8")
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), mcp_path=tmp_path / "mcp.json")
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), mcp_path=tmp_path / "mcp.json")
     yield dlg
     dlg.close()
 
 
 def test_the_buttons_open_editors_and_write_back(options_dialog, monkeypatch):
-    from harness.client import options
+    from hotseat.client import options
     dlg = options_dialog
     seen = {}
 
@@ -110,7 +110,7 @@ def test_the_buttons_open_editors_and_write_back(options_dialog, monkeypatch):
 
 
 def test_every_multi_value_field_has_a_button(options_dialog):
-    from harness.client.options import _EditorRow, _ListEdit, _PathEdit
+    from hotseat.client.options import _EditorRow, _ListEdit, _PathEdit
     dlg = options_dialog
     rows = {r.field for r in dlg.findChildren(_EditorRow)}
     for field in (dlg.m_args, dlg.m_runner, dlg.m_vision_runner, dlg.m_runner_args, dlg.s_args, dlg.s_env,
@@ -125,7 +125,7 @@ def test_every_multi_value_field_has_a_button(options_dialog):
 
 def test_the_runners_table_cell_button_writes_back(options_dialog, qapp, monkeypatch):
     from PySide6.QtWidgets import QToolButton
-    from harness.client import options
+    from hotseat.client import options
     dlg = options_dialog
     monkeypatch.setattr(options, "edit_pairs", lambda parent, title, pairs, *a, **k: [*pairs, ("GGML_PIN_SOFT", "1")])
     t = dlg.r_table

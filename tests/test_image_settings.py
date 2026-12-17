@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.client.image_settings import ImageDoc
-from harness.config import PLATFORM
-from harness.images import load_images
+from hotseat.client.image_settings import ImageDoc
+from hotseat.config import PLATFORM
+from hotseat.images import load_images
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,20 +104,20 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
     pytest.importorskip("PySide6.QtWidgets")
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
     QApplication.instance() or QApplication([])
     cfg = tmp_path / "config"
     cfg.mkdir()
     shutil.copy(ROOT / "config" / "images.yaml", cfg / "images.yaml")
-    (cfg / "harness.yaml").write_text("registry: models.yaml\n", encoding="utf-8")
+    (cfg / "hotseat.yaml").write_text("registry: models.yaml\n", encoding="utf-8")
     (cfg / "models.yaml").write_text("models:\n  - {id: router, role: router, path: r.gguf}\n"
                                      "  - {id: main, path: m.gguf}\n", encoding="utf-8")
     before = (cfg / "images.yaml").read_bytes()
-    dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(cfg / "hotseat.yaml"))
     tab = dlg.images
     titles = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
-    assert titles[:4] == ["Harness", "Models", "Runners", "Image generators"]
+    assert titles[:4] == ["Hotseat", "Models", "Runners", "Image generators"]
     assert tab.table.rowCount() == 2 and tab.table.item(0, 0).text() == "stable-diffusion.cpp-b1248-vulkan"
     steps = load_images(cfg / "images.yaml").models["sd-turbo"].steps       # whatever the file has now
     assert tab.list.count() == 2 and tab.list.item(0).text().startswith(f"sd-turbo  —  512×512, {steps} steps")
@@ -127,7 +127,7 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
     dlg._save()                                            # nothing changed: the file stays as it was
     assert dlg.saved and not dlg.images_changed and (cfg / "images.yaml").read_bytes() == before
 
-    dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(cfg / "hotseat.yaml"))
     tab = dlg.images
     cfg_now = tab.f_cfg.value()                                          # sd-turbo, as the file has it
     tab.f_cfg.setValue(1.0)
@@ -149,7 +149,7 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
     tab.table.item(2, 1).setText("/opt/sd/sd-cli")
     assert tab.changed()
     dlg._save()
-    assert dlg.saved and dlg.images_changed and not dlg.harness_changed
+    assert dlg.saved and dlg.images_changed and not dlg.hotseat_changed
     s = load_images(cfg / "images.yaml")
     assert s.models["sdxl-1.0"].steps == 30 and s.models["sdxl-1.0"].scheduler == "exponential"
     assert s.models["sdxl-1.0"].negative_prompt == "blurry, watermark"
@@ -158,7 +158,7 @@ def test_images_tab_in_options(tmp_path, monkeypatch):
 
     warned = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[2]))
-    dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(cfg / "hotseat.yaml"))
     dlg.images.list.setCurrentRow(0)
     dlg.images.f_id.setText("tiny")                       # two models with one id
     dlg._save()

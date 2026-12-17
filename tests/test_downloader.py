@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from harness import downloader
-from harness.registry import ModelSpec
+from hotseat import downloader
+from hotseat.registry import ModelSpec
 
 
 def test_split_models_need_and_download_every_part(tmp_path, monkeypatch):

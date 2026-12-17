@@ -5,8 +5,8 @@ import os
 
 from fastapi.testclient import TestClient
 
-from harness.api.app import create_app
-from harness.prompts import PromptFile, SystemPrompts, add_system_anthropic, add_system_openai, parse_prompts
+from hotseat.api.app import create_app
+from hotseat.prompts import PromptFile, SystemPrompts, add_system_anthropic, add_system_openai, parse_prompts
 
 from conftest import make_config
 
@@ -61,23 +61,23 @@ def _ask(c, path, model, system=None):
     return r, json.loads(r.json()["choices"][0]["message"]["content"])
 
 
-def test_the_harness_adds_the_prompt_for_the_model_it_picked(tmp_path, registry):
+def test_the_hotseat_adds_the_prompt_for_the_model_it_picked(tmp_path, registry):
     (tmp_path / "prompts.yaml").write_text("default: Be brief.\nmodels:\n  coder: Small diffs.\n", encoding="utf-8")
     with TestClient(create_app(make_config(tmp_path), registry)) as c:
         r, seen = _ask(c, "/v1/chat/completions", "general", system="Tools.")
-        assert seen == "Tools.\n\nBe brief." and r.headers["x-harness-system-prompt"] == "default"
+        assert seen == "Tools.\n\nBe brief." and r.headers["x-hotseat-system-prompt"] == "default"
         r, seen = _ask(c, "/v1/chat/completions", "coder")
-        assert seen == "Small diffs." and r.headers["x-harness-system-prompt"] == "model"
+        assert seen == "Small diffs." and r.headers["x-hotseat-system-prompt"] == "model"
         r, seen = _ask(c, "/v1/messages", "coder", system="Claude Code's own.")
         assert seen == "Claude Code's own.\n\nSmall diffs."
         r = c.post("/v1/messages", json={"model": "claude-haiku-4-5", "max_tokens": 50,     # the router: none
                                          "messages": [{"role": "user", "content": "[echo-system]"}]})
-        assert r.headers["x-harness-model"] == "router" and r.headers["x-harness-system-prompt"] == "none"
+        assert r.headers["x-hotseat-model"] == "router" and r.headers["x-hotseat-system-prompt"] == "none"
         (tmp_path / "prompts.yaml").write_text("models:\n  coder: Changed.\n", encoding="utf-8")
         os.utime(tmp_path / "prompts.yaml", ns=(1, 3_000_000_000))
         assert _ask(c, "/v1/chat/completions", "coder")[1] == "Changed."      # no restart
         r, seen = _ask(c, "/v1/chat/completions", "general")
-        assert seen is None and r.headers["x-harness-system-prompt"] == "none"
+        assert seen is None and r.headers["x-hotseat-system-prompt"] == "none"
 
 
 def test_system_prompts_tab_in_options(tmp_path):
@@ -86,26 +86,26 @@ def test_system_prompts_tab_in_options(tmp_path):
     pytest.importorskip("PySide6.QtWidgets")
     from PySide6.QtWidgets import QApplication
 
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
     QApplication.instance() or QApplication([])
     cfg = tmp_path / "config"
     cfg.mkdir()
-    (cfg / "harness.yaml").write_text("registry: models.yaml\n", encoding="utf-8")
+    (cfg / "hotseat.yaml").write_text("registry: models.yaml\n", encoding="utf-8")
     (cfg / "models.yaml").write_text("models:\n  - {id: router, role: router, path: r.gguf}\n"
                                      "  - {id: coder, path: c.gguf}\n  - {id: general, path: g.gguf}\n",
                                      encoding="utf-8")
-    harness_before = (cfg / "harness.yaml").read_bytes()
-    dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
+    hotseat_before = (cfg / "hotseat.yaml").read_bytes()
+    dlg = OptionsDialog(Settings.load(cfg / "hotseat.yaml"))
     titles = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
-    assert titles[:5] == ["Harness", "Models", "Runners", "Image generators", "System prompts"]
+    assert titles[:5] == ["Hotseat", "Models", "Runners", "Image generators", "System prompts"]
     tab = dlg.prompts
     ids = [tab.list.item(i).data(0x0100) for i in range(tab.list.count())]
     assert ids == ["coder", "general"]                               # main models only, not the router
     dlg._save()                                                      # nothing changed: no file written
     assert not dlg.prompts_changed and not (cfg / "prompts.yaml").exists()
 
-    dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(cfg / "hotseat.yaml"))
     tab = dlg.prompts
     tab.default_edit.setPlainText("Answer in English.\nKeep it short.")
     tab.list.setCurrentRow(0)
@@ -113,8 +113,8 @@ def test_system_prompts_tab_in_options(tmp_path):
     assert tab.list.item(0).data(0x0102) == "own: Small, focused diffs."
     assert tab.list.item(1).data(0x0102) == "uses the default"
     dlg._save()
-    assert dlg.prompts_changed and not dlg.harness_changed           # no harness restart for prompts
-    assert (cfg / "harness.yaml").read_bytes() == harness_before
+    assert dlg.prompts_changed and not dlg.hotseat_changed           # no hotseat restart for prompts
+    assert (cfg / "hotseat.yaml").read_bytes() == hotseat_before
     text = (cfg / "prompts.yaml").read_text(encoding="utf-8")
     assert text.startswith("# System prompts") and "default: |" in text
     p = parse_prompts(text)
@@ -122,7 +122,7 @@ def test_system_prompts_tab_in_options(tmp_path):
     assert p.for_model("general") == ("Answer in English.\nKeep it short.", "default")
 
     (cfg / "prompts.yaml").write_text(text.replace("models:", "# mine\nmodels:"), encoding="utf-8")
-    dlg = OptionsDialog(Settings.load(cfg / "harness.yaml"))         # reopened: the saved values
+    dlg = OptionsDialog(Settings.load(cfg / "hotseat.yaml"))         # reopened: the saved values
     tab = dlg.prompts
     assert tab.default_edit.toPlainText() == "Answer in English.\nKeep it short."
     tab.list.setCurrentRow(0)

@@ -1,4 +1,4 @@
-# local-model-harness
+# Hotseat
 
 A local proxy that looks at each request, decides which local model the task needs, loads that model in
 [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, and forwards the request to it.
@@ -6,7 +6,7 @@ It speaks the OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) API
 OpenAI-compatible tool can point at it.
 
 ```
-client ──► harness :8642 ──► router ──► model manager ──► llama-server (one per loaded model)
+client ──► Hotseat :8642 ──► router ──► model manager ──► llama-server (one per loaded model)
                                │  rules → small router model → registry policy
 ```
 
@@ -25,7 +25,7 @@ client ──► harness :8642 ──► router ──► model manager ──�
    prompt in its context, fit the VRAM budget, and be downloaded. If the loaded model scores within `swap_hysteresis` points
    of the best, it stays loaded instead of being swapped.
 
-Each response carries `X-Harness-Model` and `X-Harness-Route` (for example `rule:code`) headers, and the
+Each response carries `X-Hotseat-Model` and `X-Hotseat-Route` (for example `rule:code`) headers, and the
 server log prints every decision.
 
 ## Model slots
@@ -39,7 +39,7 @@ server log prints every decision.
   file (`load_vision_on_demand`).
 
 **KV cache across unloads.** Before a model is swapped out, unloaded for being idle, or stopped with the
-harness, its KV cache (what it has already read) is saved to `kv_cache_dir`, and restored when the model
+Hotseat, its KV cache (what it has already read) is saved to `kv_cache_dir`, and restored when the model
 loads again, so a conversation continues without re-reading its whole prompt. A cache saved under
 different settings (model file, context, flags) is discarded. Measured: a 2k-token cache saves and restores
 in 0.4 s (about 50 KB per token for the coder's q8_0 cache). Two limits of llama-server:
@@ -50,13 +50,13 @@ in 0.4 s (about 50 KB per token for the coder's q8_0 cache). Two limits of llama
   Within one load they continue quickly; across a swap they re-read the prompt. The coder (plain
   attention) reuses its restored cache fully.
 
-llama-server processes are bound to the harness (a Windows job object, or `PR_SET_PDEATHSIG` on Linux),
-so they die with it and don't keep holding VRAM. macOS has no such mechanism: the harness stops them when
-it exits normally, but a harness killed with `kill -9` leaves them running. Their output goes to `logs/<model-id>.log`.
+llama-server processes are bound to Hotseat (a Windows job object, or `PR_SET_PDEATHSIG` on Linux),
+so they die with it and don't keep holding VRAM. macOS has no such mechanism: Hotseat stops them when
+it exits normally, but a Hotseat killed with `kill -9` leaves them running. Their output goes to `logs/<model-id>.log`.
 
 ## Setup
 
-Windows, Linux and macOS. The harness needs llama.cpp's `llama-server` and [uv](https://docs.astral.sh/uv/).
+Windows, Linux and macOS. Hotseat needs llama.cpp's `llama-server` and [uv](https://docs.astral.sh/uv/).
 A bare `llama_server: llama-server` is looked up on PATH, then where installers put it (winget's package
 folder; Homebrew in `/opt/homebrew/bin`, `/usr/local/bin` or `/home/linuxbrew/.linuxbrew/bin`;
 `~/.local/bin`; `~/llama.cpp/build/bin`).
@@ -66,11 +66,11 @@ folder; Homebrew in `/opt/homebrew/bin`, `/usr/local/bin` or `/home/linuxbrew/.l
 ```bat
 winget install ggml.llamacpp
 winget install astral-sh.uv
-cd E:\SoftwareProjects\llm\local-model-harness
+cd E:\SoftwareProjects\llm\hotseat
 uv sync
-uv run harness models              :: what's registered and downloaded
-uv run harness pull --all          :: ~47 GB; or pick: harness pull router qwen3.5-35b-a3b
-uv run harness serve
+uv run hotseat models              :: what's registered and downloaded
+uv run hotseat pull --all          :: ~47 GB; or pick: hotseat pull router qwen3.5-35b-a3b
+uv run hotseat serve
 ```
 
 **macOS** (Apple silicon uses Metal; the GPU shares system memory, so `vram_budget_mb` is how much of
@@ -78,22 +78,22 @@ it the models may take):
 
 ```sh
 brew install llama.cpp uv
-cd ~/src/local-model-harness
+cd ~/src/hotseat
 uv sync
-uv run harness pull --all
-uv run harness serve
+uv run hotseat pull --all
+uv run hotseat serve
 ```
 
 **Linux:** `brew install llama.cpp`, your distribution's package, or a build from
 [llama.cpp](https://github.com/ggml-org/llama.cpp) (`cmake -B build -DGGML_VULKAN=ON` or `-DGGML_CUDA=ON`,
-then `cmake --build build -j`; the harness finds `~/llama.cpp/build/bin/llama-server`). Install uv with
+then `cmake --build build -j`; Hotseat finds `~/llama.cpp/build/bin/llama-server`). Install uv with
 your package manager or from its website, then `uv sync` and the same commands as above. The client needs
 Qt's usual system libraries (on Ubuntu: `libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3
 libxcb-cursor0`).
 
 **WSL** (Windows Subsystem for Linux) is Linux: install uv inside it, `uv sync` from the same checkout
-(`/mnt/e/...`), and get runners with `harness runners install` (Linux builds of llama.cpp, ik_llama.cpp
-built from source). `config/harness.yaml` here is shared by both sides: per-system values give WSL its
+(`/mnt/e/...`), and get runners with `hotseat runners install` (Linux builds of llama.cpp, ik_llama.cpp
+built from source). `config/hotseat.yaml` here is shared by both sides: per-system values give WSL its
 own `runners_dir` (`runners-linux`: the runner names are the same as Windows') and `kv_cache_dir`
 (`cache/kv-linux`), and a model whose runners are all Windows-only starts on the `default_runner` instead;
 models, build sources and tools (named per system) are shared. The client opens through WSLg. The GPU is
@@ -107,13 +107,13 @@ Routing only picks models that are already downloaded, so pull the ones you want
 `auto_download: true`, a request that needs a missing model downloads it first instead, which can take many
 minutes for the large ones. Files go to `models_dir` (`models/` in the workspace).
 
-**The workspace.** Everything the harness keeps is in folders beside `config/`, created when missing (a
-fresh checkout makes them on its first start). The settings are found in this order: `$HARNESS_CONFIG`,
-`config/harness.yaml` in the current folder, the source checkout's `config/harness.yaml`. With none of
-them (an installed harness started in an empty folder), the current folder becomes a new workspace: a
-starting `config/harness.yaml` and `config/models.yaml` (no runners, a general model list; nothing
+**The workspace.** Everything Hotseat keeps is in folders beside `config/`, created when missing (a
+fresh checkout makes them on its first start). The settings are found in this order: `$HOTSEAT_CONFIG`,
+`config/hotseat.yaml` in the current folder, the source checkout's `config/hotseat.yaml`. With none of
+them (an installed Hotseat started in an empty folder), the current folder becomes a new workspace: a
+starting `config/hotseat.yaml` and `config/models.yaml` (no runners, a general model list; nothing
 downloaded) and the folders below. A missing `models.yaml` is written the same way. Then
-`harness runners install llama.cpp` (or an installed llama.cpp on PATH) and `harness pull router` make it
+`hotseat runners install llama.cpp` (or an installed llama.cpp on PATH) and `hotseat pull router` make it
 usable; until then requests say what's missing.
 
 | folder | setting | what |
@@ -123,22 +123,22 @@ usable; until then requests say what's missing.
 | `cache/` | `cache_dir`, `kv_cache_dir` | saved caches: KV caches (`cache/kv`), what each runner supports (`cache/runners-<system>.json`) |
 | `build/` | `build_dir` | building runners: sources (`build/src`), build tools (`build/tools`), logs (`build/logs`) |
 | `temp/` | `temp_dir` | downloads in progress, copies and builds before they are moved into place |
-| `logs/` | `log_dir` | each model's llama-server output, the harness's own log |
+| `logs/` | `log_dir` | each model's llama-server output, Hotseat's own log |
 
-Runner paths in `harness.yaml` are absolute. A runner that lives elsewhere (a winget install, a program
+Runner paths in `hotseat.yaml` are absolute. A runner that lives elsewhere (a winget install, a program
 picked with Options › Runners › Choose program…) is copied into `runners/<name>` (the original stays):
-`harness runners tidy` does it for every runner of this system, `harness runners list` marks any outside.
+`hotseat runners tidy` does it for every runner of this system, `hotseat runners list` marks any outside.
 KV caches are tied to a model file's name, size and date and the runner build's, not their folders, so
 moving the workspace keeps them.
 
 ## Using it
 
-**Claude Code:** run `scripts\claude-local.cmd` (Windows) or `scripts/claude-local.sh` (Linux, macOS). It starts the harness if it isn't running, then launches
-`claude` with `ANTHROPIC_BASE_URL` pointing at the harness and `--model auto`.
+**Claude Code:** run `scripts\claude-local.cmd` (Windows) or `scripts/claude-local.sh` (Linux, macOS). It starts Hotseat if it isn't running, then launches
+`claude` with `ANTHROPIC_BASE_URL` pointing at Hotseat and `--model auto`.
 
 A local model can take minutes to read Claude Code's long prompt, and llama-server sends nothing until
 it is done. Claude Code gives up on a silent stream (5 minutes by default) and retries from scratch, so
-the harness answers streamed requests at once and sends a keepalive every `stream_keepalive_s`
+Hotseat answers streamed requests at once and sends a keepalive every `stream_keepalive_s`
 (Anthropic `ping` events, SSE comments for OpenAI) until the model speaks. The launcher also raises
 `API_TIMEOUT_MS` and `CLAUDE_STREAM_IDLE_TIMEOUT_MS`. Because the 200 status goes out before the backend
 answers, a backend failure on a streamed request arrives as an SSE `error` event.
@@ -147,7 +147,7 @@ The launcher also tells Claude Code the context window (`CLAUDE_CODE_MAX_CONTEXT
 models' context) and caps output at 8k tokens. Claude Code's own system prompt is ~18k tokens; with a
 smaller window it compacts after almost every turn, and every compaction re-reads the whole prompt.
 
-**Desktop client:** `uv run harness gui [FOLDER]` opens a native window (Qt) for chatting with the local
+**Desktop client:** `uv run hotseat gui [FOLDER]` opens a native window (Qt) for chatting with the local
 models about the files in one folder:
 
 - **Left:** the folder's files. Double-click to open one; right-click to insert its path into your message.
@@ -159,7 +159,7 @@ models about the files in one folder:
   context the chat uses: a bar and e.g. `Context 45,100 / 65,536 (69%) · compacting soon`
   (amber near the compaction threshold, red when nearly full with automatic compaction off; the
   tooltip has the numbers). Extra information sits under collapsed **▸** links, click to open: the
-  model's thinking, a step's details (why the harness picked that model, prompt tokens read and
+  model's thinking, a step's details (why Hotseat picked that model, prompt tokens read and
   cached, speeds, context in use), a tool call's arguments and the result the model got back, and
   a compaction's summary.
 - **Message box:** Send is the round button inside it (it turns into Stop while a reply runs). Above
@@ -170,9 +170,9 @@ models about the files in one folder:
 - **Attachments:** Attach files (Ctrl+Shift+A), dropping files onto the chat or the message box
   (also from the Files tree), or pasting files or a screenshot (Ctrl+V). They show as chips above the
   message box until sent. Text files go into the message as fenced code (up to 256 KB each); images go
-  as image input (scaled to at most 1568 px), and the harness routes the chat to a vision model.
+  as image input (scaled to at most 1568 px), and Hotseat routes the chat to a vision model.
   Audio (wav, mp3, flac, ogg, m4a, …) is converted to 16 kHz mono WAV and sent as `input_audio`; the
-  harness routes it to a model that can hear (`audio` capability). A video (mp4, mkv, mov, webm, …)
+  Hotseat routes it to a model that can hear (`audio` capability). A video (mp4, mkv, mov, webm, …)
   becomes its sound track plus frames, one every 2 s, at most 24, scaled to 448 px, each labelled
   with its time, so a model that sees and hears gets both (llama.cpp's own video input passes only
   frames). Audio and video need ffmpeg (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, or your
@@ -205,8 +205,8 @@ models about the files in one folder:
   either programs started by the client (stdio: command, arguments, environment, working folder) or
   HTTP servers (URL, headers). **Import JSON…** takes the `mcpServers` format of Claude Desktop and Claude
   Code; **Test** connects and lists the tools. Saved in `<app folder>/mcp.json`, where the app folder is
-  `%APPDATA%\local-model-harness` on Windows, `~/Library/Application Support/local-model-harness` on
-  macOS and `$XDG_DATA_HOME/local-model-harness` (`~/.local/share/…`) on Linux.
+  `%APPDATA%\hotseat` on Windows, `~/Library/Application Support/hotseat` on
+  macOS and `$XDG_DATA_HOME/hotseat` (`~/.local/share/…`) on Linux.
   The model sees the tools as `mcp__<server>__<tool>` next to its file tools. Each call is shown for
   **Allow / Deny** first, unless the server's "Ask me before each call" is off or "apply without
   asking" is on. `${workspace}` in a setting means the open folder, which is also the default working
@@ -274,10 +274,10 @@ models about the files in one folder:
     their own) the refusals stand; in the project's other code they ask instead, so code that does
     such things on purpose can still be edited.
 - **Scratch folder:** scripts and files the model makes only to check something (test scripts,
-  screenshots, logs) go in `.harness/tmp/` in the open folder, never among the project's files. It is
-  deleted when the task ends, however it ends. A helper worth reusing goes in `.harness/scripts/`
-  (kept; the model is told what is there). Git ignores `.harness/` through `.git/info/exclude`, so
-  `.gitignore` isn't touched. Writing a script into `.harness/tmp/` doesn't ask (running it is a
+  screenshots, logs) go in `.hotseat/tmp/` in the open folder, never among the project's files. It is
+  deleted when the task ends, however it ends. A helper worth reusing goes in `.hotseat/scripts/`
+  (kept; the model is told what is there). Git ignores `.hotseat/` through `.git/info/exclude`, so
+  `.gitignore` isn't touched. Writing a script into `.hotseat/tmp/` doesn't ask (running it is a
   command, which follows the command rules), but its contents are checked as above.
   - **MCP calls:** command-like arguments (`command`, `cmd`, `script`, `args`…) and code arguments are
     checked like commands; paths to private keys are refused; paths outside the open folder and
@@ -315,25 +315,25 @@ models about the files in one folder:
   highlighted current line.
 - **Menus:** File (open folder or file, recent folders, save, close, options, exit), Edit, View (sidebar,
   file pane, appearance, code colours), Conversation (new, send, stop, compact, model, rename, export as
-  Markdown, copy the last answer, delete), Harness (start, restart, stop, log and settings folders) and
+  Markdown, copy the last answer, delete), Hotseat (start, restart, stop, log and settings folders) and
   Help. Right-click a chat in the Chats list, or the chat itself, for the conversation actions.
 - **Toolbar** (icons, with tooltips): open a folder, new chat, the model (`auto` or a specific one), apply
-  changes without asking, the harness state (green: running, amber: starting or loading, grey: not
-  running; the full state is in the status bar), start the harness, **Options**
-  (harness settings, models, and on the *Client* tab: the longest answer in tokens, the compaction
+  changes without asking, Hotseat state (green: running, amber: starting or loading, grey: not
+  running; the full state is in the status bar), start Hotseat, **Options**
+  (Hotseat settings, models, and on the *Client* tab: the longest answer in tokens, the compaction
   threshold, and reopening the last chat).
-- **Harness:** at launch the client connects to the harness at the address in `harness.yaml`. If none is
+- **Hotseat:** at launch the client connects to Hotseat at the address in `hotseat.yaml`. If none is
   running there, it starts one in the background, and that one stops when the window closes
-  (`--no-start` turns this off). The toolbar shows what's loaded, or *started elsewhere* for a harness
+  (`--no-start` turns this off). The toolbar shows what's loaded, or *started elsewhere* for a Hotseat
   the client didn't start.
-- **Options:** every `harness.yaml` setting, with an explanation of each, and the model list: add,
+- **Options:** every `hotseat.yaml` setting, with an explanation of each, and the model list: add,
   duplicate, remove and edit models (source, context, VRAM, scores, llama-server flags), and download
   missing ones with a progress bar. Saving validates everything first and keeps the files' comments,
-  then offers to restart the harness so the changes apply. The restart uses `POST /harness/shutdown`,
+  then offers to restart Hotseat so the changes apply. The restart uses `POST /hotseat/shutdown`,
   which only accepts requests from this machine.
 
 The model can only reach files inside the chosen folder: it can list, read, search, create and edit
-them. It cannot run commands. Use `--url` (or `HARNESS_URL`) to point the client at a harness elsewhere.
+them. It cannot run commands. Use `--url` (or `HOTSEAT_URL`) to point the client at a Hotseat elsewhere.
 
 **OpenAI-compatible tools:** base URL `http://127.0.0.1:8642/v1`, any API key, model `auto`.
 
@@ -346,26 +346,26 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 
 | Command | |
 |---|---|
-| `harness serve` | run the proxy (`-v` for debug logs) |
-| `harness models` | list registered models, download state, capabilities |
-| `harness pull <id>... \| --all` | download model files |
-| `harness route "<task>" [--tools] [--image] [--audio] [--model auto:code]` | dry run: which model would serve it |
-| `harness status` | what the running proxy has loaded |
-| `harness gui [folder]` | the desktop client |
-| `harness runners list [--refresh]` | runners (llama-server builds), their version and backend, which models use them |
-| `harness runners check` | per model: the runner it starts on and flags that runner doesn't know |
-| `harness runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B] [--patch F…]` | get a runner and add it: the official release build when the project publishes them for this system (SHA-256 checked), else built here from its source, with local patches if given; without `--build` it says which and lists the builds |
-| `harness runners tidy` | copy this system's runners that live elsewhere into the runners folder, make every runner path absolute |
-| `harness runners rename <old> <new>` | rename a runner everywhere: harness.yaml, the models that use it, its folder |
-| `harness runners rebuild <runner> [--latest \| --ref R] [--name N] [--no-switch]` | build a source-built runner again from its recipe (commit, build type, patches): in place, or the newest source as a new runner with the same args and environment, its models moved to it |
-| `harness runners bench <model> -r <runner> [-r <runner>…]` | start the model on each runner in turn: load time, prompt and generation speed |
+| `hotseat serve` | run the proxy (`-v` for debug logs) |
+| `hotseat models` | list registered models, download state, capabilities |
+| `hotseat pull <id>... \| --all` | download model files |
+| `hotseat route "<task>" [--tools] [--image] [--audio] [--model auto:code]` | dry run: which model would serve it |
+| `hotseat status` | what the running proxy has loaded |
+| `hotseat gui [folder]` | the desktop client |
+| `hotseat runners list [--refresh]` | runners (llama-server builds), their version and backend, which models use them |
+| `hotseat runners check` | per model: the runner it starts on and flags that runner doesn't know |
+| `hotseat runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B] [--patch F…]` | get a runner and add it: the official release build when the project publishes them for this system (SHA-256 checked), else built here from its source, with local patches if given; without `--build` it says which and lists the builds |
+| `hotseat runners tidy` | copy this system's runners that live elsewhere into the runners folder, make every runner path absolute |
+| `hotseat runners rename <old> <new>` | rename a runner everywhere: hotseat.yaml, the models that use it, its folder |
+| `hotseat runners rebuild <runner> [--latest \| --ref R] [--name N] [--no-switch]` | build a source-built runner again from its recipe (commit, build type, patches): in place, or the newest source as a new runner with the same args and environment, its models moved to it |
+| `hotseat runners bench <model> -r <runner> [-r <runner>…]` | start the model on each runner in turn: load time, prompt and generation speed |
 
-HTTP: `GET /v1/models`, `GET /harness/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
-`POST /harness/shutdown` (stops the harness and its models; only from this machine).
+HTTP: `GET /v1/models`, `GET /hotseat/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
+`POST /hotseat/shutdown` (stops Hotseat and its models; only from this machine).
 
 ## Image models
 
-The harness also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
+Hotseat also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 (official release builds in `runners/stable-diffusion.cpp-b1248-vulkan` and `-cpu`). `config/images.yaml`
 lists the builds and the models with their settings (size, steps, guidance, sampler); Options › Image generators
 edits it. It is read for every picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
@@ -378,20 +378,20 @@ edits it. It is read for every picture, so edits apply without a restart. Pictur
   The Seed field under the message is empty for a random seed; after each picture it holds the seed
   used, so sending again repeats it (with the same settings, the same picture) until you clear it.
 - **Negative prompts** (what the picture should not show) work with models run at guidance (`cfg_scale`)
-  above 1, such as `sdxl-1.0`; at 1 (`sd-turbo`) sd-cli skips the pass they steer, so the harness leaves
+  above 1, such as `sdxl-1.0`; at 1 (`sd-turbo`) sd-cli skips the pass they steer, so Hotseat leaves
   them out and says so in the answer's `notes`. Each model may have a default (`negative_prompt` in
   images.yaml, Options › Image generators), used when a request gives none. In the chat, the Avoid field under the
-  message (shown for such models, kept per model); `harness image --negative "..."`; the API's
+  message (shown for such models, kept per model); `hotseat image --negative "..."`; the API's
   `negative_prompt`.
-- **Command line:** `harness images` lists them; `harness image sd-turbo "a red fox in fresh snow"`
+- **Command line:** `hotseat images` lists them; `hotseat image sd-turbo "a red fox in fresh snow"`
   (`--fast`, `--seed`, `--steps`, `--size 768x512`, `-n 2`, `-o copy.png`, `--runner`). It goes through the
-  running harness, or runs sd-cli directly when none is running.
+  running Hotseat, or runs sd-cli directly when none is running.
 - **API:** `POST /v1/images/generations` (OpenAI's: `model`, `prompt`, `n`, `size`, `response_format`
   `b64_json` or `url`), plus `negative_prompt`, `steps`, `cfg_scale`, `seed`, `fast`, `runner` and `id`;
-  `POST /harness/images/cancel {"id": ...}` stops one. The answer also gives each picture's `path`, the
+  `POST /hotseat/images/cancel {"id": ...}` stops one. The answer also gives each picture's `path`, the
   `seed`, the `runner` and the `seconds`.
 
-While a picture is made the harness has the machine to itself: it waits for running requests, unloads
+While a picture is made Hotseat has the machine to itself: it waits for running requests, unloads
 the main model (as for a model swap; the router stays) and holds other requests until it is done. Each
 picture is one sd-cli run (the model loads in a second or two); its output goes to `logs/images.log`.
 
@@ -404,8 +404,8 @@ Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture)
 
 ## Configuration
 
-- `config/harness.yaml`: binary path, ports, models dir, VRAM budget, idle TTL, routing switches.
-  Set `HARNESS_CONFIG` to use a different file. Any setting can differ per system, so one file serves a
+- `config/hotseat.yaml`: binary path, ports, models dir, VRAM budget, idle TTL, routing switches.
+  Set `HOTSEAT_CONFIG` to use a different file. Any setting can differ per system, so one file serves a
   machine that dual-boots or a repo shared between them:
   ```yaml
   runners_dir:
@@ -413,7 +413,7 @@ Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture)
     linux: ../runners-linux     # WSL beside Windows: its own builds
     default: ../runners         # anything not listed
   ```
-  Options › Harness shows and edits this system's value only. Fields that hold several values (runner
+  Options › Hotseat shows and edits this system's value only. Fields that hold several values (runner
   lists, llama-server args, args per runner, a runner's args and environment, MCP arguments, environment
   and headers, background model names, the llama-server command) have a **…** button that opens them in
   a window, one value or flag per row (add, remove, reorder; runner names from a list). In the Runners
@@ -422,12 +422,12 @@ Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture)
   vision and audio), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
   `runner` picks the llama-server build that runs it (below); `llama_server` (optional, may differ per system)
   gives a model its own program instead, the older way.
-- `config/prompts.yaml` (Options › System prompts): system prompts the harness adds to every chat request,
+- `config/prompts.yaml` (Options › System prompts): system prompts Hotseat adds to every chat request,
   from the desktop client, Claude Code or any other tool, after the caller's own system prompt. `default` is
   for every model without its own; a model's own prompt (under `models`, by id) replaces it. The prompt is
-  for the model the harness picked (or the one asked for); the router gets none. The file is read again
+  for the model Hotseat picked (or the one asked for); the router gets none. The file is read again
   when it changes, so edits apply to the next request without a restart. No file: no prompts. Each
-  answer's `X-Harness-System-Prompt` header says which was used (`model`, `default` or `none`).
+  answer's `X-Hotseat-System-Prompt` header says which was used (`model`, `default` or `none`).
   ```yaml
   default: |
     Answer in English. Keep answers short.
@@ -441,18 +441,18 @@ Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture)
 A runner is one llama-server program: a llama.cpp version, its CUDA, Vulkan, CPU or OpenVINO build,
 [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp), a fork with faster CPU and hybrid MoE kernels
 that takes mostly the same flags, or [llamafile](https://github.com/mozilla-ai/llamafile) (kind
-`llamafile`), Mozilla's single-file llama.cpp with its own CPU kernels, which the harness runs as
-`llamafile --server`; its bundled GPU libraries are Vulkan and CUDA for compute capability 7.5+. Name them `<project>-<build>-<backend>` in `harness.yaml` and pick one
+`llamafile`), Mozilla's single-file llama.cpp with its own CPU kernels, which Hotseat runs as
+`llamafile --server`; its bundled GPU libraries are Vulkan and CUDA for compute capability 7.5+. Name them `<project>-<build>-<backend>` in `hotseat.yaml` and pick one
 per model (Options › **Runners** and Options › Models › Runner do the same):
 
 ```yaml
-# harness.yaml
+# hotseat.yaml
 runners:
-  llama.cpp-b8575-vulkan:     {path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b8575-vulkan/llama-server.exe}}
-  llama.cpp-b13171-cuda-12.4: {path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
-  ik_llama.cpp-b5432-cpu:     {path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
+  llama.cpp-b8575-vulkan:     {path: {windows: E:/SoftwareProjects/llm/hotseat/runners/llama.cpp-b8575-vulkan/llama-server.exe}}
+  llama.cpp-b13171-cuda-12.4: {path: {windows: E:/SoftwareProjects/llm/hotseat/runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
+  ik_llama.cpp-b5432-cpu:     {path: {windows: E:/SoftwareProjects/llm/hotseat/runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
   ik_llama.cpp-b5451-cpu-pinned:                       # built here with a local patch
-    path: {windows: E:/SoftwareProjects/llm/local-model-harness/runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
+    path: {windows: E:/SoftwareProjects/llm/hotseat/runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
     kind: ik_llama.cpp
     args: {windows: [--cpu-range, "0,2,4,…,46,1,3,…,47"]}
     env: {windows: {GGML_PIN_MAX_THREADS: "24"}}        # environment variables for its llama-server
@@ -467,12 +467,12 @@ default_runner: llama.cpp-b8575-vulkan   # optional: models without a runner use
     vision_runner: llama.cpp-b8575-vulkan    # requests with images start on another build
 ```
 
-- **Flags follow the runner.** The harness reads each runner's `--help` once (cached per build in
+- **Flags follow the runner.** Hotseat reads each runner's `--help` once (cached per build in
   `<log_dir>/runners.json`) and leaves out model flags it doesn't know, so one set of `args` works on an
   older llama.cpp, a newer one and ik_llama.cpp. What was left out is written to the model's log and shown
-  by `harness runners check` and `/harness/status`. `runner_args` replace the same flags in `args`.
-- **Versions.** `harness runners list` shows each runner's build number, commit and backend (from the
-  libraries beside it); `/harness/status` reports the runner of each loaded model.
+  by `hotseat runners check` and `/hotseat/status`. `runner_args` replace the same flags in `args`.
+- **Versions.** `hotseat runners list` shows each runner's build number, commit and backend (from the
+  libraries beside it); `/hotseat/status` reports the runner of each loaded model.
 - **Images on another build.** `vision_runner` names the runner(s) for requests with images, when the fast
   build's vision support fails for a model. With `load_vision_on_demand` the text-only model runs on `runner`;
   an image request reloads the model with its vision file on `vision_runner`, and it stays there until the
@@ -484,7 +484,7 @@ default_runner: llama.cpp-b8575-vulkan   # optional: models without a runner use
   the cache's signature, its name isn't: renaming a runner keeps them). A runner that is the same program
   as `llama_server` signs like it, so caches from before runners stay valid.
 - **Getting runners: download or build.** Options › Runners › **Download or build…** (or
-  `harness runners install <project>`) looks up the project's official repository first. If its releases
+  `hotseat runners install <project>`) looks up the project's official repository first. If its releases
   have builds for this system (llama.cpp, github.com/ggml-org/llama.cpp), it downloads the one you pick,
   with the CUDA runtime it needs, checks the SHA-256 GitHub publishes for each file, unpacks it into
   `runners/<name>` and adds it as a runner; a released project is never built. llamafile releases are one
@@ -495,15 +495,15 @@ default_runner: llama.cpp-b8575-vulkan   # optional: models without a runner use
   priority, and written to `runners/<name>` with a `build-info.json`; the full compiler output goes to
   `build/logs/<name>-<system>.log`. Building takes a few minutes and can be cancelled.
 - **Local patches.** A build from source can carry patches (unified diffs, as `git diff` or `diff -u`
-  write them): `harness runners install ik_llama.cpp --build cpu --patch my.patch`, or the Patches field
+  write them): `hotseat runners install ik_llama.cpp --build cpu --patch my.patch`, or the Patches field
   of Download or build…. They are applied to a copy of the source (`build/src/<kind>-<commit>-p<hash>`;
   the downloaded source stays clean), each change matched by its context so it may have moved; one that no
   longer matches stops the build and names the file and line. The patches are copied into
   `<runner>/patches` and listed, with their SHA-256, in its `build-info.json`. `patches/` in this repository
   holds the ones in use, with what they do and what they gained.
-- **Rebuilding.** Options › Runners › **Rebuild…** (or `harness runners rebuild <runner>`) builds a
+- **Rebuilding.** Options › Runners › **Rebuild…** (or `hotseat runners rebuild <runner>`) builds a
   source-built runner again from its `build-info.json`: the same commit in place, with today's build tools
-  and its patches (stop the harness first on Windows, where a running program can't be replaced), or the
+  and its patches (stop Hotseat first on Windows, where a running program can't be replaced), or the
   newest source (`--latest`, or `--ref` for a branch, tag or commit) as a new runner named after its build
   number (`ik_llama.cpp-b5451-cpu-pinned` → `ik_llama.cpp-b5460-cpu-pinned`) with the old one's args and
   environment. The models that used the old runner move to the new one: it replaces the old in their
@@ -523,9 +523,9 @@ default_runner: llama.cpp-b8575-vulkan   # optional: models without a runner use
   Only CPU builds are offered on Windows (on macOS they include Metal): NVIDIA's compiler there works only
   with Microsoft's, whose Build Tools need several GB on C:. On Linux, CUDA and Vulkan builds are offered
   when `nvcc` or `glslc` is found.
-- **Comparing.** `harness runners bench qwen3-coder-30b-a3b -r llama.cpp-b8575-vulkan -r ik_llama.cpp-b5432-cpu --rounds 2` starts the model on
+- **Comparing.** `hotseat runners bench qwen3-coder-30b-a3b -r llama.cpp-b8575-vulkan -r ik_llama.cpp-b5432-cpu --rounds 2` starts the model on
   each runner in turn, with a short random pause between runs (the GPU stays warm, as in use), and prints
-  load time, prompt and generation speed. Stop the harness first: both would share the GPU.
+  load time, prompt and generation speed. Stop Hotseat first: both would share the GPU.
 
 The shipped registry targets an 8 GB GPU with plenty of system RAM: a 2B router on the CPU, two 30B-class
 MoE models whose expert weights stay in RAM (`--n-cpu-moe`) while attention and the KV cache sit on the
@@ -533,7 +533,7 @@ GPU, a 9B that fits entirely on the GPU as a fallback for machines without the R
 (same layout as the coder) for requests with audio or video, plus Gemma 4 E4B, a small model that also hears
 and sees, entirely on the GPU, used when picked by name (`gemma-4-e4b`) or when Qwen3-Omni is missing.
 Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware; `scripts/bench.py` measures a model through
-the running harness, and `llama-bench` (shipped with llama.cpp) compares raw settings quickly.
+the running Hotseat, and `llama-bench` (shipped with llama.cpp) compares raw settings quickly.
 
 ## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
 
@@ -541,7 +541,7 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   from source; about twice winget's prompt speed, tables below), the 35B's image requests and the 9B and router on the
   llama.cpp b8575 (`llama.cpp-b8575-vulkan`, Vulkan; first installed with winget), and Qwen3-Omni and Gemma on
   `llama.cpp-b13159-vulkan`, the first build with Qwen3-Omni's audio encoder; b8575 runs the rest 20-25%
-  faster than b13159. Runners compared with `harness runners bench` (2026-12-12, tok/s, prompt /
+  faster than b13159. Runners compared with `hotseat runners bench` (2026-12-12, tok/s, prompt /
   generation, one run each, the GPU warm; the ik rows are Thireus's MSVC builds of ik b5849, which the
   build from source replaced):
 
@@ -569,7 +569,7 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   compiled with MSVC and LLVM's OpenMP, so it is a different program; only official sources are used here.
 
   **Qwen4-35B-A3B** (trial, 2026-12-16; `qwen4-35b-a3b`, picked by name only): unsloth's UD-Q4_K_M is two
-  files (36 GB, the second an 11.5 GB n-gram table; `harness pull` fetches every part of a split GGUF). It
+  files (36 GB, the second an 11.5 GB n-gram table; `hotseat pull` fetches every part of a split GGUF). It
   runs on ik_llama.cpp b5451 (built from main the same day, with its Qwen4 kernels) on the CPU, and on
   llama.cpp CUDA b13171 for images (ik's vision fails an assert on its image tokens). 3k prompt, tok/s:
 
@@ -667,7 +667,7 @@ the running harness, and `llama-bench` (shipped with llama.cpp) compares raw set
   ~28k tokens crashed the 35B; 512 is as fast). Encoding images did it too
   (a 4-screenshot request crashed the 35B), so the vision models encode images on the CPU
   (`--no-mmproj-offload`); four screenshots then take about a minute. If a backend crashes,
-  the harness waits for it to exit (Windows error reporting holds a crashing process for a few seconds),
+  Hotseat waits for it to exit (Windows error reporting holds a crashing process for a few seconds),
   returns its exit code, a hint and the end of its log, and the next request starts it again. The lasting
   fix is a longer watchdog (`TdrDelay` in `HKLM\System\CurrentControlSet\Control\GraphicsDrivers`, a
   reboot, and administrator rights), which this project doesn't change for you.

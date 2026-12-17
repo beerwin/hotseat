@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.config import HarnessConfig
-from harness.registry import ModelSpec, Registry
+from hotseat.config import HotseatConfig
+from hotseat.registry import ModelSpec, Registry
 
 FAKE = Path(__file__).parent / "fake_llama_server.py"
 
@@ -24,7 +24,7 @@ def make_registry(tmp_path: Path, extra: list[ModelSpec] | None = None) -> Regis
     return Registry(specs + (extra or []))
 
 
-def make_config(tmp_path: Path, **overrides) -> HarnessConfig:
+def make_config(tmp_path: Path, **overrides) -> HotseatConfig:
     settings = dict(
         llama_server=[sys.executable, str(FAKE)],
         models_dir=tmp_path / "models",
@@ -37,7 +37,7 @@ def make_config(tmp_path: Path, **overrides) -> HarnessConfig:
         preload_router=False,
         classifier=False,
     )
-    cfg = HarnessConfig(**(settings | overrides))
+    cfg = HotseatConfig(**(settings | overrides))
     cfg.config_dir = tmp_path
     return cfg
 
@@ -53,16 +53,16 @@ def cfg(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def no_real_harness(request, monkeypatch):
-    """A client window must never start a real harness from a test: it would load the user's real
-    config and router model on the real GPU, next to the harness they may be using. Tests that check
-    starting replace start_harness themselves."""
+def no_real_hotseat(request, monkeypatch):
+    """A client window must never start a real hotseat from a test: it would load the user's real
+    config and router model on the real GPU, next to Hotseat they may be using. Tests that check
+    starting replace start_hotseat themselves."""
     tried = []
     try:
-        from harness.client.gui import MainWindow
+        from hotseat.client.gui import MainWindow
     except ImportError:  # no GUI dependencies
         yield
         return
-    monkeypatch.setattr(MainWindow, "start_harness", lambda self: tried.append(self.base_url))
+    monkeypatch.setattr(MainWindow, "start_hotseat", lambda self: tried.append(self.base_url))
     yield
-    assert not tried, f"{request.node.name} would have started a real harness for {tried}"
+    assert not tried, f"{request.node.name} would have started a real hotseat for {tried}"

@@ -1,7 +1,7 @@
-# Image models, run by the harness with stable-diffusion.cpp's sd-cli (POST /v1/images/generations,
-# `harness image`, or pick the model in the desktop client). Relative paths are resolved against this
-# folder. Pictures are saved in the workspace's images folder (harness.yaml: images_dir).
-# While a picture is made, the harness unloads its main model (one heavy job at a time).
+# Image models, run by Hotseat with stable-diffusion.cpp's sd-cli (POST /v1/images/generations,
+# `hotseat image`, or pick the model in the desktop client). Relative paths are resolved against this
+# folder. Pictures are saved in the workspace's images folder (hotseat.yaml: images_dir).
+# While a picture is made, Hotseat unloads its main model (one heavy job at a time).
 
 # stable-diffusion.cpp builds (official releases, leejet/stable-diffusion.cpp master-1248-c48ce01).
 runners:

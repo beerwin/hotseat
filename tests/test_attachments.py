@@ -11,11 +11,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtCore = pytest.importorskip("PySide6.QtCore")
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 
-from harness.client.agent import Agent, estimate_tokens  # noqa: E402
-from harness.client.attachments import (  # noqa: E402
+from hotseat.client.agent import Agent, estimate_tokens  # noqa: E402
+from hotseat.client.attachments import (  # noqa: E402
     AttachError, build_content, from_file, from_image, has_images, text_of,
 )
-from harness.client.workspace import Workspace  # noqa: E402
+from hotseat.client.workspace import Workspace  # noqa: E402
 
 from test_client_core import Script, sse, text_chunk  # noqa: E402
 from test_gui import qapp  # noqa: E402,F401  (the shared QApplication fixture)
@@ -77,7 +77,7 @@ def test_images_are_scaled_and_sent_as_parts(ws, tmp_path):
     assert text_of(content).startswith("what colour?") and text_of("plain") == "plain"
 
 
-def test_agent_sends_parts_and_lets_the_harness_keep_vision(ws, tmp_path):
+def test_agent_sends_parts_and_lets_the_hotseat_keep_vision(ws, tmp_path):
     script = Script(sse(text_chunk("Blue.")), sse(text_chunk("Yes.")))
     agent = Agent("http://h", ws, lambda ch: (True, ""), http=httpx.Client(transport=httpx.MockTransport(script)))
     img = from_file(make_png(tmp_path / "c.png"), ws)
@@ -93,9 +93,9 @@ def test_agent_sends_parts_and_lets_the_harness_keep_vision(ws, tmp_path):
 def test_window_attach_paste_drop_and_send(tmp_path, qapp):
     from PySide6.QtCore import QMimeData, QUrl
 
-    from test_gui import FakeHarness, settle, wait_for, window
+    from test_gui import FakeHotseat, settle, wait_for, window
 
-    fake = FakeHarness(sse(text_chunk("Got them.")))
+    fake = FakeHotseat(sse(text_chunk("Got them.")))
     win, wsp = window(tmp_path, fake, qapp)
     (wsp / "notes.txt").write_text("remember the milk", encoding="utf-8")
 
@@ -130,7 +130,7 @@ def test_window_attach_paste_drop_and_send(tmp_path, qapp):
 import subprocess as _sp
 import sys
 
-from harness.client import media as _media
+from hotseat.client import media as _media
 
 needs_ffmpeg = pytest.mark.skipif(_media.ffmpeg_path() is None, reason="ffmpeg is not installed")
 
@@ -144,8 +144,8 @@ def _make(tmp_path, name, *lavfi_and_opts):
 
 @needs_ffmpeg
 def test_audio_is_sent_as_16k_wav(tmp_path, qapp):
-    from harness.client.attachments import build_content, from_file
-    from harness.client.media import MediaLimits, audio_seconds
+    from hotseat.client.attachments import build_content, from_file
+    from hotseat.client.media import MediaLimits, audio_seconds
     tone = _make(tmp_path, "tone.mp3", "-f", "lavfi", "-i", "sine=frequency=440:duration=6")
     a = from_file(tone)
     assert a.kind == "audio" and 5.5 < a.duration < 6.5 and a.note == "audio, 0:06"
@@ -163,8 +163,8 @@ def test_audio_is_sent_as_16k_wav(tmp_path, qapp):
 
 @needs_ffmpeg
 def test_video_becomes_frames_and_its_sound(tmp_path, qapp):
-    from harness.client.attachments import build_content, from_file
-    from harness.client.media import MediaLimits
+    from hotseat.client.attachments import build_content, from_file
+    from hotseat.client.media import MediaLimits
     clip = _make(tmp_path, "clip.mp4", "-f", "lavfi", "-i", "testsrc2=size=800x450:rate=10:duration=7",
                  "-f", "lavfi", "-i", "sine=frequency=880:duration=7", "-shortest", "-pix_fmt", "yuv420p")
     v = from_file(clip)
@@ -190,7 +190,7 @@ def test_video_becomes_frames_and_its_sound(tmp_path, qapp):
 
 
 def test_media_without_ffmpeg_says_how_to_get_it(tmp_path, monkeypatch):
-    from harness.client.attachments import AttachError, from_file
+    from hotseat.client.attachments import AttachError, from_file
     monkeypatch.setattr(_media, "ffmpeg_path", lambda: None)
     f = tmp_path / "x.mp3"
     f.write_bytes(b"ID3")
@@ -199,8 +199,8 @@ def test_media_without_ffmpeg_says_how_to_get_it(tmp_path, monkeypatch):
 
 
 def test_token_estimate_counts_audio_by_length():
-    from harness.client.agent import AUDIO_TOKENS_PER_S, estimate_tokens
-    from harness.client.media import WAV_BYTES_PER_S, audio_part
+    from hotseat.client.agent import AUDIO_TOKENS_PER_S, estimate_tokens
+    from hotseat.client.media import WAV_BYTES_PER_S, audio_part
     wav = b"RIFF" + b"\0" * 40 + b"\0" * (WAV_BYTES_PER_S * 10)
     n = estimate_tokens([{"role": "user", "content": [{"type": "text", "text": "hi"}, audio_part(wav)]}])
     assert 10 * AUDIO_TOKENS_PER_S <= n < 10 * AUDIO_TOKENS_PER_S + 50
@@ -210,9 +210,9 @@ def test_token_estimate_counts_audio_by_length():
 def test_window_sends_audio_and_keeps_only_its_description(tmp_path, qapp):
     from PySide6.QtWidgets import QLabel
 
-    from test_gui import FakeHarness, wait_for, window
+    from test_gui import FakeHotseat, wait_for, window
 
-    fake = FakeHarness(sse(text_chunk("A 440 Hz tone.")))
+    fake = FakeHotseat(sse(text_chunk("A 440 Hz tone.")))
     win, wsp = window(tmp_path, fake, qapp)
     _make(wsp, "tone.wav", "-f", "lavfi", "-i", "sine=frequency=440:duration=3")
     win.add_attachments([str(wsp / "tone.wav")])
@@ -229,7 +229,7 @@ def test_window_sends_audio_and_keeps_only_its_description(tmp_path, qapp):
 
 
 def test_reading_a_media_file_points_to_the_attachment(tmp_path):
-    from harness.client.workspace import Workspace, WorkspaceError
+    from hotseat.client.workspace import Workspace, WorkspaceError
     ws = Workspace(tmp_path)
     (tmp_path / "clip.mp4").write_bytes(b"\0" * 100)
     for name, says in (("clip.mp4", "its frames and sound are already in the conversation"),

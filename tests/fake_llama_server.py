@@ -12,7 +12,7 @@ Slots: two; each request's last user text becomes slot 0's "cache". GET /slots a
 
 import sys
 
-# Answer the harness's runner probe at once (before the slow imports below), like llama-server does.
+# Answer Hotseat's runner probe at once (before the slow imports below), like llama-server does.
 FAKE_FLAGS = ["-m", "--host", "--port", "-c", "-ngl", "--alias", "--jinja", "--mmproj", "--slot-save-path", "-ub", "-t",
               "--fake-fail", "--fake-startup-delay", "--fake-crash-on-request", "--fake-crash-mid-stream",
               "--fake-slow-exit", "--fake-no-slot-save", "--fake-known"]

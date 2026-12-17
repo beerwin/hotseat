@@ -7,11 +7,11 @@ import sys
 import pytest
 from pydantic import ValidationError
 
-from harness.backend.kvcache import KVCache
-from harness.config import HarnessConfig
-from harness.manager import ModelManager
-from harness.registry import ModelSpec, Registry
-from harness.runners import (Runner, RunnerProbe, detect_backend, filter_args, merge_args, parse_flags,
+from hotseat.backend.kvcache import KVCache
+from hotseat.config import HotseatConfig
+from hotseat.manager import ModelManager
+from hotseat.registry import ModelSpec, Registry
+from hotseat.runners import (Runner, RunnerProbe, detect_backend, filter_args, merge_args, parse_flags,
                              parse_version)
 
 from conftest import FAKE, make_config, make_registry
@@ -120,7 +120,7 @@ def test_runner_choice(tmp_path):
     cfg2 = make_config(tmp_path, runners=cfg.runners, default_runner="ik")
     assert cfg2.runners_for(spec())[0].kind == "ik_llama.cpp"
     with pytest.raises(ValidationError, match="default_runner 'nope' is not one of the runners"):
-        HarnessConfig(runners={"a": {"path": "x"}}, default_runner="nope")
+        HotseatConfig(runners={"a": {"path": "x"}}, default_runner="nope")
 
 
 def test_model_args_per_runner_and_kind():
@@ -182,7 +182,7 @@ async def test_images_start_on_the_vision_runner(tmp_path):
 
 def test_crash_report_names_an_internal_error_not_the_gpu(tmp_path):
     from types import SimpleNamespace as NS
-    from harness.runners import RunnerInfo
+    from hotseat.runners import RunnerInfo
     reg = Registry([ModelSpec(id="router", role="router", path=tmp_path / "r.gguf"), ModelSpec(id="m", path=tmp_path / "m.gguf")])
     mgr = ModelManager(make_config(tmp_path), reg)
     srv = NS(spec=reg.get("m"), proc=NS(returncode=3221226505), alive=False, runner=Runner("ik-cpu", ["x"], "ik_llama.cpp"),
@@ -227,7 +227,7 @@ def test_kv_cache_is_tied_to_the_build(tmp_path):
     assert KVCache.signature(s7) == before
 
 
-# ---- harness runners install / bench / list -------------------------------------------------------
+# ---- hotseat runners install / bench / list -------------------------------------------------------
 
 import hashlib  # noqa: E402
 import io  # noqa: E402
@@ -235,7 +235,7 @@ import zipfile  # noqa: E402
 
 import httpx  # noqa: E402
 
-from harness import runner_tools  # noqa: E402
+from hotseat import runner_tools  # noqa: E402
 
 
 def _zip(files: dict[str, bytes]) -> bytes:
@@ -280,19 +280,19 @@ def test_install_and_register(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         runner_tools.install(cfg, "llama.cpp", "latest", "win-cuda-12.4-x64", None, echo=lambda s: None, client=client)
 
-    yml = tmp_path / "harness.yaml"
+    yml = tmp_path / "hotseat.yaml"
     yml.write_text("# my settings\nport: 8642   # keep this comment\n", encoding="utf-8")
     runner_tools.register(yml, name, exe, "llama.cpp", "official CUDA build")
     text = yml.read_text(encoding="utf-8")
     assert "# keep this comment" in text and "runners:" in text and f"runners/{name}/llama-server.exe" in text
-    from harness.config import load_config
+    from hotseat.config import load_config
     cfg2 = load_config(yml)
     assert cfg2.runner(name).command == [exe.as_posix()] and cfg2.runners[name].description == "official CUDA build"
 
 
 # ---- building from source ------------------------------------------------------------------------
 
-from harness import runner_build  # noqa: E402
+from hotseat import runner_build  # noqa: E402
 
 FAKE_CMAKE = r"""
 import os, sys, pathlib
@@ -490,7 +490,7 @@ def test_github_rate_limit_is_explained(monkeypatch):
 
 
 def test_a_bare_llama_server_runner_is_found_where_installers_put_it(tmp_path, monkeypatch):
-    from harness import config as config_mod
+    from hotseat import config as config_mod
     exe = _exe(tmp_path, "winget")
     monkeypatch.setattr(config_mod, "llama_server_candidates", lambda: [str(exe)])
     monkeypatch.setattr(config_mod.shutil, "which", lambda name: None)
@@ -567,7 +567,7 @@ def test_linux_tarballs_install_with_their_cuda_runtime(tmp_path, monkeypatch):
 
 def test_a_model_whose_runners_are_all_elsewhere_uses_the_default(tmp_path):
     a = _exe(tmp_path, "a")
-    from harness.config import PLATFORM
+    from hotseat.config import PLATFORM
     elsewhere = {k: "x" for k in ("windows", "linux", "macos") if k != PLATFORM}
     cfg = make_config(tmp_path, runners={"here": {"path": str(a)}, "win-only": {"path": elsewhere}},
                       default_runner="here")
@@ -611,7 +611,7 @@ async def test_bench_compares_runners(tmp_path):
     (tmp_path / "m.gguf").write_bytes(b"GGUF")
     cfg = make_config(tmp_path, runners={"a": {"path": FAKE_CMD}, "b": {"path": FAKE_CMD, "args": ["--fake-fail"]}})
     spec = ModelSpec(id="m", path=tmp_path / "m.gguf", args=["--n-cpu-moe", 99])
-    from harness.downloader import ModelFiles
+    from hotseat.downloader import ModelFiles
     lines = []
     res = await runner_tools.bench(cfg, spec, ModelFiles(tmp_path / "m.gguf", None), [cfg.runner("a"), cfg.runner("b")],
                                    RunnerProbe(), "hello", gap=(0, 0), echo=lines.append)
@@ -623,21 +623,21 @@ async def test_bench_compares_runners(tmp_path):
 def test_cli_list_and_check(tmp_path):
     from typer.testing import CliRunner
 
-    from harness.cli import app
+    from hotseat.cli import app
     (tmp_path / "m.gguf").write_bytes(b"GGUF")
     (tmp_path / "models.yaml").write_text(
         "models:\n  - {id: router, role: router, path: m.gguf}\n"
         "  - {id: coder, path: m.gguf, runner: [gone, fake], args: [-ngl, 99, --n-cpu-moe, 99]}\n"
         "  - {id: lost, path: m.gguf, runner: gone}\n", encoding="utf-8")
     import yaml
-    (tmp_path / "harness.yaml").write_text(yaml.safe_dump({
+    (tmp_path / "hotseat.yaml").write_text(yaml.safe_dump({
         "llama_server": FAKE_CMD, "log_dir": "logs", "runners": {"fake": {"path": FAKE_CMD}, "gone": {"path": "no/such.exe"}},
         "default_runner": "fake"}), encoding="utf-8")
-    r = CliRunner().invoke(app, ["runners", "list", "-c", str(tmp_path / "harness.yaml")])
+    r = CliRunner().invoke(app, ["runners", "list", "-c", str(tmp_path / "hotseat.yaml")])
     assert r.exit_code == 0, r.output
     assert "* fake" in r.output and "b4242 (fa4e0001)" in r.output and "models: router, coder" in r.output
     assert "gone" in r.output and "unavailable" in r.output
-    r = CliRunner().invoke(app, ["runners", "check", "-c", str(tmp_path / "harness.yaml")])
+    r = CliRunner().invoke(app, ["runners", "check", "-c", str(tmp_path / "hotseat.yaml")])
     assert r.exit_code == 1
     assert "coder                    fake                 left out: --n-cpu-moe" in r.output
     assert "lost" in r.output and "PROBLEM: no runner for lost is usable here" in r.output
@@ -647,22 +647,22 @@ def test_cli_list_and_check(tmp_path):
 
 
 def test_options_runners_tab_and_model_runner(tmp_path, qapp, monkeypatch):
-    from harness.client import options
-    from harness.client.options import OptionsDialog
+    from hotseat.client import options
+    from hotseat.client.options import OptionsDialog
 
     def no_dialogs(parent, title, text, *a, **kw):
         raise AssertionError(f"{title}: {text}")
     monkeypatch.setattr(options.QMessageBox, "warning", no_dialogs)
-    from harness.client.settings import Settings
-    from harness.config import PLATFORM, load_config
-    from harness.registry import load_registry
-    (tmp_path / "harness.yaml").write_text(
+    from hotseat.client.settings import Settings
+    from hotseat.config import PLATFORM, load_config
+    from hotseat.registry import load_registry
+    (tmp_path / "hotseat.yaml").write_text(
         "# settings\nregistry: models.yaml\nrunners:\n"
         "  vulkan:   # the winget build\n    path: {windows: C:/w/llama-server.exe, linux: /usr/bin/llama-server, "
         "macos: /opt/homebrew/bin/llama-server}\n", encoding="utf-8")
     (tmp_path / "models.yaml").write_text("models:\n  - id: coder\n    path: c.gguf\n    args: [-ngl, 99]   # gpu\n"
                                           "  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"))
     assert dlg.r_table.rowCount() == 1 and dlg.runner_values()["vulkan"]["path"]
     dlg._new_runner()
     row = dlg.r_table.rowCount() - 1
@@ -674,14 +674,14 @@ def test_options_runners_tab_and_model_runner(tmp_path, qapp, monkeypatch):
     dlg.f_default_runner.setCurrentText("vulkan")
     dlg.model_list.setCurrentRow(0)
     dlg.m_runner.setCurrentText("nope")
-    assert any("no runner called nope" in e for e in dlg.settings.validate(dlg.harness_values(), dlg.models, dlg.runner_values()))
+    assert any("no runner called nope" in e for e in dlg.settings.validate(dlg.hotseat_values(), dlg.models, dlg.runner_values()))
     dlg.m_runner.setCurrentText("ik, vulkan")
     dlg.m_runner_args.setPlainText("ik_llama.cpp: -rtr -ger\n\nvulkan: -ub 256")
     dlg._save()
-    assert dlg.saved or dlg.harness_changed
-    text = (tmp_path / "harness.yaml").read_text(encoding="utf-8")
+    assert dlg.saved or dlg.hotseat_changed
+    text = (tmp_path / "hotseat.yaml").read_text(encoding="utf-8")
     assert "# the winget build" in text and "C:/w/llama-server.exe" in text and "/opt/homebrew" in text   # comments, other systems kept
-    cfg = load_config(tmp_path / "harness.yaml")
+    cfg = load_config(tmp_path / "hotseat.yaml")
     assert cfg.default_runner == "vulkan" and cfg.runners["ik"].kind == "ik_llama.cpp"
     assert cfg.runners["ik"].path == {PLATFORM: "runners/ik/llama-server.exe"} and cfg.runners["ik"].args == ["-t", "24"]
     coder = load_registry(tmp_path / "models.yaml").get("coder")
@@ -701,8 +701,8 @@ def _wait(qapp, cond, timeout=10.0):
 
 
 def test_get_runner_dialog_builds_or_downloads(tmp_path, qapp, monkeypatch):
-    from harness.client import runner_dialog
-    from harness.client.runner_dialog import GetRunnerDialog
+    from hotseat.client import runner_dialog
+    from hotseat.client.runner_dialog import GetRunnerDialog
     cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
     plans = {"llama.cpp": runner_tools.Plan("llama.cpp", "download", "b9999", ["win-cpu-x64", "win-cuda-12.4-x64",
                                                                              "win-cuda-13.5-x64", "win-vulkan-x64"], "official"),
@@ -731,11 +731,11 @@ def test_get_runner_dialog_builds_or_downloads(tmp_path, qapp, monkeypatch):
 
 
 def test_options_adds_a_runner_it_got(tmp_path, qapp, monkeypatch):
-    from harness.client import options, runner_dialog
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
+    from hotseat.client import options, runner_dialog
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
     monkeypatch.setattr(options.QMessageBox, "warning", lambda *a, **k: (_ for _ in ()).throw(AssertionError(a[2])))
-    (tmp_path / "harness.yaml").write_text("registry: models.yaml\nrunners_dir: runners\n", encoding="utf-8")
+    (tmp_path / "hotseat.yaml").write_text("registry: models.yaml\nrunners_dir: runners\n", encoding="utf-8")
     (tmp_path / "models.yaml").write_text("models:\n  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
     exe = tmp_path / "runners" / "ik_llama.cpp-b5432-cpu" / "llama-server.exe"
 
@@ -747,7 +747,7 @@ def test_options_adds_a_runner_it_got(tmp_path, qapp, monkeypatch):
         def exec(self):
             return options.QDialog.Accepted
     monkeypatch.setattr(runner_dialog, "GetRunnerDialog", Stub)
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"))
     dlg._get_runner()
     r = dlg.runner_values()["ik_llama.cpp-b5432-cpu"]
     assert r["path"] == exe.as_posix() and r["kind"] == "ik_llama.cpp"       # absolute
@@ -767,7 +767,7 @@ def test_runner_paths_are_absolute(tmp_path):
 
 
 def test_cpu_only_help_without_gpu_flags_is_still_a_full_list():
-    from harness.runners import parse_flags
+    from hotseat.runners import parse_flags
     help_text = """  -m,    --model FNAME        model path
          --port PORT          port
   -c,    --ctx-size N         size of the prompt context
@@ -784,9 +784,9 @@ def test_cpu_only_help_without_gpu_flags_is_still_a_full_list():
 
 def test_runner_env_reaches_its_llama_server(tmp_path, monkeypatch):
     import asyncio
-    from harness.backend import llama_server
-    from harness.config import PLATFORM
-    from harness.downloader import ModelFiles
+    from hotseat.backend import llama_server
+    from hotseat.config import PLATFORM
+    from hotseat.downloader import ModelFiles
     prog = tmp_path / "llama-server.exe"
     prog.write_bytes(b"MZ")
     cfg = make_config(tmp_path, runners={"pinned": {"path": {PLATFORM: str(prog)}, "kind": "ik_llama.cpp",
@@ -912,10 +912,10 @@ def test_build_with_patches_then_rebuild(tmp_path, monkeypatch):
 
 
 def test_register_like_and_switch_models(tmp_path):
-    from harness.config import PLATFORM, load_config
-    from harness.registry import load_registry
+    from hotseat.config import PLATFORM, load_config
+    from hotseat.registry import load_registry
     other = "linux" if PLATFORM != "linux" else "windows"
-    (tmp_path / "harness.yaml").write_text(
+    (tmp_path / "hotseat.yaml").write_text(
         "registry: models.yaml\nrunners:\n"
         f"  ik-old:   # built here\n    path: {{{PLATFORM}: runners/ik-old/llama-server.exe}}\n    kind: ik_llama.cpp\n"
         f"    args: {{{PLATFORM}: [--cpu-range, '0,2']}}\n    env: {{{PLATFORM}: {{GGML_PIN_MAX_THREADS: '24'}}}}\n"
@@ -927,25 +927,25 @@ def test_register_like_and_switch_models(tmp_path):
         f"  - id: split\n    path: s.gguf\n    runner: {{{PLATFORM}: ik-old, {other}: shared}}\n"
         "  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
     exe = tmp_path / "runners" / "ik-new" / "llama-server.exe"
-    runner_tools.register(tmp_path / "harness.yaml", "ik-new", exe, "ik_llama.cpp", "newer", like="ik-old")
-    cfg = load_config(tmp_path / "harness.yaml")
+    runner_tools.register(tmp_path / "hotseat.yaml", "ik-new", exe, "ik_llama.cpp", "newer", like="ik-old")
+    cfg = load_config(tmp_path / "hotseat.yaml")
     assert cfg.runners["ik-new"].args == ["--cpu-range", "0,2"] and cfg.runners["ik-new"].env == {"GGML_PIN_MAX_THREADS": "24"}
-    assert "# built here" in (tmp_path / "harness.yaml").read_text()
-    assert runner_tools.switch_models(tmp_path / "harness.yaml", "ik-old", "ik-new") == ["coder", "split"]
+    assert "# built here" in (tmp_path / "hotseat.yaml").read_text()
+    assert runner_tools.switch_models(tmp_path / "hotseat.yaml", "ik-old", "ik-new") == ["coder", "split"]
     reg = load_registry(tmp_path / "models.yaml")
     assert reg.get("coder").runner == ["ik-new", "shared"] and reg.get("other").runner == ["shared"]
     text = (tmp_path / "models.yaml").read_text()
     assert "# ik first" in text and f"{other}: shared" in text
     # A runner that also serves other systems stays, after the new one.
-    assert runner_tools.switch_models(tmp_path / "harness.yaml", "shared", "shared-2") == ["coder", "other"]
+    assert runner_tools.switch_models(tmp_path / "hotseat.yaml", "shared", "shared-2") == ["coder", "other"]
     reg = load_registry(tmp_path / "models.yaml")
     assert reg.get("coder").runner == ["ik-new", "shared-2", "shared"] and reg.get("other").runner == ["shared-2", "shared"]
     assert f"{other}: shared" in (tmp_path / "models.yaml").read_text()        # another system's value: untouched
 
 
 def test_rebuild_dialog(tmp_path, qapp, monkeypatch):
-    from harness.client import runner_dialog
-    from harness.client.runner_dialog import RebuildRunnerDialog
+    from hotseat.client import runner_dialog
+    from hotseat.client.runner_dialog import RebuildRunnerDialog
     cfg = make_config(tmp_path, runners_dir=tmp_path / "runners")
     folder = tmp_path / "runners" / "ik-pinned"
     (folder / "patches").mkdir(parents=True)
@@ -986,16 +986,16 @@ def test_rebuild_dialog(tmp_path, qapp, monkeypatch):
 
 
 def test_options_rebuild_adds_the_new_runner_and_moves_models(tmp_path, qapp, monkeypatch):
-    from harness.client import options, runner_dialog
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
-    from harness.config import PLATFORM, load_config
-    from harness.registry import load_registry
+    from hotseat.client import options, runner_dialog
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
+    from hotseat.config import PLATFORM, load_config
+    from hotseat.registry import load_registry
     monkeypatch.setattr(options.QMessageBox, "warning", lambda *a, **k: (_ for _ in ()).throw(AssertionError(a[2])))
     exe = tmp_path / "runners" / "ik-old" / "llama-server.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"MZ")
-    (tmp_path / "harness.yaml").write_text(
+    (tmp_path / "hotseat.yaml").write_text(
         "registry: models.yaml\nrunners_dir: runners\nrunners:\n"
         f"  ik-old:\n    path: {{{PLATFORM}: runners/ik-old/llama-server.exe}}\n    kind: ik_llama.cpp\n"
         f"    args: [-t, '24']\n    env: {{GGML_PIN_MAX_THREADS: '24'}}\n", encoding="utf-8")
@@ -1013,7 +1013,7 @@ def test_options_rebuild_adds_the_new_runner_and_moves_models(tmp_path, qapp, mo
         def exec(self):
             return options.QDialog.Accepted
     monkeypatch.setattr(runner_dialog, "RebuildRunnerDialog", Stub)
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"))
     assert dlg.r_table.item(0, dlg.R_ENV).text() == "GGML_PIN_MAX_THREADS=24"
     dlg.r_table.setCurrentCell(0, dlg.R_NAME)
     dlg._rebuild_runner()
@@ -1024,7 +1024,7 @@ def test_options_rebuild_adds_the_new_runner_and_moves_models(tmp_path, qapp, mo
     dlg.r_table.item(1, dlg.R_ENV).setText("GGML_PIN_MAX_THREADS=12 GGML_PIN_SOFT=1")
     dlg.r_table.item(0, dlg.R_ENV).setText("not an assignment")          # keeps its last good value
     dlg._save()
-    cfg = load_config(tmp_path / "harness.yaml")
+    cfg = load_config(tmp_path / "hotseat.yaml")
     assert cfg.runners["ik-new"].env == {"GGML_PIN_MAX_THREADS": "12", "GGML_PIN_SOFT": "1"}
     assert cfg.runners["ik-old"].env == {"GGML_PIN_MAX_THREADS": "24"}
     assert load_registry(tmp_path / "models.yaml").get("coder").runner == ["ik-new"]
@@ -1035,7 +1035,7 @@ def test_options_rebuild_adds_the_new_runner_and_moves_models(tmp_path, qapp, mo
 
 
 def test_the_workspace_folders_are_created_when_missing(tmp_path):
-    from harness.api.app import create_app
+    from hotseat.api.app import create_app
     from fastapi.testclient import TestClient
     app = tmp_path / "app"
     cfg = make_config(tmp_path, runners_dir=app / "runners", build_dir=app / "build", temp_dir=app / "temp",
@@ -1050,7 +1050,7 @@ def test_the_workspace_folders_are_created_when_missing(tmp_path):
 
 
 def test_tidy_puts_every_runner_in_the_runners_folder(tmp_path):
-    from harness.config import PLATFORM, load_config
+    from hotseat.config import PLATFORM, load_config
     other = "linux" if PLATFORM != "linux" else "windows"
     exe = "llama-server.exe" if PLATFORM == "windows" else "llama-server"
     inside = tmp_path / "app" / "runners" / "ik" / exe
@@ -1061,7 +1061,7 @@ def test_tidy_puts_every_runner_in_the_runners_folder(tmp_path):
     away.write_bytes(b"MZ away")
     (away.parent / "ggml-base.dll").write_bytes(b"lib")
     (tmp_path / "app" / "config").mkdir()
-    h = tmp_path / "app" / "config" / "harness.yaml"
+    h = tmp_path / "app" / "config" / "hotseat.yaml"
     h.write_text(
         "registry: models.yaml\nrunners_dir: ../runners\nrunners:\n"
         f"  ik:     # built here\n    path: {{{PLATFORM}: ../runners/ik/{exe}, {other}: /x/ik}}\n    kind: ik_llama.cpp\n"
@@ -1091,14 +1091,14 @@ def test_tidy_puts_every_runner_in_the_runners_folder(tmp_path):
 
 
 def test_rename_runner_everywhere(tmp_path):
-    from harness.config import PLATFORM, load_config
-    from harness.registry import load_registry
+    from hotseat.config import PLATFORM, load_config
+    from hotseat.registry import load_registry
     exe = "llama-server.exe" if PLATFORM == "windows" else "llama-server"
     other = "linux" if PLATFORM != "linux" else "windows"
     prog = tmp_path / "runners" / "llama.cpp-winget" / exe
     prog.parent.mkdir(parents=True)
     prog.write_bytes(b"MZ")
-    h = tmp_path / "harness.yaml"
+    h = tmp_path / "hotseat.yaml"
     h.write_text("registry: models.yaml\nrunners_dir: runners\nrunners:\n"
                  f"  first: {{path: {{{PLATFORM}: {prog.as_posix()}}}}}\n"
                  f"  llama.cpp-winget:   # the Vulkan build\n    path: {{{PLATFORM}: {prog.as_posix()}}}\n"
@@ -1126,18 +1126,18 @@ def test_rename_runner_everywhere(tmp_path):
 
 
 def test_options_copies_a_chosen_program_into_the_runners_folder(tmp_path, qapp, monkeypatch):
-    from harness.client import options
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
+    from hotseat.client import options
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
     monkeypatch.setattr(options.QMessageBox, "warning", lambda *a, **k: (_ for _ in ()).throw(AssertionError(a[2])))
     asked = []
     monkeypatch.setattr(options.QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or options.QMessageBox.Yes)
-    (tmp_path / "harness.yaml").write_text("registry: models.yaml\nrunners_dir: runners\n", encoding="utf-8")
+    (tmp_path / "hotseat.yaml").write_text("registry: models.yaml\nrunners_dir: runners\n", encoding="utf-8")
     (tmp_path / "models.yaml").write_text("models:\n  - {id: router, role: router, path: r.gguf}\n", encoding="utf-8")
     away = tmp_path / "Downloads" / "llama" / "llama-server.exe"
     away.parent.mkdir(parents=True)
     away.write_bytes(b"MZ")
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"))
     dlg._new_runner()
     cfg = dlg._runner_config()
     assert cfg.ensure_dirs() == [] and cfg.runners_path.is_dir()
@@ -1154,18 +1154,18 @@ def test_options_copies_a_chosen_program_into_the_runners_folder(tmp_path, qapp,
 def test_options_finds_downloaded_models_with_a_default_runner(tmp_path, qapp):
     """The Models tab checks the models folder from the settings, which name a default runner (defined on
     the Runners tab): that mustn't make it look in the wrong folder."""
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
     conf = tmp_path / "config"
     conf.mkdir()
-    (conf / "harness.yaml").write_text(
+    (conf / "hotseat.yaml").write_text(
         "registry: models.yaml\nmodels_dir: ../models\ndefault_runner: r\nrunners:\n  r: {path: llama-server}\n",
         encoding="utf-8")
     (conf / "models.yaml").write_text(
         "models:\n  - {id: router, role: router, repo: a/b-GGUF, file: m.gguf}\n", encoding="utf-8")
     (tmp_path / "models" / "a__b-GGUF").mkdir(parents=True, exist_ok=True)
     (tmp_path / "models" / "a__b-GGUF" / "m.gguf").write_bytes(b"GGUF")
-    dlg = OptionsDialog(Settings.load(conf / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(conf / "hotseat.yaml"))
     assert dlg._models_dir() == (tmp_path / "models").resolve()
     assert dlg._is_downloaded(dlg.settings.models()[0])
     dlg.close()
@@ -1174,13 +1174,13 @@ def test_options_finds_downloaded_models_with_a_default_runner(tmp_path, qapp):
 def test_options_shows_the_first_runner_of_a_list(tmp_path, qapp):
     """A model's runner list starts with the one it runs on: the field shows its start (not the end) and the
     whole list on hover."""
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
-    (tmp_path / "harness.yaml").write_text("registry: models.yaml\nrunners:\n  a: {path: a}\n  b: {path: b}\n",
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
+    (tmp_path / "hotseat.yaml").write_text("registry: models.yaml\nrunners:\n  a: {path: a}\n  b: {path: b}\n",
                                            encoding="utf-8")
     (tmp_path / "models.yaml").write_text(
         "models:\n  - {id: router, role: router, path: r.gguf, runner: [a-very-long-runner-name, b]}\n", encoding="utf-8")
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"))
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"))
     assert dlg.m_runner.currentText() == "a-very-long-runner-name, b"
     assert dlg.m_runner.lineEdit().cursorPosition() == 0
     assert dlg.m_runner.toolTip() == "a-very-long-runner-name, b"

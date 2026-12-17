@@ -1,9 +1,9 @@
 import pytest
 
-from harness.router import BadRoute, Router, features_from_anthropic, features_from_openai
-from harness.router.classifier import parse_capability
-from harness.router.policy import NoSuitableModel, choose
-from harness.router.rules import rule_capability
+from hotseat.router import BadRoute, Router, features_from_anthropic, features_from_openai
+from hotseat.router.classifier import parse_capability
+from hotseat.router.policy import NoSuitableModel, choose
+from hotseat.router.rules import rule_capability
 
 
 class FakeManager:
@@ -179,7 +179,7 @@ async def test_tools_required_for_tool_requests(cfg, registry):
 
 
 async def test_models_not_downloaded_are_skipped(tmp_path):
-    from harness.registry import ModelSpec
+    from hotseat.registry import ModelSpec
 
     from conftest import make_config, make_registry
 
@@ -206,7 +206,7 @@ def test_audio_and_video_parts_detected():
 
 async def test_audio_needs_a_model_that_hears(cfg, tmp_path):
     from conftest import make_registry
-    from harness.registry import ModelSpec
+    from hotseat.registry import ModelSpec
     gguf = tmp_path / "dummy.gguf"
     reg = make_registry(tmp_path, [ModelSpec(id="omni", path=gguf, mmproj_path=gguf, ctx=32768, vram_mb=5000,
                                              capabilities={"audio": 9, "vision": 6, "chat": 6, "tools": 5})])

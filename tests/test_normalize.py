@@ -1,4 +1,4 @@
-from harness.api.normalize import normalize_anthropic, normalize_openai
+from hotseat.api.normalize import normalize_anthropic, normalize_openai
 
 
 def test_anthropic_inline_system_moves_to_top():

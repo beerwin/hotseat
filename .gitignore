@@ -6,7 +6,7 @@ logs/
 models/
 dist/
 /cache/
-# The workspace's folders (see harness.yaml)
+# The workspace's folders (see hotseat.yaml)
 /runners/
 /runners-linux/
 /build/

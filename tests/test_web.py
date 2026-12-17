@@ -4,8 +4,8 @@ import re
 import httpx
 import pytest
 
-from harness.client import web
-from harness.client.web import (BEGIN, END, Blocked, Web, WebError, WebSettings, check_address, defang,
+from hotseat.client import web
+from hotseat.client.web import (BEGIN, END, Blocked, Web, WebError, WebSettings, check_address, defang,
                                 html_to_text, sensitive, wrap)
 
 PUBLIC = lambda host: ["140.82.112.3"]   # noqa: E731  (a fake DNS answer: a public address)
@@ -307,7 +307,7 @@ def test_wikipedia_search_needs_a_contact_sent_only_there():
     named.search("x", "sites")
     named.fetch("https://example.com/")
     by_host = {r.url.host: r.headers["user-agent"] for r in seen}
-    assert by_host["en.wikipedia.org"] == "local-model-harness-web/1.0 (desktop client; contact: me@example.org)"
+    assert by_host["en.wikipedia.org"] == "hotseat-web/1.0 (desktop client; contact: me@example.org)"
     assert all(ua == web.USER_AGENT for h_, ua in by_host.items() if h_ != "en.wikipedia.org")
 
 
@@ -393,8 +393,8 @@ def test_ordinary_docs_arent_flagged(text):
 
 
 def _agent(tmp_path, monkeypatch, handler, approve=lambda ch: (True, "")):
-    from harness.client.agent import Agent
-    from harness.client.workspace import Workspace
+    from hotseat.client.agent import Agent
+    from hotseat.client.workspace import Workspace
     agent = Agent("http://h", Workspace(tmp_path), approve)
     monkeypatch.setattr(web, "resolve", PUBLIC)
     real_client = httpx.Client
@@ -403,7 +403,7 @@ def _agent(tmp_path, monkeypatch, handler, approve=lambda ch: (True, "")):
 
 
 def test_agent_offers_and_limits_web_tools(tmp_path, monkeypatch):
-    from harness.client.agent import MAX_WEB_CALLS
+    from hotseat.client.agent import MAX_WEB_CALLS
     agent = _agent(tmp_path, monkeypatch, lambda r: page("<p>page text</p>"))
     names = {t["function"]["name"] for t in agent.all_tools()}
     assert {"web_search", "web_fetch"} <= names and "DuckDuckGo" in agent.system() and "untrusted" in agent.system()
@@ -433,8 +433,8 @@ def test_agent_knows_addresses_from_results_and_the_user(tmp_path, monkeypatch):
 
 
 def test_web_content_tightens_approval(tmp_path, monkeypatch):
-    from harness.client.agent import UNTRUSTED_WARNING
-    from harness.client.commands import CommandSettings
+    from hotseat.client.agent import UNTRUSTED_WARNING
+    from hotseat.client.commands import CommandSettings
     asked = []
 
     def approve(ch):
@@ -455,23 +455,23 @@ def test_web_content_tightens_approval(tmp_path, monkeypatch):
     assert len(asked) == n
     agent._dispatch("write_file", {"path": "a.txt", "content": "x"})
     assert UNTRUSTED_WARNING in asked[-1].warnings                    # file changes are reviewed even with auto-apply
-    from harness.client.gui import must_review
+    from hotseat.client.gui import must_review
     assert must_review(asked[-1])
 
 
 def test_options_save_web_settings(tmp_path, qapp):
     from PySide6.QtCore import QSettings
 
-    from harness.client.gui import web_settings
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
-    from harness.config import PROJECT_ROOT
+    from hotseat.client.gui import web_settings
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
+    from hotseat.config import PROJECT_ROOT
     import shutil
-    for f in ("harness.yaml", "models.yaml"):
+    for f in ("hotseat.yaml", "models.yaml"):
         shutil.copy(PROJECT_ROOT / "config" / f, tmp_path / f)
     client = QSettings(str(tmp_path / "client.ini"), QSettings.IniFormat)
     assert web_settings(client) == WebSettings()
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), client=client)
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), client=client)
     dlg.t_engines["bing"].setChecked(False)
     dlg.t_sites["github"].setChecked(False)
     dlg.t_blocked.setPlainText("https://Tracker.example/x\n\n*.ads.example")

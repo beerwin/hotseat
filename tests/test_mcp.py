@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.client.mcp_client import (
+from hotseat.client.mcp_client import (
     McpManager, ServerConfig, load_servers, parse_import, probe, qualified_name, save_servers,
 )
 
@@ -108,18 +108,18 @@ from test_gui import qapp  # noqa: E402,F401  (the shared QApplication fixture)
 
 def test_model_calls_an_mcp_tool_with_approval(tmp_path, qapp):
     from test_client_core import sse, text_chunk, tool_chunks
-    from test_gui import FakeHarness, settle, wait_for, window
+    from test_gui import FakeHotseat, settle, wait_for, window
 
     save_servers(tmp_path / "mcp.json", [fake()])
-    fake_harness = FakeHarness(sse(*tool_chunks("c1", "mcp__fake__add", {"a": 2, "b": 3})), sse(text_chunk("It is 5.")),
+    fake_hotseat = FakeHotseat(sse(*tool_chunks("c1", "mcp__fake__add", {"a": 2, "b": 3})), sse(text_chunk("It is 5.")),
                                sse(*tool_chunks("c2", "mcp__fake__shout", {"text": "no"})), sse(text_chunk("OK, I won't.")))
-    win, _ = window(tmp_path, fake_harness, qapp)
+    win, _ = window(tmp_path, fake_hotseat, qapp)
     wait_for(qapp, lambda: "3 tools" in win.mcp_label.text())
     assert win.mcp_label.isVisible()
     from test_gui import ask
     ask(win, "add 2 and 3")
-    wait_for(qapp, lambda: fake_harness.chat_requests)
-    tools = [t["function"]["name"] for t in fake_harness.chat_requests[0]["tools"]]
+    wait_for(qapp, lambda: fake_hotseat.chat_requests)
+    tools = [t["function"]["name"] for t in fake_hotseat.chat_requests[0]["tools"]]
     assert "read_file" in tools and "mcp__fake__add" in tools          # offered next to the file tools
     wait_for(qapp, lambda: win.review.isVisible())
     assert win.review_title.text() == "The model wants to call fake › add (MCP)"
@@ -127,7 +127,7 @@ def test_model_calls_an_mcp_tool_with_approval(tmp_path, qapp):
     win.apply_btn.click()
     wait_for(qapp, lambda: not win.busy)
     wait_for(qapp, lambda: "It is 5." in win.transcript.toPlainText())
-    assert fake_harness.chat_requests[1]["messages"][-1]["content"] == "5"   # the result went back
+    assert fake_hotseat.chat_requests[1]["messages"][-1]["content"] == "5"   # the result went back
     assert "fake › add — 5" in win.transcript.toPlainText()
 
     ask(win, "shout no")
@@ -135,7 +135,7 @@ def test_model_calls_an_mcp_tool_with_approval(tmp_path, qapp):
     win.reason_edit.setText("not now")
     win.reject_btn.click()                                              # Deny
     wait_for(qapp, lambda: not win.busy)
-    assert fake_harness.chat_requests[3]["messages"][-1]["content"] == \
+    assert fake_hotseat.chat_requests[3]["messages"][-1]["content"] == \
         "The user denied this call to fake › shout. Their reason: not now"
     settle(qapp, 0.2)
     win.close()
@@ -146,15 +146,15 @@ def test_options_mcp_tab(tmp_path, qapp, monkeypatch):
 
     from PySide6.QtWidgets import QInputDialog
 
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
-    from harness.config import PROJECT_ROOT
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
+    from hotseat.config import PROJECT_ROOT
     from test_gui import wait_for
 
-    for name in ("harness.yaml", "models.yaml"):
+    for name in ("hotseat.yaml", "models.yaml"):
         sh.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
     mcp_path = tmp_path / "client" / "mcp.json"
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), mcp_path=mcp_path, workspace=str(tmp_path))
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), mcp_path=mcp_path, workspace=str(tmp_path))
     dlg.show()
     dlg.tabs.setCurrentIndex(dlg.tabs.count() - 1)
     assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "MCP" and not dlg._mcp_right.isEnabled()
@@ -183,12 +183,12 @@ def test_options_mcp_tab(tmp_path, qapp, monkeypatch):
 
 def test_auto_apply_doesnt_skip_asking_servers_or_flagged_calls(tmp_path, qapp):
     from test_client_core import sse, text_chunk, tool_chunks
-    from test_gui import FakeHarness, ask, settle, wait_for, window
+    from test_gui import FakeHotseat, ask, settle, wait_for, window
 
     quiet = fake()
     quiet.ask = False
     save_servers(tmp_path / "mcp.json", [fake(), ServerConfig(**{**quiet.__dict__, "name": "quiet"})])
-    fh = FakeHarness(sse(*tool_chunks("c1", "mcp__fake__add", {"a": 2, "b": 3})), sse(text_chunk("5.")),
+    fh = FakeHotseat(sse(*tool_chunks("c1", "mcp__fake__add", {"a": 2, "b": 3})), sse(text_chunk("5.")),
                      sse(*tool_chunks("c2", "mcp__quiet__add", {"a": 1, "b": 1})), sse(text_chunk("2.")),
                      sse(*tool_chunks("c3", "mcp__quiet__shout", {"text": "x", "path": "D:\\elsewhere\\x.txt"})),
                      sse(text_chunk("Skipped.")))

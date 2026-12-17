@@ -5,10 +5,10 @@ import json
 import httpx
 import pytest
 
-from harness.client.agent import (
+from hotseat.client.agent import (
     Agent, Finished, Routed, TextDelta, ToolFinished, ToolStarted,
 )
-from harness.client.workspace import Workspace, WorkspaceError
+from hotseat.client.workspace import Workspace, WorkspaceError
 
 
 @pytest.fixture
@@ -110,11 +110,11 @@ class Script:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
         return httpx.Response(200, content=self.bodies.pop(0), headers={
-            "content-type": "text/event-stream", "x-harness-model": "coder", "x-harness-route": "rule:code"})
+            "content-type": "text/event-stream", "x-hotseat-model": "coder", "x-hotseat-route": "rule:code"})
 
 
 def make_agent(ws, script, approve=lambda ch: (True, "")):
-    return Agent("http://harness", ws, approve, http=httpx.Client(transport=httpx.MockTransport(script)))
+    return Agent("http://hotseat", ws, approve, http=httpx.Client(transport=httpx.MockTransport(script)))
 
 
 def test_agent_reads_then_edits_with_approval(ws, tmp_path):
@@ -206,14 +206,14 @@ def test_tool_errors_go_back_to_the_model(ws):
     assert events[-1] == Finished()
 
 
-def test_harness_errors_end_the_turn(ws):
+def test_hotseat_errors_end_the_turn(ws):
     def fail(request):
         return httpx.Response(503, json={"error": {"message": "could not load coder"}})
 
     agent = Agent("http://h", ws, lambda ch: (True, ""), http=httpx.Client(transport=httpx.MockTransport(fail)))
     events = []
     agent.send("hi", events.append)
-    assert events[-1] == Finished(error="harness returned 503: could not load coder")
+    assert events[-1] == Finished(error="Hotseat returned 503: could not load coder")
 
     script = Script(b'data: {"error": {"message": "context too long"}}\n\n')
     events = []
@@ -241,7 +241,7 @@ def test_cancel_during_approval_leaves_valid_history(ws, tmp_path):
 # ---- tool calls that arrive as text -------------------------------------------
 
 def test_parse_qwen_coder_xml_calls():
-    from harness.client.agent import parse_text_tool_calls
+    from hotseat.client.agent import parse_text_tool_calls
 
     text = ("Let me look first.\n<function=list_files>\n</function>\n</tool_call>")
     assert parse_text_tool_calls(text) == ("Let me look first.", [("list_files", {})])
@@ -257,14 +257,14 @@ def test_parse_qwen_coder_xml_calls():
 
 
 def test_parse_hermes_json_calls():
-    from harness.client.agent import parse_text_tool_calls
+    from hotseat.client.agent import parse_text_tool_calls
 
     text = 'Reading it.\n<tool_call>\n{"name": "read_file", "arguments": {"path": "a.py", "limit": 5}}\n</tool_call>'
     assert parse_text_tool_calls(text) == ("Reading it.", [("read_file", {"path": "a.py", "limit": 5})])
 
 
 def test_agent_runs_tool_calls_written_as_text(ws):
-    from harness.client.agent import ContentReplaced
+    from hotseat.client.agent import ContentReplaced
 
     script = Script(
         sse(text_chunk("Checking.\n<function=read_file>\n<parameter=path>\nsrc/app.py\n</parameter>\n"),
@@ -282,7 +282,7 @@ def test_agent_runs_tool_calls_written_as_text(ws):
 
 
 def test_trailing_tool_calls_in_thinking():
-    from harness.client.agent import trailing_tool_calls
+    from hotseat.client.agent import trailing_tool_calls
 
     call = "<tool_call>\n<function=read_file>\n<parameter=path>\na.html\n</parameter>\n" \
            "<parameter=limit>\n100\n</parameter>\n</function>\n</tool_call>"
@@ -327,7 +327,7 @@ def test_a_call_drafted_mid_thought_is_not_run(ws):
 # ---- progress, context size and compaction --------------------------------------
 
 def test_tool_call_progress_and_context_measurement(ws):
-    from harness.client.agent import Stats, ToolCallDelta
+    from hotseat.client.agent import Stats, ToolCallDelta
 
     final = {"choices": [{"index": 0, "delta": {}}],
              "timings": {"cache_n": 900, "prompt_n": 100, "predicted_n": 20, "predicted_per_second": 7.5}}
@@ -366,7 +366,7 @@ def long_history():
 
 
 def test_manual_compaction(ws):
-    from harness.client.agent import SUMMARY_PROMPT, Compacted, CompactProgress, Compacting
+    from hotseat.client.agent import SUMMARY_PROMPT, Compacted, CompactProgress, Compacting
 
     script = Script(sse(text_chunk("- Goal: analyse.\n"), text_chunk("- one.py loads, two.py renders.")))
     agent = make_agent(ws, script)
@@ -436,7 +436,7 @@ def test_a_chat_stays_on_its_model(ws):
 # ---- the record of what a task did, and checking answers against it ---------------
 
 def test_claims_work_detection():
-    from harness.client.agent import claims_work
+    from hotseat.client.agent import claims_work
 
     assert claims_work("**Fixes Applied:**\n1. **Reduced Entry Matching diagram size**")
     assert claims_work("I've updated the legend and fixed the overflow.")
@@ -465,7 +465,7 @@ def test_record_and_the_running_change_list(ws, tmp_path):
 
 
 def test_an_overstated_answer_is_sent_back_and_the_missing_change_made(ws, tmp_path):
-    from harness.client.agent import Checked, Checking
+    from hotseat.client.agent import Checked, Checking
 
     script = Script(
         sse(*tool_chunks("c1", "edit_file", {"path": "src/app.py", "old_text": "a + b", "new_text": "b + a"})),
@@ -485,7 +485,7 @@ def test_an_overstated_answer_is_sent_back_and_the_missing_change_made(ws, tmp_p
 
 
 def test_a_matching_answer_is_verified_and_the_check_leaves_no_trace(ws):
-    from harness.client.agent import Checked
+    from hotseat.client.agent import Checked
 
     script = Script(
         sse(*tool_chunks("c1", "edit_file", {"path": "src/app.py", "old_text": "a + b", "new_text": "b + a"})),
@@ -517,38 +517,38 @@ def test_answers_are_checked_once_and_not_when_turned_off(ws):
 # ---- the scratch folder -------------------------------------------------------------
 
 def test_scratch_scripts_are_temporary_and_kept_ones_are_listed(ws, tmp_path):
-    from harness.client.agent import system_prompt
+    from hotseat.client.agent import system_prompt
 
-    (tmp_path / ".harness" / "scripts").mkdir(parents=True)
-    (tmp_path / ".harness" / "scripts" / "screenshot.py").write_text("print(1)\n", encoding="utf-8")
+    (tmp_path / ".hotseat" / "scripts").mkdir(parents=True)
+    (tmp_path / ".hotseat" / "scripts" / "screenshot.py").write_text("print(1)\n", encoding="utf-8")
     (tmp_path / ".git" / "info").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".git" / "info" / "exclude").write_text("# git ls-files --others --exclude-from=.git/info/exclude", encoding="utf-8")
     prompt = system_prompt(ws)
-    assert ".harness/tmp/" in prompt and "Helpers already in .harness/scripts/: screenshot.py." in prompt
+    assert ".hotseat/tmp/" in prompt and "Helpers already in .hotseat/scripts/: screenshot.py." in prompt
 
     seen = {}
     script = Script(
-        sse(*tool_chunks("c1", "write_file", {"path": ".harness/tmp/check.ps1", "content": "Get-Date\n"})),
+        sse(*tool_chunks("c1", "write_file", {"path": ".hotseat/tmp/check.ps1", "content": "Get-Date\n"})),
         sse(text_chunk("Checked.")),
     )
     asked = []
     agent = make_agent(ws, script, approve=lambda ch: (asked.append(ch) or True, ""))
     events = []
-    agent.send("check something", lambda e: (events.append(e), seen.setdefault("during", (tmp_path / ".harness/tmp/check.ps1").exists())))
+    agent.send("check something", lambda e: (events.append(e), seen.setdefault("during", (tmp_path / ".hotseat/tmp/check.ps1").exists())))
     assert asked[0].warnings == []                         # so it applies without a review (auto-apply)
-    assert events[-1].record == ["created .harness/tmp/check.ps1 (+1 -0) (temporary, deleted when the task ends)"]
-    assert not (tmp_path / ".harness" / "tmp").exists()    # deleted when the task ended
-    assert (tmp_path / ".harness" / "scripts" / "screenshot.py").exists()
+    assert events[-1].record == ["created .hotseat/tmp/check.ps1 (+1 -0) (temporary, deleted when the task ends)"]
+    assert not (tmp_path / ".hotseat" / "tmp").exists()    # deleted when the task ended
+    assert (tmp_path / ".hotseat" / "scripts" / "screenshot.py").exists()
     exclude = (tmp_path / ".git" / "info" / "exclude").read_text(encoding="utf-8")
-    assert exclude.endswith("\n/.harness/\n") and exclude.count("/.harness/") == 1
+    assert exclude.endswith("\n/.hotseat/\n") and exclude.count("/.hotseat/") == 1
     ws.prepare_scratch()
-    assert (tmp_path / ".git" / "info" / "exclude").read_text(encoding="utf-8").count("/.harness/") == 1
-    assert ".harness" not in ws.list_files(".", recursive=True)
+    assert (tmp_path / ".git" / "info" / "exclude").read_text(encoding="utf-8").count("/.hotseat/") == 1
+    assert ".hotseat" not in ws.list_files(".", recursive=True)
 
 
 def test_scratch_is_cleared_when_a_task_fails(ws, tmp_path):
-    script = Script(sse(*tool_chunks("c1", "write_file", {"path": ".harness/tmp/a.txt", "content": "x"})))
+    script = Script(sse(*tool_chunks("c1", "write_file", {"path": ".hotseat/tmp/a.txt", "content": "x"})))
     agent = make_agent(ws, script)                         # the second request finds no scripted answer
     events = []
     agent.send("go", events.append)
-    assert events[-1].error and not (tmp_path / ".harness" / "tmp").exists()
+    assert events[-1].error and not (tmp_path / ".hotseat" / "tmp").exists()

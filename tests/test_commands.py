@@ -11,9 +11,9 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtCore")
 
-from harness.client.agent import Agent, ToolOutput  # noqa: E402
-from harness.client.commands import CommandRequest, CommandSettings, run  # noqa: E402
-from harness.client.workspace import Workspace  # noqa: E402
+from hotseat.client.agent import Agent, ToolOutput  # noqa: E402
+from hotseat.client.commands import CommandRequest, CommandSettings, run  # noqa: E402
+from hotseat.client.workspace import Workspace  # noqa: E402
 
 from test_client_core import Script, sse, text_chunk, tool_chunks  # noqa: E402
 from test_gui import qapp  # noqa: E402,F401  (the shared QApplication fixture)
@@ -118,9 +118,9 @@ def test_allowlist_never_and_turning_tools_off(tmp_path):
 
 
 def test_review_panel_and_dont_ask_again(tmp_path, qapp):
-    from test_gui import FakeHarness, ask, settle, wait_for, window
+    from test_gui import FakeHotseat, ask, settle, wait_for, window
 
-    fake = FakeHarness(sse(*tool_chunks("c1", "run_command", {"command": "echo from-the-model"})), sse(text_chunk("Ran it.")))
+    fake = FakeHotseat(sse(*tool_chunks("c1", "run_command", {"command": "echo from-the-model"})), sse(text_chunk("Ran it.")))
     win, _ = window(tmp_path, fake, qapp)
     win.settings.setValue("commands/shell", SHELLS[0])
     win.settings.setValue("commands/approval", "always")
@@ -153,17 +153,17 @@ def test_options_tools_tab(tmp_path, qapp):
 
     from PySide6.QtCore import QSettings
 
-    from harness.client.gui import command_settings, disabled_tools
-    from harness.client.options import OptionsDialog
-    from harness.client.settings import Settings
-    from harness.config import PROJECT_ROOT
+    from hotseat.client.gui import command_settings, disabled_tools
+    from hotseat.client.options import OptionsDialog
+    from hotseat.client.settings import Settings
+    from hotseat.config import PROJECT_ROOT
 
-    for name in ("harness.yaml", "models.yaml"):
+    for name in ("hotseat.yaml", "models.yaml"):
         shutil.copy(PROJECT_ROOT / "config" / name, tmp_path / name)
     client = QSettings(str(tmp_path / "c.ini"), QSettings.IniFormat)
     fresh = command_settings(client)
     assert fresh.approval == "allowlist" and "git status" in fresh.allowlist and fresh.guard
-    dlg = OptionsDialog(Settings.load(tmp_path / "harness.yaml"), client=client)
+    dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), client=client)
     dlg.show_tab("Tools")
     assert "uv run pytest" in dlg.t_allow.toPlainText() and dlg.t_guard.isChecked()
     assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "Tools" and all(b.isChecked() for b in dlg.t_boxes.values())
@@ -214,9 +214,9 @@ def test_safety_check_blocks_and_asks(tmp_path):
 
 
 def test_review_panel_shows_warnings(tmp_path, qapp):
-    from test_gui import FakeHarness, ask, settle, wait_for, window
+    from test_gui import FakeHotseat, ask, settle, wait_for, window
 
-    fake = FakeHarness(sse(*tool_chunks("c1", "run_command", {"command": "rm -rf sub"})), sse(text_chunk("Left it.")))
+    fake = FakeHotseat(sse(*tool_chunks("c1", "run_command", {"command": "rm -rf sub"})), sse(text_chunk("Left it.")))
     win, _ = window(tmp_path, fake, qapp)
     ask(win, "clean")
     wait_for(qapp, lambda: win.review.isVisible())
@@ -230,9 +230,9 @@ def test_review_panel_shows_warnings(tmp_path, qapp):
 
 
 def test_auto_apply_still_asks_for_flagged_changes(tmp_path, qapp):
-    from test_gui import FakeHarness, ask, settle, wait_for, window
+    from test_gui import FakeHotseat, ask, settle, wait_for, window
 
-    fake = FakeHarness(sse(*tool_chunks("c1", "write_file", {"path": "notes.md", "content": "# Notes\n"})),
+    fake = FakeHotseat(sse(*tool_chunks("c1", "write_file", {"path": "notes.md", "content": "# Notes\n"})),
                        sse(*tool_chunks("c2", "write_file", {"path": ".git/hooks/pre-commit", "content": "#!/bin/sh\npytest\n"})),
                        sse(*tool_chunks("c3", "write_file", {"path": "clean.ps1", "content": "Remove-Item C:\\Users -Recurse\n"})),
                        sse(text_chunk("Done.")))
@@ -253,7 +253,7 @@ def test_auto_apply_still_asks_for_flagged_changes(tmp_path, qapp):
 
 
 def test_a_failed_command_asks_the_model_to_debug_it_first():
-    from harness.client.commands import CommandResult
+    from hotseat.client.commands import CommandResult
 
     failed = CommandResult(1, "Start-Process: A positional parameter cannot be found", 0.9, shell="powershell")
     text = failed.for_model()

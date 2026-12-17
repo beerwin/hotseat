@@ -1,4 +1,4 @@
-"""Benchmark models through a running harness.
+"""Benchmark models through a running hotseat.
 
     uv run python scripts/bench.py qwen3.5-9b qwen3-coder-30b-a3b [--url http://127.0.0.1:8642]
 
@@ -61,7 +61,7 @@ def tool_call(c: httpx.Client, model: str) -> str:
         "tools": [{"name": "read_file", "description": "Read a file from the project.",
                    "input_schema": {"type": "object", "properties": {"path": {"type": "string"}},
                                     "required": ["path"]}}],
-        "messages": [{"role": "user", "content": "Open src/harness/manager.py and tell me what it does."}]})
+        "messages": [{"role": "user", "content": "Open src/hotseat/manager.py and tell me what it does."}]})
     r.raise_for_status()
     j = r.json()
     calls = [b for b in j["content"] if b.get("type") == "tool_use"]
