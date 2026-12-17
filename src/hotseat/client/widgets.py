@@ -90,12 +90,14 @@ class TwoLineDelegate(QStyledItemDelegate):
         fm, fm_small = QFontMetrics(title_font), QFontMetrics(small)
         pal = option.palette
         painter.save()
-        painter.setPen(pal.highlightedText().color() if selected else pal.text().color())
+        # A selected row's background is the stylesheet's soft accent (theme.accent_soft), made for normal
+        # text: the palette's highlightedText is for the strong accent (white), unreadable on the soft one.
+        painter.setPen(pal.text().color())
         painter.setFont(title_font)
         painter.drawText(r.left(), r.top() + fm.ascent(),
                          fm.elidedText(index.data(self.TITLE) or "", Qt.ElideRight, r.width()))
         painter.setFont(small)
-        painter.setPen(pal.highlightedText().color() if selected else pal.placeholderText().color())
+        painter.setPen(pal.text().color() if selected else pal.placeholderText().color())
         painter.drawText(r.left(), r.top() + fm.height() + 2 + fm_small.ascent(),
                          fm_small.elidedText(index.data(self.DETAIL) or "", Qt.ElideRight, r.width()))
         painter.restore()

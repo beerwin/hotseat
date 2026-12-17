@@ -882,3 +882,79 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
     settle(qapp, 0.2)
     assert win.entries[-1].text == "Stopped." and win.send_btn.property("mode") == "send"
     win.close()
+
+
+def _contrast(a: "QtGui.QColor", b: "QtGui.QColor") -> float:
+    def lum(c):
+        ch = [x / 255 for x in (c.red(), c.green(), c.blue())]
+        ch = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in ch]
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_a_selected_two_line_row_is_readable(qapp, mode):
+    """The lists in Options (models, image models, system prompts): a selected row's words stand out from
+    its highlight in both themes (white on the light theme's pale blue was unreadable)."""
+    from collections import Counter
+    from PySide6.QtWidgets import QListWidget, QListWidgetItem
+    from hotseat.client import theme
+    from hotseat.client.widgets import TwoLineDelegate
+    before = "dark" if theme.current().dark else "light"
+    theme.apply(mode)
+    try:
+        lw = QListWidget()
+        lw.setItemDelegate(TwoLineDelegate(lw))
+        lw.resize(300, 200)
+        for title, detail in (("qwen3.5-9b", "uses the default"), ("qwen3-coder-30b-a3b", "own: Prefer small changes")):
+            item = QListWidgetItem()
+            item.setData(TwoLineDelegate.TITLE, title)
+            item.setData(TwoLineDelegate.DETAIL, detail)
+            lw.addItem(item)
+        lw.show()
+        lw.setCurrentRow(1)
+        qapp.processEvents()
+        img = lw.viewport().grab().toImage()
+        rect = lw.visualItemRect(lw.item(1))
+        px = [img.pixelColor(x, y) for x in range(rect.left() + 2, rect.right() - 2)
+              for y in range(rect.top() + 2, rect.bottom() - 2)]
+        bg = Counter(c.rgb() for c in px).most_common(1)[0][0]
+        bg_c = QtGui.QColor.fromRgb(bg)
+        assert bg_c != QtGui.QColor(theme.current().base), "the row isn't drawn as selected"
+        best = max(_contrast(c, bg_c) for c in px)
+        assert best >= 4.5, f"{mode}: selected text contrast {best:.1f} on {bg_c.name()}"
+    finally:
+        lw.close()
+        theme.apply(before)
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_a_selected_table_row_is_readable(qapp, mode):
+    """Options' tables (runners, image runners): a selected row as readable as a selected list row."""
+    from collections import Counter
+    from PySide6.QtWidgets import QAbstractItemView, QTableWidget, QTableWidgetItem
+    from hotseat.client import theme
+    before = "dark" if theme.current().dark else "light"
+    theme.apply(mode)
+    try:
+        t = QTableWidget(2, 2)
+        t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        for r in range(2):
+            for c in range(2):
+                t.setItem(r, c, QTableWidgetItem(f"llama.cpp-b857{r}{c}-vulkan"))
+        t.resize(400, 200)
+        t.show()
+        t.selectRow(1)
+        qapp.processEvents()
+        img = t.viewport().grab().toImage()
+        rect = t.visualItemRect(t.item(1, 0)).intersected(img.rect())
+        px = [img.pixelColor(x, y) for x in range(rect.left() + 1, rect.right() - 1)
+              for y in range(rect.top() + 1, rect.bottom() - 1)]
+        bg = QtGui.QColor.fromRgb(Counter(c.rgb() for c in px).most_common(1)[0][0])
+        assert bg != QtGui.QColor(theme.current().base), "the row isn't drawn as selected"
+        best = max(_contrast(c, bg) for c in px)
+        assert best >= 4.5, f"{mode}: selected cell contrast {best:.1f} on {bg.name()}"
+    finally:
+        t.close()
+        theme.apply(before)

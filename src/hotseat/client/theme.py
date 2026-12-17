@@ -186,6 +186,7 @@ QTreeView, QListWidget {{ background: {t.window}; border: none; outline: none; }
 QTreeView::item, QListWidget::item {{ padding: 3px 4px; border-radius: 6px; }}
 QTreeView::item:hover, QListWidget::item:hover {{ background: {t.alt}; }}
 QTreeView::item:selected, QListWidget::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
+QTableView::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
 
 QTextBrowser {{ border: none; selection-background-color: {t.accent_soft}; selection-color: {t.text}; }}
 QScrollArea {{ border: none; }}
