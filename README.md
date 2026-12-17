@@ -10,6 +10,72 @@ client ──► Hotseat :8642 ──► router ──► model manager ──�
                                │  rules → small router model → registry policy
 ```
 
+It also comes with a desktop client (chat with the models about the files in one folder, with file and
+command tools, MCP servers and skills), system prompts per model, and image generation through
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). It is written for one machine
+with a small GPU and plenty of system RAM. It picks the model for each task, and you can still pick one
+by name.
+
+## Quick start
+
+You need [uv](https://docs.astral.sh/uv/), git, and llama.cpp's `llama-server`. Any GPU llama.cpp
+supports works (Vulkan, CUDA, Metal), and so does a CPU on its own. The shipped model list targets an 8 GB GPU with
+32 GB or more of system RAM; see [Model sizes](#model-sizes) for smaller machines.
+
+```sh
+# 1. Tools (pick your system's line)
+winget install ggml.llamacpp                     # Windows
+winget install astral-sh.uv
+brew install llama.cpp uv                        # macOS, or Linux with Homebrew
+
+# 2. Hotseat
+git clone https://github.com/beerwin/hotseat
+cd hotseat
+uv sync --all-extras          # --all-extras adds the desktop client (Qt); leave it out for the proxy only
+
+# 3. First run: writes your own config/ (hotseat.yaml, models.yaml) and lists the models
+uv run hotseat models
+uv run hotseat runners list   # shows the llama-server it found
+
+# 4. Models: the router (1.2 GB, needed) and one main model
+uv run hotseat pull router qwen3.5-9b
+
+# 5. Run it
+uv run hotseat serve          # the proxy on http://127.0.0.1:8642
+uv run hotseat gui            # the desktop client, in another terminal (it starts the proxy if needed)
+```
+
+Then point a client at it: `scripts/claude-local.sh` (or `scripts\claude-local.cmd` on Windows) starts
+Claude Code on it, and any OpenAI-compatible tool can use `http://127.0.0.1:8642/v1` with the model
+`auto`. Without llama.cpp from a package manager, `uv run hotseat runners install llama.cpp` downloads
+an official release build into `runners/` instead (it lists the builds for your system; add
+`--build <name>` to pick one).
+
+**Your settings are yours.** `config/` is not tracked by git: the first run writes it from
+`src/hotseat/defaults/`, and every change from the Options window or the `hotseat` commands goes
+there. Model files, runners, caches and logs go to folders beside it (`models/`, `runners/`, `cache/`,
+`logs/`), also untracked. [`examples/m4000-workstation/`](examples/m4000-workstation/) is the author's
+own setup (Windows and WSL on a Quadro M4000): copy its `images.yaml` into `config/` to get the image
+models, or any of its files to start from it.
+
+### Model sizes
+
+The default `models.yaml` (all GGUF files from Hugging Face; `hotseat models` shows them):
+
+| model | download | needs | for |
+|---|---|---|---|
+| `router` (Qwen3.5 2B) | 1.2 GB | CPU, ~2 GB RAM | classifying tasks, background calls; always loaded |
+| `qwen3.5-9b` | 6.1 GB | ~7 GB VRAM | general, images; the one to start with |
+| `gemma-4-e4b` | 5.0 GB | ~4 GB VRAM | small model that hears and sees |
+| `qwen3-coder-30b-a3b` | 17.3 GB | ~5 GB VRAM + ~20 GB RAM | code (MoE: experts in system RAM) |
+| `qwen3.5-35b-a3b` | 21.3 GB | ~5.5 GB VRAM + ~24 GB RAM | best reasoning, images |
+| `qwen3-omni-30b-a3b` | 18.6 GB | ~5 GB VRAM + ~20 GB RAM | audio and video |
+
+Set `vram_budget_mb` in `config/hotseat.yaml` a little below your GPU's memory: models that need more
+are never picked. On a smaller GPU, lower a model's `-ngl` (layers on the GPU) in `models.yaml`; on a
+bigger one, lower the MoE models' `--n-cpu-moe` (expert layers kept in system RAM) or drop it. Options ›
+Models edits all of it, and `scripts/bench.py` measures a model through the running Hotseat.
+
 ## How a model is chosen
 
 1. **By name.** `model` is a registry id (`qwen3.5-9b`), or `auto:<capability>` (`auto:code`, `auto:reasoning`, ...).
@@ -66,42 +132,46 @@ folder; Homebrew in `/opt/homebrew/bin`, `/usr/local/bin` or `/home/linuxbrew/.l
 ```bat
 winget install ggml.llamacpp
 winget install astral-sh.uv
-cd E:\SoftwareProjects\llm\hotseat
-uv sync
+git clone https://github.com/beerwin/hotseat
+cd hotseat
+uv sync --all-extras
 uv run hotseat models              :: what's registered and downloaded
-uv run hotseat pull --all          :: ~47 GB; or pick: hotseat pull router qwen3.5-35b-a3b
+uv run hotseat pull --all          :: ~70 GB; or pick: hotseat pull router qwen3.5-9b
 uv run hotseat serve
 ```
+
+winget's llama.cpp is the Vulkan build, which runs on any recent GPU. For an NVIDIA card,
+`uv run hotseat runners install llama.cpp` lists the official CUDA builds too.
 
 **macOS** (Apple silicon uses Metal; the GPU shares system memory, so `vram_budget_mb` is how much of
 it the models may take):
 
 ```sh
 brew install llama.cpp uv
-cd ~/src/hotseat
-uv sync
-uv run hotseat pull --all
+git clone https://github.com/beerwin/hotseat
+cd hotseat
+uv sync --all-extras
+uv run hotseat pull router qwen3.5-9b
 uv run hotseat serve
 ```
 
 **Linux:** `brew install llama.cpp`, your distribution's package, or a build from
 [llama.cpp](https://github.com/ggml-org/llama.cpp) (`cmake -B build -DGGML_VULKAN=ON` or `-DGGML_CUDA=ON`,
 then `cmake --build build -j`; Hotseat finds `~/llama.cpp/build/bin/llama-server`). Install uv with
-your package manager or from its website, then `uv sync` and the same commands as above. The client needs
+your package manager or from its website, then `uv sync --all-extras` and the same commands as above. The client needs
 Qt's usual system libraries (on Ubuntu: `libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libnss3
 libxcb-cursor0`).
 
-**WSL** (Windows Subsystem for Linux) is Linux: install uv inside it, `uv sync` from the same checkout
-(`/mnt/e/...`), and get runners with `hotseat runners install` (Linux builds of llama.cpp, ik_llama.cpp
-built from source). `config/hotseat.yaml` here is shared by both sides: per-system values give WSL its
-own `runners_dir` (`runners-linux`: the runner names are the same as Windows') and `kv_cache_dir`
-(`cache/kv-linux`), and a model whose runners are all Windows-only starts on the `default_runner` instead;
-models, build sources and tools (named per system) are shared. The client opens through WSLg. The GPU is
-reached through CUDA only (WSL has no GPU Vulkan or OpenGL; llama.cpp's official CUDA 12.8 build runs on
-the M4000). Everything is in the workspace on E: (WSL's own disk image is on C:, which is nearly full), so
-WSL reads it through `/mnt/e`: loading the coder takes about 4 minutes the first time, and compiling a
-runner is several times slower than on WSL's own disk. WSL also gets only the processors `.wslconfig`
-gives it (24 here, half of Windows' 48).
+**WSL** (Windows Subsystem for Linux) is Linux: install uv inside it, `uv sync --all-extras` from the
+same checkout (`/mnt/<drive>/...`), and get runners with `hotseat runners install` (Linux builds of
+llama.cpp, ik_llama.cpp built from source). One `config/hotseat.yaml` can serve both sides: per-system
+values give WSL its own `runners_dir` (for example `runners-linux`, with the same runner names as
+Windows') and `kv_cache_dir`, and a model whose runners are all Windows-only starts on the
+`default_runner` instead; models, build sources and tools (named per system) are shared
+([the example](examples/m4000-workstation/hotseat.yaml) does this). The client opens through WSLg. The GPU
+is reached through CUDA only (WSL has no GPU Vulkan or OpenGL). WSL reads a checkout on a Windows drive
+slowly (loading a 17 GB model took about 4 minutes the first time, and compiling a runner is several
+times slower than on WSL's own disk), and it gets only the processors `.wslconfig` gives it.
 
 Routing only picks models that are already downloaded, so pull the ones you want. With
 `auto_download: true`, a request that needs a missing model downloads it first instead, which can take many
@@ -125,9 +195,10 @@ usable; until then requests say what's missing.
 | `temp/` | `temp_dir` | downloads in progress, copies and builds before they are moved into place |
 | `logs/` | `log_dir` | each model's llama-server output, Hotseat's own log |
 
-Runner paths in `hotseat.yaml` are absolute. A runner that lives elsewhere (a winget install, a program
-picked with Options › Runners › Choose program…) is copied into `runners/<name>` (the original stays):
-`hotseat runners tidy` does it for every runner of this system, `hotseat runners list` marks any outside.
+Runner paths in `hotseat.yaml` are absolute or relative to `config/`. A runner that lives elsewhere (a
+winget install, a program picked with Options › Runners › Choose program…) can be copied into
+`runners/<name>` (the original stays): `hotseat runners tidy` does it for every runner of this system,
+`hotseat runners list` marks any outside.
 KV caches are tied to a model file's name, size and date and the runner build's, not their folders, so
 moving the workspace keeps them.
 
@@ -366,9 +437,20 @@ HTTP: `GET /v1/models`, `GET /hotseat/status`, `GET /health`, `POST /v1/messages
 ## Image models
 
 Hotseat also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
-(official release builds in `runners/stable-diffusion.cpp-b1248-vulkan` and `-cpu`). `config/images.yaml`
-lists the builds and the models with their settings (size, steps, guidance, sampler); Options › Image generators
-edits it. It is read for every picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
+(official release builds, installed into `runners/`). `config/images.yaml` lists the builds and the
+models with their settings (size, steps, guidance, sampler); Options › Image generators edits it. A new
+workspace has none; to start from the example:
+
+1. Copy [`examples/m4000-workstation/images.yaml`](examples/m4000-workstation/images.yaml) into `config/`.
+   It has sd-turbo and SDXL 1.0, run by `stable-diffusion.cpp-b1248-vulkan` (falling back to `-cpu`).
+2. Download those builds from [stable-diffusion.cpp's releases](https://github.com/leejet/stable-diffusion.cpp/releases)
+   (`master-1248-c48ce01`, or a newer one) and unpack each into `runners/<name>/`. The example's paths are
+   Windows ones (`sd-cli.exe`); on other systems, change them or add `linux:` / `macos:` values.
+3. Download the model files into `models/` at the paths `images.yaml` names, for example
+   `uv run hf download stabilityai/sd-turbo sd_turbo.safetensors --local-dir models/stabilityai__sd-turbo`
+   (and `madebyollin/taesd` for fast pictures). `uv run hotseat images` says which files are missing.
+
+`images.yaml` is read for every picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
 
 - **Desktop client:** pick an image model in the model box; each message is then a picture prompt, and
   the picture is the answer (click it to open the file). Image prompts aren't sent to the language models;
@@ -448,11 +530,11 @@ per model (Options › **Runners** and Options › Models › Runner do the same
 ```yaml
 # hotseat.yaml
 runners:
-  llama.cpp-b8575-vulkan:     {path: {windows: E:/SoftwareProjects/llm/hotseat/runners/llama.cpp-b8575-vulkan/llama-server.exe}}
-  llama.cpp-b13171-cuda-12.4: {path: {windows: E:/SoftwareProjects/llm/hotseat/runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
-  ik_llama.cpp-b5432-cpu:     {path: {windows: E:/SoftwareProjects/llm/hotseat/runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
+  llama.cpp-b8575-vulkan:     {path: {windows: ../runners/llama.cpp-b8575-vulkan/llama-server.exe}}
+  llama.cpp-b13171-cuda-12.4: {path: {windows: ../runners/llama.cpp-b13171-cuda-12.4/llama-server.exe}, args: [-fa, "on"]}
+  ik_llama.cpp-b5432-cpu:     {path: {windows: ../runners/ik_llama.cpp-b5432-cpu/llama-server.exe}, kind: ik_llama.cpp}
   ik_llama.cpp-b5451-cpu-pinned:                       # built here with a local patch
-    path: {windows: E:/SoftwareProjects/llm/hotseat/runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
+    path: {windows: ../runners/ik_llama.cpp-b5451-cpu-pinned/llama-server.exe}
     kind: ik_llama.cpp
     args: {windows: [--cpu-range, "0,2,4,…,46,1,3,…,47"]}
     env: {windows: {GGML_PIN_MAX_THREADS: "24"}}        # environment variables for its llama-server
@@ -536,6 +618,10 @@ Tune `-ngl` / `--n-cpu-moe` / `ctx` per model for your hardware; `scripts/bench.
 the running Hotseat, and `llama-bench` (shipped with llama.cpp) compares raw settings quickly.
 
 ## Notes for this machine (Quadro M4000 8 GB, Xeon E5-2670 v3)
+
+The author's machine, a Dell Precision 7810 (2 × Xeon E5-2670 v3, 24 cores; 128 GB RAM; Quadro M4000
+8 GB, Maxwell), on Windows 10 and WSL. Its settings are in
+[`examples/m4000-workstation/`](examples/m4000-workstation/); the measurements behind them follow.
 
 - **Runners.** The coder and the 35B run on ik_llama.cpp's CPU build (`ik_llama.cpp-b5432-cpu`, built here
   from source; about twice winget's prompt speed, tables below), the 35B's image requests and the 9B and router on the
@@ -697,3 +783,8 @@ The suite runs on Windows and Linux (and is written for macOS too: shells, paths
 check's rules are per system; nothing in it was run on a Mac).
 
 The tests start `tests/fake_llama_server.py` in place of llama-server, so they need no GPU or model files.
+
+## License
+
+[MIT](LICENSE). The models and runners Hotseat downloads have their own licenses (shown on their Hugging
+Face and GitHub pages); SD-Turbo, for one, is for non-commercial use without Stability AI's license.
