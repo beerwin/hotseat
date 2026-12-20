@@ -136,6 +136,64 @@ def test_change_is_reviewed_before_it_is_written(tmp_path, qapp):
     win.close()
 
 
+def test_the_file_pane_is_there_only_while_a_file_is_open(tmp_path, qapp):
+    win, ws = window(tmp_path, FakeHotseat(), qapp)
+    least = win.split.widget(1).minimumSizeHint().width()      # the chat's: depends on the system's fonts
+    win.resize(260 + least + 300, 860)
+    settle(qapp)
+    assert not win.tabs.isVisible()
+    left, chat, _ = win.split.sizes()
+    assert left + chat > win.width() - 20                                  # the chat has all the room
+    (ws / "b.py").write_text("b = 1\n")
+    win.open_file(ws / "hello.py")
+    win.open_file(ws / "b.py")
+    settle(qapp)
+    assert win.tabs.isVisible() and 250 < win.tabs.width() < 350 and abs(win.split.sizes()[0] - left) < 5     # what the chat spares
+    win.close_current_tab()
+    win.close_current_tab()
+    win.resize(1600, 860)
+    settle(qapp)
+    win.open_file(ws / "hello.py")
+    win.open_file(ws / "b.py")
+    settle(qapp)
+    assert abs(win.tabs.width() - 500) < 15                    # room for all of it: the squeeze wasn't remembered
+    win.split.setSizes([left, win.split.width() - left - 420, 420])                # made narrower by hand
+    win.close_current_tab()
+    assert win.tabs.isVisible()                                # one is still open
+    win.close_current_tab()
+    win.resize(1500, 860)
+    settle(qapp)
+    assert not win.tabs.isVisible() and abs(win.split.sizes()[0] - left) < 5
+    win.open_file(ws / "hello.py")
+    settle(qapp)
+    assert abs(win.tabs.width() - 420) < 15                    # as wide as it was left
+    # View › File pane hides it while a file is open; opening one brings it back. Also with the sidebar hidden.
+    win.act_sidebar.trigger()
+    win.act_filepane.trigger()
+    settle(qapp)
+    assert not win.tabs.isVisible() and win.tabs.count() == 1 and win.act_filepane.isEnabled()
+    win.open_file(ws / "hello.py")
+    settle(qapp)
+    assert win.tabs.isVisible() and win.act_filepane.isChecked() and abs(win.tabs.width() - 420) < 15
+    win.act_sidebar.trigger()
+    settle(qapp)
+    assert abs(win.split.sizes()[0] - left) < 30, win.split.sizes()
+    win.open_file(ws / "gone.py")                              # can't be opened: nothing changes
+    win.close_current_tab()
+    win.open_file(ws / "gone.py")
+    assert not win.tabs.isVisible() and not win.act_filepane.isEnabled()
+    if os.environ.get("HOTSEAT_GUI_SHOTS"):
+        out = os.environ["HOTSEAT_GUI_SHOTS"]
+        os.makedirs(out, exist_ok=True)
+        win.resize(1400, 860)
+        settle(qapp)
+        win.grab().save(os.path.join(out, "no-file.png"))
+        win.open_file(ws / "hello.py")
+        settle(qapp)
+        win.grab().save(os.path.join(out, "file.png"))
+    win.close()
+
+
 def test_reject_with_reason_and_editor_save(tmp_path, qapp):
     fake = FakeHotseat(
         sse(*tool_chunks("c1", "write_file", {"path": "new.txt", "content": "x"})),

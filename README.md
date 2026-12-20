@@ -623,7 +623,7 @@ models about the files in one folder:
   missing changes or corrects the answer; if it matched, its "Verified" is dropped and only a ✓ line
   remains. That costs one short request (usually 10–40 s; the prompt is cached). Turn it off in
   Options › Tools › Answers. A change is refused if the file was modified on disk after the model read it.
-- **Right:** opened files. Code is syntax-highlighted (Pygments) and editable; Ctrl+S saves. Markdown
+- **Right:** opened files (double-click one in the file tree). The pane is there only while a file is open. Code is syntax-highlighted (Pygments) and editable; Ctrl+S saves. Markdown
   and HTML have **Code / Preview / Split**, and the preview follows your edits. The HTML preview is a
   Chromium view (QtWebEngine) with real CSS, but JavaScript is off and network requests are blocked:
   only CSS, images and fonts next to the file load, and clicked links open in your browser. Images

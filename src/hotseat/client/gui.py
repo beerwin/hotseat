@@ -627,23 +627,14 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget(tabsClosable=True, documentMode=True, movable=True)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.tabCloseRequested.connect(self._close_tab)
-        empty = QLabel("Double-click a file to open it here: code is highlighted, Markdown and HTML\n"
-                       "can be previewed, images are shown.", alignment=Qt.AlignCenter)
-        empty.setEnabled(False)
-        self.tabs_empty = empty
+        self.tabs.hide()                       # there only while a file is open
+        self._tabs_width, self._tabs_shown_at, self._side_width = 500, 0, 260
 
-        right = self.right_pane = QWidget()
-        rlay = QVBoxLayout(right)
-        rlay.setContentsMargins(0, 0, 0, 0)
-        rlay.addWidget(self.tabs)
-        rlay.addWidget(empty)
-        self.tabs.hide()
-
-        split = QSplitter(Qt.Horizontal)
+        split = self.split = QSplitter(Qt.Horizontal)
         split.addWidget(self.left_tabs)
         split.addWidget(chat)
-        split.addWidget(right)
-        split.setSizes([260, 640, 500])
+        split.addWidget(self.tabs)
+        split.setSizes([260, 1140, 0])
         split.setStretchFactor(1, 1)
         self.setCentralWidget(split)
 
@@ -719,7 +710,7 @@ class MainWindow(QMainWindow):
         # View
         # toggles show a tick, so no icon (it would take the tick's place)
         self.act_sidebar = A("Sidebar", lambda on: self.left_tabs.setVisible(on), "Ctrl+B", None, True)
-        self.act_filepane = A("File pane", lambda on: self.right_pane.setVisible(on), "Ctrl+Alt+B", None, True)
+        self.act_filepane = A("File pane", lambda _on: self._update_file_pane(), "Ctrl+Alt+B", None, True)
         self.act_show_files = A("Files", lambda: self._show_side(0), "Ctrl+Shift+E")
         self.act_show_chats = A("Chats", lambda: self._show_side(1), "Ctrl+Shift+H")
         # Conversation
@@ -2130,6 +2121,8 @@ class MainWindow(QMainWindow):
         i = self._editor_for(path)
         if i >= 0:
             self.tabs.setCurrentIndex(i)
+            self.act_filepane.setChecked(True)     # also when it was switched off: the file was asked for
+            self._update_file_pane()
             return
         text = newline = None
         if kind_for(path) != "image":
@@ -2143,8 +2136,32 @@ class MainWindow(QMainWindow):
         i = self.tabs.addTab(view, path.name)
         self.tabs.setTabToolTip(i, view.rel)
         self.tabs.setCurrentIndex(i)
-        self.tabs.show()
-        self.tabs_empty.hide()
+        self.act_filepane.setChecked(True)     # also when it was switched off: the file was asked for
+        self._update_file_pane()
+
+    def _update_file_pane(self) -> None:
+        """The pane with the opened files is there while a file is open and View › File pane is on. It takes its width
+        from the chat and gives it back, and comes back as wide as it was."""
+        self.act_filepane.setEnabled(self.tabs.count() > 0)
+        show = self.tabs.count() > 0 and self.act_filepane.isChecked()
+        if show != self.tabs.isHidden():
+            return
+        left, chat, width = self.split.sizes()
+        if self.left_tabs.isHidden():
+            left = self._side_width            # what it comes back with
+        else:
+            self._side_width = left
+        if show:
+            self.tabs.show()
+            room = chat - self.split.widget(1).minimumSizeHint().width()
+            width = max(self.tabs.minimumSizeHint().width(), min(self._tabs_width, room))
+            self.split.setSizes([left, chat - width, width])
+            self._tabs_shown_at = self.split.sizes()[2]
+        else:
+            if width and width != self._tabs_shown_at:      # dragged, not just squeezed by a small window
+                self._tabs_width = width
+            self.tabs.hide()
+            self.split.setSizes([left, chat + width, 0])
 
     def _retitle(self, view: FileView) -> None:
         i = self.tabs.indexOf(view)
@@ -2169,8 +2186,7 @@ class MainWindow(QMainWindow):
         self.tabs.removeTab(i)
         view.deleteLater()
         if self.tabs.count() == 0:
-            self.tabs.hide()
-            self.tabs_empty.show()
+            self._update_file_pane()
 
     def _reload_open_file(self, rel: str) -> None:
         if not self.workspace or not rel:
