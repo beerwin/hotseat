@@ -82,14 +82,170 @@ def list_models(config: Optional[Path] = ConfigOpt):
             typer.echo(f"{'':<24} {m.description}")
 
 
-@app.command("images")
-def list_images(config: Optional[Path] = ConfigOpt):
-    """List image models (images.yaml): the runner each uses here and whether its files are present."""
+def _running(cfg) -> Optional[dict]:
+    """The status of a Hotseat running at this workspace's address; None when there is none."""
+    host = "127.0.0.1" if cfg.host in ("0.0.0.0", "::", "") else cfg.host
+    try:
+        st = httpx.get(f"http://{host}:{cfg.port}/hotseat/status", timeout=2).json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(st, dict):
+        return None
+    try:
+        ours = bool(st.get("settings")) and Path(st["settings"]).samefile(cfg._config_file)
+    except OSError:
+        ours = False
+    return {**st, "url": f"http://{host}:{cfg.port}", "ours": ours}
+
+
+TaskOpt = typer.Option(None, "--for", help="What `auto` should take the model for: vision, audio, code, reasoning or chat "
+                                           "(can be repeated).")
+
+
+@app.command("add")
+def add_model(
+    model: str = typer.Argument(..., help="A GGUF model on Hugging Face (owner/repo, owner/repo/file.gguf or its "
+                                          "address), or a .gguf file here."),
+    tasks: Optional[list[str]] = TaskOpt,
+    quant: Optional[str] = typer.Option(None, help="The quantization, e.g. Q5_K_M (default: a 4-bit one, Q4_K_M first)."),
+    id_: Optional[str] = typer.Option(None, "--id", help="Its name in Hotseat (default: from the repository's)."),
+    senses: bool = typer.Option(True, help="Also get the file it sees (or hears) with, if it has one."),
+    download: bool = typer.Option(True, help="Download it now."),
+    test: bool = typer.Option(True, help="Start it once and ask it a question (with a picture, if it sees)."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Add a chat, vision or audio model to models.yaml and download it. Its own header says what it can do and how much
+    memory it needs; its scores start low, so `auto` takes it only where nothing else fits, or for the tasks given
+    with --for."""
+    from . import model_setup as setup
+    cfg, reg = _load(config)
+    try:
+        for t in tasks or []:
+            if t not in setup.TASKS:
+                raise ValueError(f"--for {t}: use {', '.join(setup.TASKS)}")
+        with httpx.Client(timeout=httpx.Timeout(30, read=120)) as client:
+            found = setup.find(model, cfg, client, quant=quant, vision_file=senses)
+        e = found.entry
+        for t in tasks or []:
+            if t in setup.NEEDS_FILE and t not in e["capabilities"]:
+                raise ValueError(f"{model} can't {'see images' if t == 'vision' else 'hear'}")
+        typer.echo(f"{e.get('repo') or Path(e['path']).parent}: {e.get('file') or Path(e['path']).name}"
+                   + (f" + {Path(m).name}" if (m := e.get("mmproj") or e.get("mmproj_path")) else "") + f", {found.size_mb / 1024:.1f} GB")
+        mid, new = setup.add(cfg, reg, e, id_)
+        reg = load_registry(cfg.registry_path)
+        spec = reg.get(mid)
+        if new:
+            typer.echo(f"{cfg.registry_path}: added {mid}; runs {found.how}, context {spec.ctx}, about {spec.vram_mb} MB of "
+                       f"GPU memory (an estimate)")
+            typer.echo("  can do: " + " ".join(f"{k}:{v}" for k, v in spec.capabilities.items()))
+        else:
+            typer.echo(f"{mid} is already in {cfg.registry_path}; its settings are kept")
+        for note in found.notes:
+            typer.echo(f"  note: {note}")
+        if download:
+            ensure_downloaded(spec, cfg.models_path, allow_download=True)
+            typer.echo(f"  -> {expected_files(spec, cfg.models_path).model}")
+        if tasks:
+            for line in setup.use(cfg, reg, mid, tasks):
+                typer.echo(f"  {line}")
+    except Exception as e:      # no network, no such model, a broken models.yaml
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    ok = not (download and test) or _try_models(cfg, [mid])
+    typer.echo(f"Use it by name ({mid})" + ("" if tasks else f", or let `auto` take it: `hotseat use {mid} --for "
+               f"{'vision' if spec.has('vision') else 'chat'}`") + ". Restart Hotseat if it is running.")
+    if not ok:
+        raise typer.Exit(1)
+
+
+@app.command("use")
+def use_model(
+    model: Optional[str] = typer.Argument(None, help="A model of models.yaml; leave it out to see which is used for what."),
+    tasks: Optional[list[str]] = TaskOpt,
+    config: Optional[Path] = ConfigOpt,
+):
+    """Choose which model `auto` takes for images, audio, code, reasoning or chat (through the scores in models.yaml)."""
+    from . import model_setup as setup
+    cfg, reg = _load(config)
+    if model is None:
+        for task, mid in setup.in_use(cfg, reg).items():
+            others = [m.id for m in reg.main_models() if m.id != mid and is_downloaded(m, cfg.models_path)
+                      and (m.has(task) or task not in setup.NEEDS_FILE)]
+            typer.echo(f"{task:<10} {mid or 'no downloaded model can'}" + (f"   (also: {', '.join(others)})" if others else ""))
+        return
+    if not tasks:
+        raise typer.BadParameter(f"say what for: --for {', '.join(setup.TASKS)}")
+    try:
+        spec = reg.models.get(model)
+        if spec is not None and not is_downloaded(spec, cfg.models_path):
+            raise ValueError(f"{model} is not downloaded; first run `hotseat pull {model}`")
+        if spec is not None and spec.vram_mb > cfg.vram_budget_mb:
+            raise ValueError(f"{model} needs {spec.vram_mb} MB of GPU memory, more than vram_budget_mb ({cfg.vram_budget_mb}), "
+                             "so `auto` never takes it")
+        changed = setup.use(cfg, reg, model, tasks)
+    except ValueError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    reg = load_registry(cfg.registry_path)
+    for line in changed:
+        typer.echo(line)
+    spec = reg.get(model)
+    if not spec.has("tools"):
+        typer.echo("note: it can't use tools, so requests that bring tools (the client's chats) go to another model")
+    typer.echo(f"{model} is used for {', '.join(tasks)}." + (" Restart Hotseat if it is running." if changed else " Nothing to change."))
+
+
+def _try_models(cfg, ids: list[str]) -> bool:
+    """Start each model and ask it something; False if one failed. Not next to a running Hotseat (one GPU)."""
+    from .model_setup import try_model
+    if _running(cfg):
+        typer.echo("  not tried: Hotseat is running and has the GPU; stop it and run `hotseat check " + " ".join(ids) + "`")
+        return True
+    reg, good = load_registry(cfg.registry_path), True
+    for mid in ids:
+        try:
+            t = asyncio.run(try_model(cfg, reg, reg.get(mid)))
+        except Exception as e:      # it doesn't start here, crashed, isn't downloaded
+            typer.echo(f"  {mid}: test failed: {e}", err=True)
+            good = False
+            continue
+        what = "shown a red picture, " if reg.get(mid).has("vision") else ""
+        answer = " ".join(t.answer.split())[:80]
+        typer.echo(f"  {mid}: {'works' if t.ok else 'runs, but the answer looks wrong'} on {t.runner} ({what}it says {answer!r})")
+        good = good and t.ok
+    return good
+
+
+@app.command("check")
+def check_models(ids: Optional[list[str]] = typer.Argument(None, help="Model ids (default: every downloaded one)."),
+                 config: Optional[Path] = ConfigOpt):
+    """Start models one by one and ask each a question, with a picture if it sees."""
+    cfg, reg = _load(config)
+    for mid in ids or []:
+        if mid not in reg:
+            raise typer.BadParameter(f"unknown model {mid!r}; known: {', '.join(reg.models)}")
+    ids = ids or [m.id for m in reg.main_models() if is_downloaded(m, cfg.models_path)]
+    if not ids:
+        raise typer.Exit(_fail("no downloaded models; get one with `hotseat pull` or `hotseat add`"))
+    if not _try_models(cfg, ids):
+        raise typer.Exit(1)
+
+
+images_app = typer.Typer(invoke_without_command=True, help="Image models (images.yaml): list them, install one.")
+app.add_typer(images_app, name="images")
+
+
+@images_app.callback()
+def list_images(ctx: typer.Context, config: Optional[Path] = ConfigOpt):
+    """List image models (images.yaml): the runner each uses here and whether its files are present. `images install`
+    adds one."""
     from .images import load_images
+    if ctx.invoked_subcommand:
+        return
     cfg = _config(config)
     s = load_images(cfg.images_path)
     if not s.models:
-        typer.echo(f"no image models ({cfg.images_path})")
+        typer.echo(f"no image models ({cfg.images_path}); get one with `hotseat images install`")
     for m in s.models.values():
         try:
             runner = s.runner_for(m)[0]
@@ -100,6 +256,95 @@ def list_images(config: Optional[Path] = ConfigOpt):
         typer.echo(f"{m.id:<16} {m.width}x{m.height} {m.steps:>3} steps  {state}  on {runner}")
         if m.description:
             typer.echo(f"{'':<16} {m.description}")
+
+
+def _try_image(cfg, model_id: str) -> Optional[str]:
+    """Make a small picture: None when it works, else what went wrong. Through the running Hotseat, which frees the
+    GPU for it, when that is this workspace's."""
+    from .image_setup import is_blank, test_request, try_model
+    from .images import load_images
+    live = _running(cfg)
+    try:
+        if live and live["ours"]:
+            req = test_request(load_images(cfg.images_path).get(model_id).steps)
+            r = httpx.post(live["url"] + "/v1/images/generations", timeout=httpx.Timeout(10, read=None), json={
+                "model": model_id, "prompt": req.prompt, "size": f"{req.width}x{req.height}", "steps": req.steps,
+                "seed": req.seed, "response_format": "url"})
+            if r.status_code != 200:
+                return r.json()["error"]["message"]
+            d = r.json()
+            made = Path(d["data"][0]["path"])
+            data, runner, seconds = made.read_bytes(), d["runner"], d["seconds"]
+            made.unlink()
+        else:
+            res = asyncio.run(try_model(cfg, model_id))
+            data, runner, seconds = res.pictures[0].data, res.runner, res.seconds
+    except Exception as e:
+        return str(e) or type(e).__name__
+    if is_blank(data):
+        return f"{runner} made a blank picture"
+    typer.echo(f"  test picture: works ({runner}, 512x512, {seconds:.1f} s)")
+    return None
+
+
+@images_app.command("install")
+def images_install(
+    ctx: typer.Context,
+    model: str = typer.Argument("sd-turbo", help="sd-turbo (5.2 GB, fast), sdxl (7.3 GB, better and slower), or a Stable "
+                                                 "Diffusion 1.x / 2.x / SDXL checkpoint: a file here, or one on Hugging Face "
+                                                 "(its address or owner/repo/file)."),
+    build: Optional[str] = typer.Option(None, help="The stable-diffusion.cpp build: vulkan, cpu, cuda12, … (default: "
+                                                   "vulkan with a GPU, else cpu). An unknown name lists them."),
+    tag: Optional[str] = typer.Option(None, help="A stable-diffusion.cpp release, or latest (default: the program that is "
+                                                 "here, else the latest)."),
+    program: Optional[Path] = typer.Option(None, help="Use this sd-cli instead of downloading one."),
+    like: Optional[str] = typer.Option(None, help="What a checkpoint is, if it isn't recognized: sd1.5, sd2 or sdxl."),
+    test: bool = typer.Option(True, help="Make a small picture at the end."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Set up an image model: stable-diffusion.cpp (an official release build, SHA-256 checked) and the model's files,
+    listed in images.yaml and tried once. What is already here is kept, so it can be run again, also to add another
+    model."""
+    from . import image_setup as setup
+    cfg = _config(config or (ctx.parent.params.get("config") if ctx.parent else None))
+    if like and like not in setup.KINDS:
+        raise typer.BadParameter(f"--like: {', '.join(setup.KINDS)}")
+    try:
+        with httpx.Client(timeout=httpx.Timeout(30, read=300)) as client:
+            p = setup.plan(model, like, client)            # first: refuses what can't run before downloading
+            for note in p.notes:
+                typer.echo(f"{p.id}: {note}")
+            runner, used = None, build or ""
+            if program is not None:
+                exe = program.expanduser().resolve()
+                if not exe.is_file():
+                    raise FileNotFoundError(f"{exe} does not exist")
+                runner = "stable-diffusion.cpp-own"
+                setup.put_runner(cfg.images_path, runner, exe, "a build of your own")
+            elif not (build or tag) and (runner := setup.installed_runner(cfg)):
+                typer.echo(f"stable-diffusion.cpp: using {runner} (--tag latest gets the newest)")
+            else:
+                runner, exe, used = setup.get_program(cfg, tag or "latest", build, typer.echo, client)
+                setup.put_runner(cfg.images_path, runner, exe, f"{used} build (official release)")
+            files = setup.get_files(cfg, p, typer.echo)
+            model_id = setup.put_model(cfg.images_path, p, files, runner)
+            if build or tag or program:                    # asked for: the first choice, also of a model that was there
+                setup.put_runner(cfg.images_path, runner, exe, "", model_id)
+            typer.echo(f"{cfg.images_path}: {model_id} on {runner}")
+            problem = _try_image(cfg, model_id) if test else None
+            if problem and used == "vulkan" and not build:         # no build was asked for: the CPU one always runs
+                typer.echo(f"  it doesn't work on the GPU here ({problem.splitlines()[-1]}); getting the CPU build")
+                runner, exe, _ = setup.get_program(cfg, tag or "latest", "cpu", typer.echo, client)
+                setup.put_runner(cfg.images_path, runner, exe, "cpu build (official release)", model_id)
+                problem = _try_image(cfg, model_id)
+    except Exception as e:      # no network, no such build or model, a broken images.yaml
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    if problem:
+        typer.echo(f"  test picture failed: {problem}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"Make a picture: hotseat image {model_id} \"a red fox in fresh snow\", or pick {model_id} in the client's model "
+               "box (restart the client if it is open).")
 
 
 @app.command("image")
@@ -457,6 +702,150 @@ def runners_bench(
 
 if __name__ == "__main__":
     app()
+
+
+speech_app = typer.Typer(no_args_is_help=True, help="Speech recognition (whisper.cpp): install it, check it.")
+app.add_typer(speech_app, name="speech")
+
+
+def _try_speech(cfg, settings, model_id: str) -> bool:
+    from .speech import SpeechError
+    from .speech_setup import try_model
+    try:
+        t = asyncio.run(try_model(settings, model_id, cfg))
+    except (SpeechError, OSError) as e:
+        typer.echo(f"  test run failed: {e}", err=True)
+        return False
+    typer.echo(f"  test run: works ({t.runner}, {t.seconds:.1f} s)")
+    return True
+
+
+def _proofreader(reg, name: Optional[str]) -> Optional[str]:
+    if name == "none":
+        return ""
+    known = [m.id for m in reg.main_models()]
+    if name and name not in known and name != "auto" and not name.startswith("auto:"):
+        raise typer.BadParameter(f"--proofread-with: unknown model {name!r}; known: {', '.join(known)}")
+    return name
+
+
+@speech_app.command("use")
+def speech_use(
+    model: Optional[str] = typer.Argument(None, help="A speech model of speech.yaml; leave it out to list them."),
+    proofread_with: Optional[str] = typer.Option(None, help="Also set the language model that corrects its misheard "
+                                                            "words: a model id, auto:chat or none."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Choose the speech model in use among the installed ones."""
+    from .speech import load_speech
+    from .speech_setup import choose
+    cfg, reg = _load(config)
+    settings = load_speech(cfg.speech_path)
+    if model is None:
+        if not settings.models:
+            typer.echo("no speech models; get one with `hotseat speech install`")
+            raise typer.Exit(1)
+        used = settings.pick(None).id
+        for m in settings.models.values():
+            typer.echo(f"{'*' if m.id == used else ' '} {m.id}  corrected by {m.proofread_with or 'nothing'}"
+                       + (f"  ({p})" if (p := settings.problem(m)) else ""))
+        typer.echo("(* in use)")
+        return
+    model = model if model in settings.models or f"whisper-{model}" not in settings.models else f"whisper-{model}"
+    reader = _proofreader(reg, proofread_with)
+    try:
+        choose(cfg.speech_path, model, {model: reader} if reader is not None else None)
+    except KeyError as e:
+        typer.echo(f"error: {e.args[0]}. Get more with `hotseat speech install --model …`", err=True)
+        raise typer.Exit(1)
+    settings = load_speech(cfg.speech_path)
+    typer.echo(f"using {model}, corrected by {settings.models[model].proofread_with or 'nothing'}")
+    if problem := settings.problem(settings.models[model]):
+        typer.echo(f"but it can't run here: {problem}", err=True)
+        raise typer.Exit(1)
+    typer.echo("Restart the desktop client if it is open.")
+
+
+@speech_app.command("install")
+def speech_install(
+    model: str = typer.Option("large-v3-turbo", help="The Whisper model: large-v3-turbo (1.6 GB), large-v3, medium, "
+                                                     "small, base, … (the ggml files of ggerganov/whisper.cpp). Or a "
+                                                     "file here, or one on Hugging Face (its address or "
+                                                     "owner/repo/file), in whisper.cpp's format."),
+    build: Optional[str] = typer.Option(None, help="The whisper.cpp build, e.g. win-cuda-12.4.0-x64 (default: the CPU "
+                                                   "build). An unknown name lists them."),
+    tag: str = typer.Option("latest", help="A whisper.cpp release, e.g. b5907."),
+    program: Optional[Path] = typer.Option(None, help="Use this whisper-cli instead of downloading one."),
+    proofread_with: Optional[str] = typer.Option(None, help="The language model that corrects misheard words: a model "
+                                                            "id, auto:chat (default: Hotseat's choice) or none."),
+    ffmpeg: bool = typer.Option(True, help="Offer to install ffmpeg when it is missing (winget, Homebrew)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Install ffmpeg without asking."),
+    config: Optional[Path] = ConfigOpt,
+):
+    """Set up speech recognition: whisper.cpp (an official release build, SHA-256 checked), a Whisper model and
+    ffmpeg, listed in speech.yaml and tried once. The model becomes the one in use. What is already here is kept,
+    so it can be run again, also to add another model."""
+    import sys
+
+    from .client.media import INSTALL_HINT, ffmpeg_path
+    from .speech import load_speech
+    from .speech_setup import add_to_yaml, ffmpeg_command, get_model, get_whisper, install_ffmpeg, is_gpu
+    cfg, reg = _load(config)
+    proofread_with = _proofreader(reg, proofread_with)
+    try:
+        if program is not None:
+            exe = program.expanduser().resolve()
+            if not exe.is_file():
+                raise FileNotFoundError(f"{exe} does not exist")
+            runner, gpu = "whisper.cpp-own", is_gpu(build or "")
+        else:
+            with httpx.Client(timeout=httpx.Timeout(30, read=300)) as client:
+                runner, exe, gpu = get_whisper(cfg, tag, build, typer.echo, client)
+        model_id, model_file = get_model(cfg, model, typer.echo)
+        model_id = add_to_yaml(cfg.speech_path, runner, exe, gpu, model_id, model_file, proofread_with)
+        settings = load_speech(cfg.speech_path)
+    except Exception as e:      # no network, no such build or model, a broken speech.yaml
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{cfg.speech_path}: {model_id} on {runner}, corrected by "
+               f"{settings.models[model_id].proofread_with or 'nothing'}")
+    ok = _try_speech(cfg, settings, model_id)
+    if ffmpeg_path():
+        typer.echo("ffmpeg: found")
+    else:
+        command = ffmpeg_command() if ffmpeg else []
+        if command and (yes or (sys.stdin.isatty() and typer.confirm(
+                f"ffmpeg is missing; the client needs it for audio and video. Run `{' '.join(command)}`?", default=True))) \
+                and install_ffmpeg(command):
+            typer.echo("ffmpeg: installed")
+        else:
+            typer.echo(f"ffmpeg: missing, and the client needs it for audio and video; {INSTALL_HINT}")
+    if not ok:
+        raise typer.Exit(1)
+    typer.echo("Restart the desktop client to get the transcribe tool.")
+
+
+@speech_app.command("check")
+def speech_check(config: Optional[Path] = ConfigOpt):
+    """Say which speech models can run here, try each on two seconds of silence, and look for ffmpeg."""
+    from .client.media import INSTALL_HINT, ffmpeg_path
+    from .speech import load_speech
+    cfg = _config(config)
+    try:
+        settings = load_speech(cfg.speech_path)
+    except Exception as e:
+        typer.echo(f"error: {cfg.speech_path}: {e}", err=True)
+        raise typer.Exit(1)
+    if not settings.models:
+        typer.echo("no speech models; get one with `hotseat speech install`")
+        raise typer.Exit(1)
+    good = 0
+    for m in settings.models.values():
+        problem = settings.problem(m)
+        typer.echo(f"{m.id}: {problem or settings.runner_for(m)[0]}; corrected by {m.proofread_with or 'nothing'}")
+        good += not problem and _try_speech(cfg, settings, m.id)
+    typer.echo("ffmpeg: " + ("found" if ffmpeg_path() else f"missing (the client needs it); {INSTALL_HINT}"))
+    raise typer.Exit(0 if good and ffmpeg_path() else 1)
 
 
 @app.command()

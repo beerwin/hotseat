@@ -47,6 +47,8 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "registry": ("Files", "Model list file", "models.yaml, relative to the settings file's folder."),
     "images": ("Files", "Image model list file", "images.yaml (stable-diffusion.cpp builds and image models), relative "
                                                   "to the settings file's folder. Read for every picture: edits apply at once."),
+    "speech": ("Files", "Speech model list file", "speech.yaml (whisper.cpp builds and speech recognition models), "
+               "relative to hotseat.yaml's folder. Read for every recording; a missing file means no speech models."),
     "images_dir": ("Files", "Pictures folder", "Where the pictures the image models make are saved."),
     "prompts": ("Files", "System prompt file", "prompts.yaml (the System prompts tab), relative to the settings "
                                                "file's folder. Read again when it changes: edits apply at once."),
@@ -273,6 +275,7 @@ class OptionsDialog(QDialog):
         self.mcp_changed = False
         self.skills_changed = False
         self.images_changed = False
+        self.speech_changed = False
         self.prompts_changed = False
         self.prompts = None
         self.setWindowTitle("Options")
@@ -334,6 +337,62 @@ class OptionsDialog(QDialog):
         ids = [m.get("id") for m in self.models if m.get("id") and m.get("role", "main") != "router"]
         self.prompts = PromptsTab(doc, ids, self)
         return self.prompts
+
+    def _speech_section(self, lay) -> None:
+        """Which speech model the transcribe tool uses, and which language model corrects it (speech.yaml)."""
+        from ..speech import load_speech
+        form = QFormLayout(_section("Speech recognition", lay))
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        p = Path(str(self.settings.hotseat_values().get("speech") or "speech.yaml"))
+        self.speech_path = p if p.is_absolute() else (self.settings.hotseat_path.parent / p).resolve()
+        self.s_model = self.s_reader = None
+        try:
+            speech = load_speech(self.speech_path)
+        except Exception as e:
+            form.addRow(_hint(f"Can't read {self.speech_path}: {e}"))
+            return
+        if not speech.models:
+            form.addRow(_hint("No speech model yet. Run `uv run hotseat speech install` in Hotseat's folder, then open "
+                              "Options again."))
+            return
+        self._readers = {m.id: m.proofread_with for m in speech.models.values()}       # as edited here
+        self.s_model, self.s_reader = QComboBox(), QComboBox()
+        for m in speech.models.values():
+            problem = speech.problem(m)
+            self.s_model.addItem(m.id + (" (can't run here)" if problem else ""), m.id)
+            self.s_model.setItemData(self.s_model.count() - 1, problem or m.description, Qt.ToolTipRole)
+        self.s_model.setCurrentIndex(self.s_model.findData(speech.pick(None).id))
+        self.s_reader.addItem("Hotseat's choice (the best chat model you have)", "auto:chat")
+        self.s_reader.addItem("None: keep what the speech model heard", "")
+        for spec in self.models:
+            if spec.get("id") and spec.get("role", "main") != "router":
+                self.s_reader.addItem(spec["id"], spec["id"])
+
+        def show() -> None:
+            reader = self._readers[self.s_model.currentData()]
+            if self.s_reader.findData(reader) < 0:
+                self.s_reader.addItem(reader, reader)
+            self.s_reader.setCurrentIndex(self.s_reader.findData(reader))
+        show()
+        self.s_model.currentIndexChanged.connect(lambda _: show())
+        self.s_reader.activated.connect(
+            lambda _: self._readers.update({self.s_model.currentData(): self.s_reader.currentData()}))
+        self._speech_initial = (self.s_model.currentData(), dict(self._readers))
+        form.addRow("Speech model", _with_hint(self.s_model, "Used by Transcribe speech. Larger models hear better and "
+                                                             "take longer. Add one with `uv run hotseat speech install "
+                                                             "--model …`."))
+        form.addRow("Corrected by", _with_hint(self.s_reader, "The language model that corrects misheard words for this "
+                                                              "speech model. Pick one that writes your language well; "
+                                                              "small models correct little."))
+
+    def _save_speech(self) -> None:
+        if self.s_model is None or (self.s_model.currentData(), self._readers) == self._speech_initial:
+            return
+        from ..speech_setup import choose
+        model, before = self.s_model.currentData(), self._speech_initial
+        choose(self.speech_path, model if model != before[0] else None,
+               {k: v for k, v in self._readers.items() if v != before[1][k]})
+        self.speech_changed = True       # read for every recording: no restart needed
 
     def _images_tab(self) -> QWidget:
         from .image_options import ImagesTab
@@ -533,6 +592,10 @@ class OptionsDialog(QDialog):
             ("list_files", "List files", "See which files and folders the open folder has."),
             ("read_file", "Read files", "Read text files in the open folder."),
             ("search_files", "Search files", "Search the folder's files for text."),
+            ("open_media", "Open audio, video and pictures", "Hear or see media files in the open folder (audio and video "
+                                                               "need ffmpeg). Limits are in Options › Client."),
+            ("transcribe", "Transcribe speech", "Get the words spoken in a recording with Hotseat's speech model "
+                                                 "(speech.yaml; offered only when one is set up)."),
             ("write_file", "Create and replace files", "You review each change unless 'apply file changes without asking' is on "
                                                        "(changes the safety check flags always ask)."),
             ("edit_file", "Edit files", "Change parts of files; reviewed like the above."),
@@ -545,6 +608,8 @@ class OptionsDialog(QDialog):
             cb.setChecked(key not in off)
             self.t_boxes[key] = cb
             form.addRow("", _with_hint(cb, help_text))
+
+        self._speech_section(lay)
 
         from .gui import web_settings
         from .web import ENGINES, SITES, WebSettings
@@ -1849,6 +1914,12 @@ class OptionsDialog(QDialog):
                 QMessageBox.warning(self, "Can't save", str(e))
                 return
             self.images_changed = True
+        if self.client is not None:
+            try:
+                self._save_speech()
+            except Exception as e:
+                QMessageBox.warning(self, "Can't save", f"{self.speech_path}: {e}")
+                return
         if self.skills_dir is not None and self.client is not None:
             disabled = sorted(self._skills_disabled)
             if set(disabled) != self._skills_disabled_initial:

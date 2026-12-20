@@ -16,6 +16,7 @@ dependencies = [
     "typer>=0.12",
     "ruamel-yaml>=0.18",
     "mcp>=1.9",
+    "python-multipart>=0.0.20",
 ]
 
 [project.scripts]

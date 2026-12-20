@@ -334,6 +334,8 @@ class MainWindow(QMainWindow):
         self.mcp = McpManager(on_change=lambda: self.bridge.mcp_changed.emit(), log_dir=self.mcp_path.parent / "logs")
         self.chat_id: str | None = None
         self.model_ctx: dict[str, int] = {}
+        self.model_caps: dict[str, set[str]] = {}
+        self.speech_models: dict[str, str] = {}      # Hotseat's speech models that can run -> their proofreader
         self.image_models: dict[str, dict] = {}   # Hotseat's image models: the message is a picture prompt
         self._picture_job: PictureJob | None = None
         self.attachments: list[Attachment] = []  # waiting to be sent with the next message
@@ -1292,6 +1294,9 @@ class MainWindow(QMainWindow):
         self.agent.max_tokens = client_setting(self.settings, "client/max_tokens")
         self.agent.compact_threshold = client_setting(self.settings, "client/compact_percent") / 100
         self.agent.model_ctx = self.model_ctx
+        self.agent.model_caps = self.model_caps
+        self.agent.media = media_limits(self.settings)
+        self.agent.speech_models = self.speech_models
         self.agent.check_answers = str(self.settings.value("tools/check_answers", True)).lower() not in ("false", "0")
 
     def new_chat(self) -> None:
@@ -1886,10 +1891,17 @@ class MainWindow(QMainWindow):
 
     def _on_models(self, models: list[dict]) -> None:
         self._models_loaded = True
+        self.speech_models.clear()
+        self.speech_models.update({m["id"]: m.get("proofread_with") or "" for m in models
+                                   if m.get("role") == "speech" and m.get("ready")})
+        models = [m for m in models if m.get("role") != "speech"]      # not something to chat with
         ids = [m["id"] for m in models]
         self.image_models = {m["id"]: m for m in models if m.get("role") == "image"}
         self.model_ctx.clear()
         self.model_ctx.update({m["id"]: m["ctx"] for m in models if m.get("ctx")})
+        self.model_caps.clear()
+        self.model_caps.update({m["id"]: {c for c, score in m["capabilities"].items() if score}
+                                for m in models if m.get("capabilities") and m.get("role") != "router"})
         self._update_context()
         current = self.model_box.currentText()
         self.model_box.blockSignals(True)
@@ -1968,7 +1980,7 @@ class MainWindow(QMainWindow):
             self._start_mcp()
         if dlg.skills_changed:
             self._load_skills()
-        if dlg.images_changed:
+        if dlg.images_changed or dlg.speech_changed:
             self._models_loaded = False          # the model box lists the image models: fetch them again
         if not dlg.hotseat_changed:
             self.status.showMessage("Saved.", 5000)

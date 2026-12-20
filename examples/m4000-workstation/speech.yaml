@@ -1,0 +1,26 @@
+# Speech recognition, run by Hotseat with whisper.cpp's whisper-cli (POST /v1/audio/transcriptions, and the
+# desktop client's `transcribe` tool). Read for every recording. Relative paths are resolved against this folder.
+# `hotseat speech install` writes a file like this one for you.
+
+default: whisper-large-v3-turbo      # the model in use (`hotseat speech use <model>`, or Options › Tools)
+
+# whisper.cpp builds (official releases, ggml-org/whisper.cpp b5907). A CPU runner works while a language model
+# stays loaded; give a GPU build `gpu: true`, and Hotseat unloads the language model while it runs.
+runners:
+  whisper.cpp-b5907-blas:
+    path: {windows: ../runners/whisper.cpp-b5907-blas/whisper-cli.exe}
+    args: [-t, "20"]                 # 157 s of speech: 78 s with 20 threads, 83 s with 24; the plain CPU build 89 s
+    description: CPU build with OpenBLAS
+
+models:
+  # Compared 2026-12-19 on 2:37 of Hungarian speech: large-v3 (q5_0) took 147 s and dropped
+  # part of a sentence; Qwen3-ASR 1.7B 69 s with many wrong words; Qwen3-Omni doesn't list Hungarian as a language
+  # it hears and wrote many non-words.
+  whisper-large-v3-turbo:
+    description: Whisper large-v3 turbo (OpenAI, MIT license), about 100 languages
+    model: ../models/ggerganov__whisper.cpp/ggml-large-v3-turbo.bin
+    runner: [whisper.cpp-b5907-blas]
+    language: auto                   # detected from the first 30 seconds
+    # Corrects misheard words for the client's transcribe tool. On the same talk Qwen4 worked out the most;
+    # qwen3.5-35b-a3b was close and more cautious, the small models and the coder left the mistakes in.
+    proofread_with: qwen4-35b-a3b

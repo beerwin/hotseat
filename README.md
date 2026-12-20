@@ -43,6 +43,13 @@ uv run hotseat pull router qwen3.5-9b
 # 5. Run it
 uv run hotseat serve          # the proxy on http://127.0.0.1:8642
 uv run hotseat gui            # the desktop client, in another terminal (it starts the proxy if needed)
+
+# Optional: transcripts and subtitles (1.6 GB; also offers to install ffmpeg, which all audio and video needs)
+uv run hotseat speech install
+# Optional: a model that hears and sees, for questions about sound and video (5 GB)
+uv run hotseat pull gemma-4-e4b
+# Optional: a model that makes pictures (5 GB)
+uv run hotseat images install
 ```
 
 Then point a client at it: `scripts/claude-local.sh` (or `scripts\claude-local.cmd` on Windows) starts
@@ -60,8 +67,7 @@ an official release build into `runners/` instead; see [Installing runners](#ins
 `src/hotseat/defaults/`, and every change from the Options window or the `hotseat` commands goes
 there. Model files, runners, caches and logs go to folders beside it (`models/`, `runners/`, `cache/`,
 `logs/`), also untracked. [`examples/m4000-workstation/`](examples/m4000-workstation/) is the setup of
-the test machine (Windows and WSL): copy its `images.yaml` into `config/` to get the image
-models, or any of its files to start from it.
+the test machine (Windows and WSL): copy any of its files into `config/` to start from it.
 
 ### Model sizes
 
@@ -102,7 +108,31 @@ downloaded models, so a model you haven't pulled is never chosen (unless `auto_d
 
 ### Any GGUF model
 
-Hotseat runs anything llama.cpp runs, as a GGUF file. To add one:
+Hotseat runs anything llama.cpp runs, as a GGUF file. One command adds it, whether it only chats or also sees
+images or hears:
+
+```sh
+uv run hotseat add unsloth/Qwen3.5-9B-GGUF                  # a repository on Hugging Face
+uv run hotseat add <owner>/<repo>/<file>.gguf               # one file of it, or its web address
+uv run hotseat add <owner>/<repo> --quant Q5_K_M --for vision
+```
+
+It reads the start of the file on Hugging Face to see what the model is, picks a 4-bit version and the file it sees
+or hears with, works out how to fit it into `vram_budget_mb`, writes it to `config/models.yaml`, downloads it, and
+starts it once with a question (about a picture, if it sees). The memory figure is an estimate. The new model's scores
+start low, so `auto` doesn't prefer it until you say so with `--for`, or later:
+
+```sh
+uv run hotseat use                                 # which model `auto` takes for what
+uv run hotseat use qwen3.5-9b --for vision         # images go to this one; also audio, code, reasoning, chat
+uv run hotseat check qwen3.5-9b                    # start it and ask it something (no name: every downloaded one)
+```
+
+`use` changes the scores in `models.yaml`: it raises this model's and lowers those that are too close. Restart
+Hotseat afterwards. A model whose chat template has no tools never gets the desktop client's chats on `auto`, which
+bring tools; pick it by name.
+
+To add one by hand instead:
 
 1. **Find it on Hugging Face.** Search for the model name plus "GGUF" (unsloth, bartowski and
    ggml-org publish most of them). A repository holds the same model at several quantizations: `Q4_K_M`
@@ -157,8 +187,8 @@ There is one; it should be small and fast on the CPU (the shipped one is Qwen3.5
 ### A new image model
 
 Image models are listed in `config/images.yaml` and run with stable-diffusion.cpp's `sd-cli`; see
-[Image models](#image-models). stable-diffusion.cpp runs models that come as one checkpoint file
-(Stable Diffusion 1.x, 2.x, SDXL and their fine-tunes, as `.safetensors`, `.ckpt` or `.gguf`). Download
+[Image models](#image-models). `uv run hotseat images install <owner>/<repo>/<file>` adds one. stable-diffusion.cpp runs models that come as one checkpoint file
+(Stable Diffusion 1.x, 2.x, SDXL and their fine-tunes, as `.safetensors`, `.ckpt` or `.gguf`). By hand: download
 the file (`uv run hf download <owner>/<repo> <file> --local-dir models/<owner>__<repo>`, or from wherever it
 is published; [vetting it is up to you](#adding-models)) and add it in Options › Image generators › Add,
 or in `images.yaml`:
@@ -185,7 +215,9 @@ picture, so no restart is needed; `uv run hotseat images` says whether its files
 A runner is one llama-server program: Hotseat starts it for each model. It needs at least one: a
 llama.cpp from a package manager on PATH (`winget install ggml.llamacpp`, `brew install llama.cpp`), or
 one installed into `runners/` with `hotseat runners install` (or Options › Runners › Download or build…).
-Image models use stable-diffusion.cpp's `sd-cli` instead, installed by hand (see [Image models](#image-models)).
+Image models use stable-diffusion.cpp's `sd-cli` instead, installed with `hotseat images install` (see [Image models](#image-models)), and
+speech recognition uses whisper.cpp's `whisper-cli` (`hotseat speech install`; see
+[Speech recognition](#speech-recognition)).
 
 > [!WARNING]
 > **Choosing and vetting runners is your own responsibility.** A runner is a program that runs with
@@ -447,8 +479,25 @@ models about the files in one folder:
   becomes its sound track plus frames, one every 2 s, at most 24, scaled to 448 px, each labelled
   with its time, so a model that sees and hears gets both (llama.cpp's own video input passes only
   frames). Audio and video need ffmpeg (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, or your
-  package manager); limits are in Options › Client › Audio and video attachments. The chat file keeps
-  what was sent (length, frames), not the media.
+  package manager); limits are in Options › Client › Audio and video attachments. The chat shows
+  only a description (length, frames), but its saved file holds the converted sound and frames, so you can
+  continue it later: about 2.5 MB per minute of sound.
+- **Media files in the open folder:** you don't have to attach them. Ask for "a transcript of talk.mp4,
+  saved as a text file" and the model opens the file itself with `open_media`, hears or sees it, and writes
+  the result into the folder with `write_file`, which you review like any other change. It can take a part
+  (start and end), only a video's sound or only its frames, and filter out steady background noise first.
+  The model's own audio encoder does the listening, so this needs a
+  model with the `audio` capability (`vision` for pictures). On `auto`, Hotseat moves the chat to one once
+  the file is open; a model you chose by name has to have it. Sound longer than the limit above
+  is opened in parts. These models understand speech, but only in the languages they were trained to hear, and
+  they misspell: for the words themselves, set up a speech model (next item).
+- **Transcripts and subtitles:** with a [speech model](#speech-recognition), the model gets a `transcribe` tool,
+  whichever model you chat with. "Transcribe talk.mp4 and save it" writes `talk.txt` and, uncorrected,
+  `talk.raw.txt`; "make subtitles for talk.mp4" writes `talk.srt`. You review each file, and an existing file
+  with other content is never replaced (the new one gets a number). After the speech model, a language model
+  corrects misheard words; a correction that doesn't sound like what was heard is refused, and the original
+  words stay, marked `[?]`. Check a transcript against the recording before you publish it: a correction can be
+  plausible and wrong. Turn both tools off in Options › **Tools**.
 - **Web search** (Options › Tools › **Web**): `web_search` searches the web with a search engine (DuckDuckGo,
   then Bing if it gives nothing; a Brave Search API key or your own SearXNG go first when set), or Stack Overflow,
   MDN, GitHub, Microsoft Learn and Wikipedia through their own search. `web_fetch` opens a page on **any public
@@ -620,9 +669,18 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 | `hotseat serve` | run the proxy (`-v` for debug logs) |
 | `hotseat models` | list registered models, download state, capabilities |
 | `hotseat pull <id>... \| --all` | download model files |
+| `hotseat add <owner/repo> [--quant Q] [--for TASK]` | add any GGUF model from Hugging Face, or a file here: finds its files, estimates its memory, downloads and tries it |
+| `hotseat use [<model> --for TASK]` | which model `auto` takes for images, audio, code, reasoning and chat, or choose one |
+| `hotseat check [<model>...]` | start models and ask each a question, with a picture if it sees |
+| `hotseat images` | the image models, and what is missing for them |
+| `hotseat images install [<model>] [--build B] [--tag T]` | set up an [image model](#image-models): stable-diffusion.cpp and SD-Turbo, SDXL or another checkpoint |
+| `hotseat image <model> "<prompt>"` | make a picture |
 | `hotseat route "<task>" [--tools] [--image] [--audio] [--model auto:code]` | dry run: which model would serve it |
 | `hotseat status` | what the running proxy has loaded |
 | `hotseat gui [folder]` | the desktop client |
+| `hotseat speech install [--model M] [--build B] [--proofread-with ID]` | set up [speech recognition](#speech-recognition), or add a model: whisper.cpp, a Whisper model and ffmpeg |
+| `hotseat speech use [<model>] [--proofread-with ID]` | list the speech models, or choose the one in use and what corrects it |
+| `hotseat speech check` | try the speech models in speech.yaml and look for ffmpeg |
 | `hotseat runners list [--refresh]` | runners (llama-server builds), their version and backend, which models use them |
 | `hotseat runners check` | per model: the runner it starts on and flags that runner doesn't know |
 | `hotseat runners install <llama.cpp\|ik_llama.cpp> [--tag T] [--build B] [--patch F…]` | get a runner and add it: the official release build when the project publishes them for this system (SHA-256 checked), else built here from its source, with local patches if given; without `--build` it says which and lists the builds |
@@ -634,22 +692,93 @@ curl http://127.0.0.1:8642/v1/chat/completions -H "content-type: application/jso
 HTTP: `GET /v1/models`, `GET /hotseat/status`, `GET /health`, `POST /v1/messages/count_tokens` (an estimate),
 `POST /hotseat/shutdown` (stops Hotseat and its models; only from this machine).
 
+## Speech recognition
+
+Hotseat turns speech into text with [whisper.cpp](https://github.com/ggml-org/whisper.cpp). One command sets it up:
+
+```sh
+uv run hotseat speech install
+```
+
+It downloads whisper.cpp's official CPU build for Windows or Linux into `runners/` (SHA-256 checked) and the Whisper
+model `large-v3-turbo` (1.6 GB, about 100 languages) into `models/`, writes them to `config/speech.yaml`, tries them
+once, and offers to install ffmpeg with winget or Homebrew if it is missing (on Linux it tells you to use your
+package manager). What is already there is kept, so you can run it again. Then restart the desktop client.
+
+- **macOS:** whisper.cpp publishes no builds for it. Run `brew install whisper-cpp` first; the command then uses that.
+- **On an NVIDIA GPU (Windows):** `--build win-cuda-12.4.0-x64`. Hotseat then unloads the language model while it
+  transcribes. `--tag b5907` picks a release, `--program <path>` a whisper-cli you built yourself.
+- **Check it:** `uv run hotseat speech check` tries every model in `speech.yaml` and looks for ffmpeg.
+
+### Choosing the models
+
+Two models share the work, and you can change both, for your language or for speed. In the client:
+Options › Tools › **Speech recognition**. Or with the commands:
+
+```sh
+uv run hotseat speech install --model small        # add a model; it becomes the one in use
+uv run hotseat speech use                          # list the installed ones (* in use)
+uv run hotseat speech use large-v3-turbo           # switch
+uv run hotseat speech use large-v3-turbo --proofread-with qwen3.5-35b-a3b
+```
+
+- **The speech model** hears the words. `small` (0.5 GB) is faster and less exact, `large-v3` (3 GB) slower; any other
+  `ggml-<name>.bin` of [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) works too. Each covers
+  about 100 languages, some much better than others.
+- **A model fine-tuned for your language:** `--model` also takes a file on your computer (used where it is), or one on
+  Hugging Face: its address, or `owner/repo/file.bin`. It must be in whisper.cpp's format (ggml); for others, see
+  whisper.cpp's `models/convert-h5-to-ggml.py`.
+- **The correcting model** fixes misheard words for the client. By default Hotseat picks the best chat model you have
+  downloaded. `--proofread-with <model id>` names one that writes your language well, and `none` turns corrections
+  off. Small models correct little.
+- **The language** is detected from the first 30 seconds. If it guesses wrong, set `language: hu` (a code) for the
+  model in `speech.yaml`.
+
+### By hand, and from other programs
+
+To set it up by hand, start from [`examples/m4000-workstation/speech.yaml`](examples/m4000-workstation/speech.yaml).
+The warnings about vetting [models](#adding-models) and [runners](#installing-runners) apply here too.
+
+`speech.yaml` is read for every recording. A CPU build runs next to the loaded language model; give a GPU build
+`gpu: true`, and Hotseat unloads the language model while it runs. One recording is transcribed at a time;
+`logs/speech.log` has whisper-cli's output, not what was said.
+
+Other programs can use OpenAI's API: `POST /v1/audio/transcriptions` (multipart form: `file`, `model`, `language`,
+`prompt`, `temperature`, `response_format` json, text, verbose_json, srt or vtt). It gives the uncorrected text.
+`whisper-1`, or no model, means the one in use. wav, mp3, flac and ogg are read directly; other formats
+need ffmpeg.
+
+```bash
+curl http://127.0.0.1:8642/v1/audio/transcriptions -F file=@talk.mp3 -F response_format=srt
+```
+
 ## Image models
 
 Hotseat also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 (official release builds, installed into `runners/`). `config/images.yaml` lists the builds and the
 models with their settings (size, steps, guidance, sampler); Options › Image generators edits it. A new
-workspace has none; to start from the example:
+workspace has none. One command sets one up:
 
-1. Copy [`examples/m4000-workstation/images.yaml`](examples/m4000-workstation/images.yaml) into `config/`.
-   It has sd-turbo and SDXL 1.0, run by `stable-diffusion.cpp-b1248-vulkan` (falling back to `-cpu`).
-2. Download those builds from [stable-diffusion.cpp's releases](https://github.com/leejet/stable-diffusion.cpp/releases)
-   (`master-1248-c48ce01`, or a newer one) and unpack each into `runners/<name>/`. The example's paths are
-   Windows ones (`sd-cli.exe`); on other systems, change them or add `linux:` / `macos:` values. Vetting
-   these builds is your responsibility, as for [any runner](#installing-runners).
-3. Download the model files into `models/` at the paths `images.yaml` names, for example
-   `uv run hf download stabilityai/sd-turbo sd_turbo.safetensors --local-dir models/stabilityai__sd-turbo`
-   (and `madebyollin/taesd` for fast pictures). `uv run hotseat images` says which files are missing.
+```sh
+uv run hotseat images install            # SD-Turbo: 5.2 GB, 512x512, the faster one
+uv run hotseat images install sdxl       # SDXL 1.0: 7.3 GB, 1024x1024, better and much slower
+uv run hotseat images                    # the installed ones
+```
+
+It downloads an official build of stable-diffusion.cpp (SHA-256 checked) and the model's files, lists them in
+`images.yaml` and makes a small test picture. With a GPU it takes the Vulkan build (Metal on a Mac with Apple
+silicon), and if that fails on your GPU, the CPU build. What is already there is kept, so you can run it again.
+
+- **Another model:** give a Stable Diffusion 1.x, 2.x or SDXL checkpoint: a file on your computer, or one on Hugging
+  Face (its address, or `<owner>/<repo>/<file>`). Hotseat recognizes `.safetensors` files and starts from that
+  kind's usual settings; for others, say `--like sd1.5`, `sd2` or `sdxl`. The model's page may recommend other steps
+  and guidance.
+- **Another build:** `--build cpu`, `vulkan` or, on Windows, `cuda12` (1 GB); `--tag latest` gets the newest
+  release, `--program <path>` uses an sd-cli you built yourself.
+- **Licenses:** SD-Turbo is free for personal use; commercial use needs Stability AI's license. SDXL's license lists
+  uses that are not allowed. Vetting builds and models is [your responsibility](#adding-models).
+
+To set it up by hand, start from [`examples/m4000-workstation/images.yaml`](examples/m4000-workstation/images.yaml).
 
 `images.yaml` is read for every picture, so edits apply without a restart. Pictures are saved in `images/` (`images_dir`).
 

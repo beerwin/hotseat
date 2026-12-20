@@ -54,7 +54,8 @@ class ImagesTab(QWidget):
             f"Image models make pictures with stable-diffusion.cpp's sd-cli: in the chat (pick one in the model "
             f"box), with `hotseat image`, or through POST /v1/images/generations. While a picture is made the "
             f"Hotseat unloads its main model. Read for every picture: saved changes apply without a restart. "
-            f"File: {doc.path}"))
+            f"File: {doc.path}" + ("" if self.models else "\nNone yet: `uv run hotseat images install sd-turbo` in Hotseat's "
+                                   "folder sets one up; then open Options again.")))
 
         # ---- image runners ----
         self.table = t = QTableWidget(0, 5)

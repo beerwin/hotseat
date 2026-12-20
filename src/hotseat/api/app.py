@@ -9,6 +9,8 @@ import itertools
 import json
 import logging
 import time
+import uuid
+from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
 import httpx
@@ -19,6 +21,7 @@ from ..config import HotseatConfig
 from ..downloader import ModelNotDownloaded
 from ..images import ImageError, ImageRequest, ImageSettings, generate, load_images
 from ..manager import Lease, ModelManager
+from ..speech import FORMATS, SpeechError, check_language, load_speech, to_srt, to_vtt, transcribe
 from ..prompts import PromptFile, add_system_anthropic, add_system_openai
 from ..registry import CAPABILITIES, Registry
 from ..router import (
@@ -308,13 +311,46 @@ def create_app(cfg: HotseatConfig, registry: Registry, *, manager: ModelManager 
                       "cfg_scale": m.cfg_scale, "negative_prompt": m.uses_negative(),
                       "default_negative_prompt": m.negative_prompt}
                      for m in imgs.models.values() if m.id not in registry]
+        try:
+            speech = load_speech(cfg.speech_path)
+        except Exception as e:
+            log.warning("speech models unavailable: %s", e)
+        else:
+            for m in speech.ordered():        # the client uses the first that is ready
+                problem = speech.problem(m)
+                data.append({"id": m.id, "object": "model", "owned_by": "hotseat", "role": "speech",
+                             "description": m.description, "ready": not problem, "problem": problem or None,
+                             "proofread_with": m.proofread_with})
         return {"object": "list", "data": data}
 
-    jobs: dict[str, asyncio.Future] = {}      # pictures being made (or waiting), by request id
+    jobs: dict[str, asyncio.Future] = {}      # pictures and transcripts being made (or waiting), by request id
+    speech_lock = asyncio.Lock()              # one recording at a time
 
+    async def run_job(request: Request, work, job_id, what: str):
+        """Run `work`, which can take minutes: it stops when the client leaves or cancels (the program is
+        killed). Returns the finished task, or the response when it was stopped."""
+        task = asyncio.ensure_future(work)
+        job_id = str(job_id or id(task))
+        jobs[job_id] = task
+        try:
+            while not (await asyncio.wait({task}, timeout=1))[0]:
+                if await request.is_disconnected():
+                    task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await task
+                    log.info("%s cancelled: the client left", what)
+                    return Response(status_code=499)
+        finally:
+            jobs.pop(job_id, None)
+        if task.cancelled():
+            log.info("%s cancelled", what)
+            return error_response("openai", 499, "cancelled", "cancelled")
+        return task
+
+    @app.post("/hotseat/jobs/cancel")
     @app.post("/hotseat/images/cancel")
-    async def images_cancel(request: Request):
-        """Stop making a picture: {"id": the id sent with it}. sd-cli is killed."""
+    async def cancel_job(request: Request):
+        """Stop making a picture or a transcript: {"id": the id sent with it}. Its program is killed."""
         try:
             job_id = str((await request.json())["id"])
         except (ValueError, KeyError, TypeError):
@@ -354,23 +390,9 @@ def create_app(cfg: HotseatConfig, registry: Registry, *, manager: ModelManager 
                 return await generate(settings, model_id, req, out_dir=cfg.images_out_path,
                                       work_dir=cfg.temp_path, log_file=cfg.log_path / "images.log")
 
-        # Pictures can take minutes: stop when the client leaves or cancels (sd-cli is killed).
-        task = asyncio.ensure_future(make())
-        job_id = str(body.get("id") or id(task))
-        jobs[job_id] = task
-        try:
-            while not (await asyncio.wait({task}, timeout=1))[0]:
-                if await request.is_disconnected():
-                    task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await task
-                    log.info("image request for %s cancelled: the client left", model_id)
-                    return Response(status_code=499)
-        finally:
-            jobs.pop(job_id, None)
-        if task.cancelled():
-            log.info("image request for %s cancelled", model_id)
-            return error_response("openai", 499, "cancelled", "cancelled")
+        task = await run_job(request, make(), body.get("id"), f"image request for {model_id}")
+        if isinstance(task, Response):
+            return task
         try:
             result = task.result()
         except (FileNotFoundError, KeyError) as e:      # no runner here, a model file missing
@@ -392,6 +414,66 @@ def create_app(cfg: HotseatConfig, registry: Registry, *, manager: ModelManager 
                              "runner": result.runner, "seed": result.seed, "seconds": round(result.seconds, 1),
                              "negative_prompt": result.negative_prompt or None, "notes": result.notes},
                             headers={"X-Hotseat-Model": result.model, "X-Hotseat-Route": f"image:{result.runner}"})
+
+    @app.post("/v1/audio/transcriptions")
+    async def audio_transcriptions(request: Request):
+        """OpenAI's transcription API (multipart form: file, model, language, prompt, temperature,
+        response_format json, text, verbose_json, srt or vtt), plus id (to cancel it with
+        POST /hotseat/jobs/cancel). speech.yaml is read for every request."""
+        async with request.form() as form:
+            try:
+                upload = form.get("file")
+                if upload is None or isinstance(upload, str):
+                    raise ValueError("file: send the recording as a file (multipart/form-data)")
+                fmt = form.get("response_format") or "json"
+                if fmt not in FORMATS:
+                    raise ValueError(f"response_format: one of {', '.join(FORMATS)}")
+                language = check_language(form["language"]) if form.get("language") else None
+                temperature = float(form["temperature"]) if form.get("temperature") else None
+                settings = load_speech(cfg.speech_path)
+                model = settings.pick(form.get("model"))
+            except (ValueError, KeyError) as e:
+                msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
+                return error_response("openai", 400, msg, "invalid_request_error")
+            problem = settings.problem(model)
+            if problem:
+                return error_response("openai", 503, problem, "overloaded_error")
+            cfg.temp_path.mkdir(parents=True, exist_ok=True)
+            suffix = Path(upload.filename or "").suffix.lower()
+            audio = cfg.temp_path / f"upload-{uuid.uuid4().hex}{suffix if suffix[1:].isalnum() else '.wav'}"
+            mgr: ModelManager = request.app.state.manager
+
+            async def make():
+                alone = mgr.exclusive(f"speech:{model.id}") if settings.runner_for(model)[1].gpu else speech_lock
+                async with alone:
+                    return await transcribe(settings, model, audio, work_dir=cfg.temp_path, language=language,
+                                            prompt=form.get("prompt") or "", temperature=temperature,
+                                            log_file=cfg.log_path / "speech.log")
+            try:
+                with audio.open("wb") as f:
+                    while chunk := await upload.read(1 << 20):
+                        f.write(chunk)
+                task = await run_job(request, make(), form.get("id"), f"transcription with {model.id}")
+            finally:
+                audio.unlink(missing_ok=True)
+        if isinstance(task, Response):
+            return task
+        try:
+            t = task.result()
+        except SpeechError as e:
+            log.error("%s", e)
+            return error_response("openai", 502, str(e))
+        headers = {"X-Hotseat-Model": t.model, "X-Hotseat-Route": f"speech:{t.runner}"}
+        if fmt in ("text", "srt", "vtt"):
+            body = t.text + "\n" if fmt == "text" else to_srt(t.segments) if fmt == "srt" else to_vtt(t.segments)
+            return Response(body, media_type="text/plain; charset=utf-8", headers=headers)
+        out = {"text": t.text}
+        if fmt == "verbose_json":
+            out |= {"task": "transcribe", "language": t.language, "duration": t.duration, "model": t.model,
+                    "runner": t.runner, "seconds": round(t.seconds, 1),
+                    "segments": [{"id": i, "start": s.start, "end": s.end, "text": s.text}
+                                 for i, s in enumerate(t.segments)]}
+        return JSONResponse(out, headers=headers)
 
     @app.get("/health")
     async def health():
@@ -415,6 +497,7 @@ def create_app(cfg: HotseatConfig, registry: Registry, *, manager: ModelManager 
         return {
             **request.app.state.manager.status(),
             "sessions": len(request.app.state.router.sessions),
+            "settings": str(cfg._config_file) if cfg._config_file else None,    # which workspace this is
         }
 
     return app

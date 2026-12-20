@@ -151,6 +151,8 @@ def _tool_label(name: str, args: dict) -> str:
     target = args.get("path") or args.get("pattern") or ""
     if name == "search_files" and args.get("path"):
         target = f"{args['pattern']} in {args['path']}"
+    if name in ("open_media", "transcribe") and (args.get("start") or args.get("end")):
+        target = f"{target} {args.get('start') or '0:00'}–{args.get('end') or 'end'}"
     return f"{name} {target}".strip()
 
 

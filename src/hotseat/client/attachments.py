@@ -15,7 +15,7 @@ from pathlib import Path
 
 from functools import lru_cache
 
-from .media import (AUDIO_SUFFIXES, VIDEO_SUFFIXES, MediaError, MediaLimits, audio_part, clock,
+from .media import (AUDIO_SUFFIXES, VIDEO_SUFFIXES, Clip, MediaError, MediaLimits, audio_part, clock,
                     prepare_audio, prepare_video)
 from .workspace import Workspace, WorkspaceError
 
@@ -98,25 +98,32 @@ def from_image(img, name: str) -> Attachment:
     return Attachment(name, "image", len(url) * 3 // 4, data_url=url, thumb=thumb)
 
 
-def _from_media(p: Path, size: int, rel: str, limits: MediaLimits) -> Attachment:
+def _from_media(p: Path, size: int, rel: str, limits: MediaLimits, clip: Clip | None = None) -> Attachment:
+    clip = clip or Clip()
     if size > MAX_MEDIA_BYTES:
         raise AttachError(f"{p.name} is larger than {human_size(MAX_MEDIA_BYTES)}")
     try:
         video = p.suffix.lower() in VIDEO_SUFFIXES
-        prep = prepare_video(p, limits) if video else prepare_audio(p, limits)
+        prep = prepare_video(p, limits, clip) if video else prepare_audio(p, limits, clip)
     except MediaError as e:
         raise AttachError(str(e)) from e
     label = rel or p.name
-    cut = f" (the first {clock(limits.max_audio_s)})" if prep.audio_cut else ""
+    heard_to = clock(prep.start + limits.max_audio_s)      # where cut sound stops
+    cut = "" if not prep.audio_cut else \
+        f" (only {clock(prep.start)} to {heard_to})" if prep.start else f" (the first {clock(limits.max_audio_s)})"
+    part = "" if clip.end is None and not prep.start else f", {clock(prep.start)} to {clock(prep.end)}"
+    length = clock(prep.duration) if not part else f"{clock(prep.start)} to {clock(prep.end)} of {clock(prep.duration)}"
+    clean = ", noise reduced" if clip.reduce_noise and prep.audio_wav else ""
     parts: list = []
     if prep.frames:
         thumb = ""
         if prep.audio_wav:   # first, so the model knows the frames below happen while it plays
             if prep.audio_cut:
-                head = (f"[{label}: its sound track, only 0:00 to {clock(limits.max_audio_s)} (cut); the frames "
-                        f"below cover the whole video, 0:00 to {clock(prep.duration)}, labelled with their times]")
+                head = (f"[{label}: its sound track{clean}, only {clock(prep.start)} to {heard_to} (cut); the frames "
+                        f"below cover {'this part of' if part else 'the whole'} video, {clock(prep.start)} to "
+                        f"{clock(prep.end)}, labelled with their times]")
             else:
-                head = (f"[{label}: its sound track, 0:00 to {clock(prep.duration)}; the frames below are from "
+                head = (f"[{label}: its sound track{clean}, {clock(prep.start)} to {clock(prep.end)}; the frames below are from "
                         f"the same time span, labelled with their times]")
             parts += [{"type": "text", "text": head},
                       audio_part(prep.audio_wav)]
@@ -128,16 +135,18 @@ def _from_media(p: Path, size: int, rel: str, limits: MediaLimits) -> Attachment
         first = QImage.fromData(prep.frames[0][1])
         if not first.isNull():
             thumb = _png_b64(first.scaled(THUMB_SIDE, THUMB_SIDE, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        note = (f"video, {clock(prep.duration)}: {len(prep.frames)} frame{'s' if len(prep.frames) > 1 else ''}, one every "
-                f"{prep.interval:.3g} s, " + (f"and its sound{cut}" if prep.audio_wav else "no sound"))
+        note = (f"video, {length}: {len(prep.frames)} frame{'s' if len(prep.frames) > 1 else ''}, one every "
+                f"{prep.interval:.3g} s, " + (f"and its sound{cut}{clean}" if prep.audio_wav else
+                   "no sound" if clip.sound else "its sound was not opened"))
         return Attachment(p.name, "video", size, rel=rel, thumb=thumb, duration=prep.duration, note=note, parts=parts)
-    parts = [{"type": "text", "text": f"[{label}{cut}]"}, audio_part(prep.audio_wav)]
+    parts = [{"type": "text", "text": f"[{label}{part}{cut}{clean}]"}, audio_part(prep.audio_wav)]
     return Attachment(p.name, "audio", size, rel=rel, duration=prep.duration,
-                      note=f"audio, {clock(prep.duration)}{cut}", parts=parts)
+                      note=f"audio, {length}{cut}{clean}" + ("" if clip.frames else ", only its sound was opened"),
+                      parts=parts)
 
 
 def from_file(path: str | Path, workspace: Workspace | None = None,
-              limits: MediaLimits | None = None) -> Attachment:
+              limits: MediaLimits | None = None, clip: Clip | None = None) -> Attachment:
     p = Path(path).resolve()
     if p.is_dir():
         raise AttachError(f"{p.name} is a folder; attach files, or ask about the folder by name")
@@ -151,7 +160,7 @@ def from_file(path: str | Path, workspace: Workspace | None = None,
         except WorkspaceError:
             rel = ""
     if p.suffix.lower() in AUDIO_SUFFIXES | VIDEO_SUFFIXES:
-        return _from_media(p, size, rel, limits or MediaLimits())
+        return _from_media(p, size, rel, limits or MediaLimits(), clip)
     if p.suffix.lower() in image_suffixes():
         if size > MAX_IMAGE_BYTES:
             raise AttachError(f"{p.name} is larger than {human_size(MAX_IMAGE_BYTES)}")
@@ -187,6 +196,23 @@ def _language(name: str) -> str:
         return ""
 
 
+def perceive(a: Attachment) -> str:
+    """What to tell the model about media in a message. Small models take a missing audio tool to mean that
+    they can't hear, even with the sound in front of them (Gemma 4 E4B wrote a transcript in its thinking,
+    then refused)."""
+    if a.kind == "audio":
+        what, sense = "Its sound is", "hear it"
+    elif a.kind == "video" and not has_audio(a.parts):
+        what, sense = "Its frames are", "see them"
+    elif a.kind == "video":
+        what, sense = "Its frames and sound are", "see and hear them"
+    else:
+        what, sense = "It is", "see it"
+    return (f"{what} in this message and you {sense} directly: answer from that yourself. No tool is needed to "
+            "transcribe, translate or describe it, and there is no need to open the file (but if you have the "
+            "transcribe tool, use that for the spoken words).")
+
+
 def build_content(text: str, attachments: list[Attachment]):
     """The user message content: a string, or OpenAI content parts when there are images."""
     body = text.strip() or "Please look at the attached file" + ("s." if len(attachments) > 1 else ".")
@@ -203,10 +229,7 @@ def build_content(text: str, attachments: list[Attachment]):
         names = ", ".join(a.rel or a.name for a in images)
         body += f"\n\n(Attached image{'s' if len(images) > 1 else ''}: {names})"
     for a in media:
-        inside = "its frames and sound are" if a.kind == "video" and "no sound" not in a.note else \
-                 "its frames are" if a.kind == "video" else "its sound is"
-        body += f"\n\n(Attached {a.rel or a.name}: {a.note}. {inside[0].upper() + inside[1:]} in this message, so " \
-                f"there is no need to open the file.)"
+        body += f"\n\n(Attached {a.rel or a.name}: {a.note}. {perceive(a)})"
     parts = [{"type": "text", "text": body}] + [{"type": "image_url", "image_url": {"url": a.data_url}} for a in images]
     for a in media:
         parts += a.parts or []

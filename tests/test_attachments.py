@@ -154,8 +154,7 @@ def test_audio_is_sent_as_16k_wav(tmp_path, qapp):
     raw = base64.b64decode(audio["input_audio"]["data"])
     assert audio["input_audio"]["format"] == "wav" and raw[:4] == b"RIFF" and raw[22:24] == b"\x01\x00"   # mono
     assert int.from_bytes(raw[24:28], "little") == 16000 and 5.5 < audio_seconds(audio) < 6.5
-    assert ("(Attached tone.mp3: audio, 0:06. Its sound is in this message, so there is no need to open the file.)"
-            in content[0]["text"])
+    assert "(Attached tone.mp3: audio, 0:06. Its sound is in this message and you hear it directly" in content[0]["text"]
     cut = from_file(tone, limits=MediaLimits(max_audio_s=2))
     assert "the first 0:02" in cut.note and audio_seconds(cut.parts[1]) < 2.2
     assert "parts" not in a.meta() and a.meta()["note"] == "audio, 0:06"
@@ -237,3 +236,160 @@ def test_reading_a_media_file_points_to_the_attachment(tmp_path):
                        ("shot.png", "it is already in the conversation")):
         with pytest.raises(WorkspaceError, match=says):
             ws.read_file(name)
+    with pytest.raises(WorkspaceError, match="open it with open_media"):
+        ws.read_file("clip.mp4")
+
+
+# ---- open_media: the model opens a media file of the folder itself --------------------------------
+
+def _fake_media(monkeypatch, seconds=4.0, frames=0):
+    """Media without ffmpeg: records the clip asked for."""
+    asked = []
+
+    def prepare(path, limits, clip=None):
+        asked.append(clip)
+        wav = b"RIFF" + b"\0" * (40 + int(_media.WAV_BYTES_PER_S * min(seconds, limits.max_audio_s)))
+        return _media.Prepared(seconds, wav if clip.sound else b"", audio_cut=seconds > limits.max_audio_s,
+                               frames=[(0.0, b"jpeg")] * frames if clip.frames and frames else None, interval=2.0,
+                               start=clip.start, end=clip.end or seconds)
+    import hotseat.client.attachments as att
+    monkeypatch.setattr(att, "prepare_audio", prepare)
+    monkeypatch.setattr(att, "prepare_video", prepare)
+    return asked
+
+
+def _agent(wsp, *bodies, approve=lambda ch: (True, "")):
+    import httpx
+
+    from hotseat.client.agent import Agent
+    from test_client_core import Script
+    script = Script(*bodies)
+    return script, Agent("http://hotseat", wsp, approve, http=httpx.Client(transport=httpx.MockTransport(script)))
+
+
+def test_model_opens_audio_and_writes_the_transcript(ws, tmp_path, monkeypatch):
+    from hotseat.client.agent import Finished, ToolFinished
+    from test_client_core import tool_chunks
+    asked = _fake_media(monkeypatch)
+    (tmp_path / "talk.mp3").write_bytes(b"x")
+    script, agent = _agent(
+        ws, sse(*tool_chunks("c1", "open_media", {"path": "talk.mp3", "start": "1", "end": "0:03", "reduce_noise": True})),
+        sse(*tool_chunks("c2", "write_file", {"path": "talk.txt", "content": "Hello.\n"})),
+        sse(text_chunk("The transcript is in talk.txt.")))
+    events = []
+    agent.send("transcribe talk.mp3 into a file", events.append)
+    assert (asked[0].start, asked[0].end, asked[0].reduce_noise) == (1.0, 3.0, True)
+    second = script.requests[1]["messages"]
+    assert [m["role"] for m in second] == ["system", "user", "assistant", "tool", "user"]   # sound after the result
+    text, sound = second[-1]["content"][0]["text"], second[-1]["content"][-1]
+    assert "you hear it directly" in text and "transcribe talk.mp3 into a file" in text and sound["type"] == "input_audio"
+    assert script.requests[1]["model"] == "auto"                 # Hotseat moves the chat to a model that hears
+    assert (tmp_path / "talk.txt").read_text() == "Hello.\n"
+    done = [e for e in events if isinstance(e, ToolFinished)]
+    assert done[0].ok and done[0].summary == "audio, 0:01 to 0:03 of 0:04, noise reduced"
+    assert events[-1] == Finished() and any("opened talk.mp3" in r for r in events[-1].record)
+
+
+def test_open_media_after_all_results_and_when_cancelled(ws, tmp_path, monkeypatch):
+    from hotseat.client.agent import ToolFinished
+    _fake_media(monkeypatch)
+    (tmp_path / "a.mp3").write_bytes(b"x")
+    call = [{"index": i, "id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+            for i, (n, a) in enumerate([("open_media", {"path": "a.mp3"}), ("list_files", {})])]
+    script, agent = _agent(ws, sse({"choices": [{"index": 0, "delta": {"tool_calls": call}}]}), sse(text_chunk("Hm.")))
+    agent.send("listen", lambda e: None)
+    assert [m["role"] for m in script.requests[1]["messages"]][2:] == ["assistant", "tool", "tool", "user"]
+    script, agent = _agent(ws, sse({"choices": [{"index": 0, "delta": {"tool_calls": call}}]}))
+    agent.send("listen", lambda e: agent.cancel() if isinstance(e, ToolFinished) and e.name == "open_media" else None)
+    assert [m["role"] for m in agent.messages] == ["user", "assistant", "tool", "tool", "user"]
+
+
+def test_open_media_says_why_it_cannot(ws, tmp_path, monkeypatch):
+    from hotseat.client.workspace import WorkspaceError
+    _fake_media(monkeypatch, seconds=2000, frames=0)
+    for n in ("a.mp3", "v.mp4"):
+        (tmp_path / n).write_bytes(b"x")
+    (tmp_path / "n.txt").write_text("x")
+    _, agent = _agent(ws)
+
+    def fails(match, **args):
+        with pytest.raises(WorkspaceError, match=match):
+            agent._open_media(args)
+    fails("outside the workspace", path="../a.mp3")
+    fails("does not exist", path="b.mp3")
+    fails("read_file", path="n.txt")
+    fails("is not a time", path="a.mp3", start="soon")
+    fails("both, sound or frames", path="a.mp3", only="text")
+    assert agent._open_media({"path": "v.mp4", "only": "both"})[0]
+    ok, _, result = agent._open_media({"path": "a.mp3", "start": 0, "end": 0})       # 0 and 0: the whole file
+    assert ok and "call open_media again with start 10:00" in result
+    agent.model_caps = {"coder": {"code", "tools"}, "ears": {"audio", "tools"}}
+    agent.model_ctx = {"coder": 100000, "ears": 8000}
+    fails("take about .* context is 8000", path="a.mp3")                             # auto: the one that hears
+    agent.model = "coder"
+    fails("coder, can't hear sound. Tell the user to choose auto or one of these in the model list: ears", path="a.mp3")
+    agent.model, agent.model_caps = "auto", {"coder": {"code"}}
+    fails("no model in Hotseat can hear sound", path="a.mp3")
+
+
+def test_open_media_can_be_turned_off(ws):
+    _, agent = _agent(ws)
+    assert "open_media" in [t["function"]["name"] for t in agent.all_tools()]
+    assert "call open_media" in agent.system()
+    agent.disabled_tools = {"open_media"}
+    assert "call open_media" not in agent.system()
+    assert "open_media" not in [t["function"]["name"] for t in agent.all_tools()]
+
+
+def test_compaction_keeps_only_the_last_opened_media(ws, tmp_path, monkeypatch):
+    from hotseat.client.attachments import has_audio
+    _fake_media(monkeypatch)
+    (tmp_path / "a.mp3").write_bytes(b"x")
+    _, agent = _agent(ws)
+    agent._request = "transcribe"
+    for _ in range(3):
+        agent._open_media({"path": "a.mp3"})
+    agent._add_opened()
+    assert agent._prune(0) == 2
+    assert [has_audio(m["content"]) for m in agent.messages] == [False, False, True]
+    assert "a.mp3: audio" in agent.messages[0]["content"] and "Open it again" in agent.messages[0]["content"]
+
+
+def test_times():
+    assert [_media.parse_time(t) for t in (90, "90", "90s", "1:30", "1:02:03.5")] == [90, 90, 90, 90, 3723.5]
+    for bad in ("", "1:2:3:4", "-5", "nan", "x"):
+        with pytest.raises(_media.MediaError, match="is not a time"):
+            _media.parse_time(bad)
+
+
+@needs_ffmpeg
+def test_part_of_a_file_and_noise_reduction(tmp_path, qapp):
+    import array
+
+    from hotseat.client.attachments import AttachError, from_file
+    from hotseat.client.media import Clip, MediaLimits, audio_seconds
+
+    def rms(part):
+        a = array.array("h", base64.b64decode(part["input_audio"]["data"])[44:])
+        a = a[8000:]                         # past ffmpeg's longer WAV header and the filter's start
+        return (sum(x * x for x in a) / len(a)) ** 0.5
+    noise = _make(tmp_path, "noise.wav", "-f", "lavfi", "-i", "anoisesrc=duration=8:amplitude=0.02:color=white:seed=1")
+    plain = from_file(noise, clip=Clip(start=2, end=6))
+    clean = from_file(noise, clip=Clip(start=2, end=6, reduce_noise=True))
+    assert plain.note == "audio, 0:02 to 0:06 of 0:08" and clean.note == plain.note + ", noise reduced"
+    assert abs(audio_seconds(plain.parts[1]) - 4) < 0.2 and rms(clean.parts[1]) < rms(plain.parts[1]) * 0.6
+    with pytest.raises(AttachError, match="nothing at 0:20"):
+        from_file(noise, clip=Clip(start=20))
+    with pytest.raises(AttachError, match="must come after"):
+        from_file(noise, clip=Clip(start=5, end=4))
+    video = _make(tmp_path, "clip.mp4", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10:duration=8",
+                  "-f", "lavfi", "-i", "sine=frequency=880:duration=8", "-shortest", "-pix_fmt", "yuv420p")
+    v = from_file(video, clip=Clip(start=3, end=7))
+    assert v.parts[0]["text"].startswith("[clip.mp4: its sound track, 0:03 to 0:07")
+    assert [p["text"] for p in v.parts[1:] if p["type"] == "text"] == ["[clip.mp4 at 0:03]", "[clip.mp4 at 0:05]"]
+    heard, seen = from_file(video, clip=Clip(frames=False)), from_file(video, clip=Clip(sound=False))
+    assert {p["type"] for p in heard.parts} == {"text", "input_audio"}
+    assert {p["type"] for p in seen.parts} == {"text", "image_url"}
+    assert from_file(video, limits=MediaLimits(max_audio_s=2), clip=Clip(start=3, frames=False)).note \
+        == "audio, 0:03 to 0:08 of 0:08 (only 0:03 to 0:05), only its sound was opened"
+    assert seen.note.endswith("its sound was not opened")     # "no sound" made a model call the video silent

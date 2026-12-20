@@ -162,8 +162,8 @@ class Workspace:
         if kind:
             what = {"an audio": "its sound is", "a video": "its frames and sound are"}.get(kind, "it is")
             raise WorkspaceError(f"{self.rel(p)} is {kind} file and can't be read as text. If it was attached to a "
-                                 f"message, {what} already in the conversation: answer from that. Otherwise ask "
-                                 f"the user to attach it.")
+                                 f"message, {what} already in the conversation: answer from that. Otherwise open "
+                                 f"it with open_media (without that tool, ask the user to attach it).")
 
     def _read_text(self, p: Path) -> tuple[str, str]:
         """Text with \\n line endings, and the file's own line ending."""
