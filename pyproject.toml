@@ -1,6 +1,6 @@
 [project]
 name = "hotseat"
-version = "0.1.0"
+version = "0.2.0"
 description = "OpenAI/Anthropic-compatible proxy that picks, loads and swaps local llama.cpp models per task."
 readme = "README.md"
 license = "MIT"
