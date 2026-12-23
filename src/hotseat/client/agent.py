@@ -181,7 +181,7 @@ WEB_TOOLS = [
 ]
 MAX_WEB_CALLS = 30  # per task: a model stuck in a search loop stops here
 
-# Tool groups the user can turn off in Options › Tools.
+# Tool groups the user can turn off in Options › Tools › Built-in tools.
 TOOL_GROUPS = {
     "list_files": ["list_files"], "read_file": ["read_file"], "search_files": ["search_files"],
     "open_media": ["open_media"], "transcribe": ["transcribe"],

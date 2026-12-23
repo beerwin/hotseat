@@ -13,7 +13,7 @@
 llama_server: llama-server
 # Named llama-server builds (<project>-<build>-<backend>) that models pick with `runner:`.
 # `hotseat runners list` shows them with their versions, `hotseat runners bench <model> -r a -r b`
-# compares them, and Options › Runners › Download or build… (or `hotseat runners install`) gets new ones:
+# compares them, and Options › Runners › Language model runners › Download or build… (or `hotseat runners install`) gets new ones:
 # an official release when the project publishes builds for this system, otherwise built here from its
 # source. Paths are per system.
 runners:

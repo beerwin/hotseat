@@ -141,7 +141,7 @@ def test_model_calls_an_mcp_tool_with_approval(tmp_path, qapp):
     win.close()
 
 
-def test_options_mcp_tab(tmp_path, qapp, monkeypatch):
+def test_options_mcp_page(tmp_path, qapp, monkeypatch):
     import shutil as sh
 
     from PySide6.QtWidgets import QInputDialog
@@ -156,8 +156,8 @@ def test_options_mcp_tab(tmp_path, qapp, monkeypatch):
     mcp_path = tmp_path / "client" / "mcp.json"
     dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), mcp_path=mcp_path, workspace=str(tmp_path))
     dlg.show()
-    dlg.tabs.setCurrentIndex(dlg.tabs.count() - 1)
-    assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "MCP" and not dlg._mcp_right.isEnabled()
+    dlg.show_page("Tools › MCP servers")
+    assert not dlg._mcp_right.isEnabled()
 
     dlg._mcp_add()
     dlg.s_name.setText("calc")

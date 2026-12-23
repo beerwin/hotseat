@@ -29,7 +29,8 @@ HEADER = """\
 # desktop client's `transcribe` tool). Read for every recording. Relative paths are resolved against this folder.
 # `hotseat speech install` adds to it, `hotseat speech check` tries what is in it.
 #
-# default: the model in use (`hotseat speech use <model>`, or Options › Tools).
+# default: the model in use (`hotseat speech use <model>`, or Options › Models ›
+# Speech recognition).
 # runners: whisper.cpp builds; `gpu: true` makes Hotseat unload the language model while one runs.
 # models: `runner` is a list tried in order (the first one present on this system is used); `language` is a code
 #   such as hu, or auto; `proofread_with` is the language model that corrects misheard words for the client's

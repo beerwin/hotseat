@@ -405,7 +405,7 @@ def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
     dlg.widgets["auto_download"].setChecked(True)
     dlg.widgets["background_model_patterns"].setText("haiku, mini")
 
-    dlg.tabs.setCurrentIndex(1)
+    dlg.show_page("Models › Language models")
     ids = [m["id"] for m in dlg.models]
     dlg.model_list.setCurrentRow(ids.index("qwen3-coder-30b-a3b"))
     assert dlg.m_id.text() == "qwen3-coder-30b-a3b" and dlg.m_caps["code"].value() == 9

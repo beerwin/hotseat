@@ -85,7 +85,7 @@ The default `models.yaml` (all GGUF files from Hugging Face; `hotseat models` sh
 Set `vram_budget_mb` in `config/hotseat.yaml` a little below your GPU's memory: models that need more
 are never picked. On a smaller GPU, lower a model's `-ngl` (layers on the GPU) in `models.yaml`; on a
 bigger one, lower the MoE models' `--n-cpu-moe` (expert layers kept in system RAM) or drop it. Options ›
-Models edits all of it, and `scripts/bench.py` measures a model through the running Hotseat.
+Models › Language models edits all of it, and `scripts/bench.py` measures a model through the running Hotseat.
 
 ## Adding models
 
@@ -103,7 +103,7 @@ Models edits all of it, and `scripts/bench.py` measures a model through the runn
 
 `uv run hotseat models` lists the models in `config/models.yaml` and whether each is downloaded.
 `uv run hotseat pull <id> [<id>…]` downloads them (`--all` for every one) into
-`models/<owner>__<repo>/`, or use Options › Models › Download in the client. Routing only picks
+`models/<owner>__<repo>/`, or use Options › Models › Language models › Download in the client. Routing only picks
 downloaded models, so a model you haven't pulled is never chosen (unless `auto_download: true`).
 
 ### Any GGUF model
@@ -138,7 +138,7 @@ To add one by hand instead:
    ggml-org publish most of them). A repository holds the same model at several quantizations: `Q4_K_M`
    is a good default, `Q5_K_M` / `Q6_K` are closer to the original and bigger, and below `Q4` quality
    drops quickly. The file size is roughly the memory the weights take.
-2. **Add it to `config/models.yaml`** under `models:`, or with Options › Models › Add (Hugging Face
+2. **Add it to `config/models.yaml`** under `models:`, or with Options › Models › Language models › Add (Hugging Face
    repository and file, the rest of the fields below):
 
    ```yaml
@@ -190,7 +190,7 @@ Image models are listed in `config/images.yaml` and run with stable-diffusion.cp
 [Image models](#image-models). `uv run hotseat images install <owner>/<repo>/<file>` adds one. stable-diffusion.cpp runs models that come as one checkpoint file
 (Stable Diffusion 1.x, 2.x, SDXL and their fine-tunes, as `.safetensors`, `.ckpt` or `.gguf`). By hand: download
 the file (`uv run hf download <owner>/<repo> <file> --local-dir models/<owner>__<repo>`, or from wherever it
-is published; [vetting it is up to you](#adding-models)) and add it in Options › Image generators › Add,
+is published; [vetting it is up to you](#adding-models)) and add it in Options › Models › Image models › Add,
 or in `images.yaml`:
 
 ```yaml
@@ -214,7 +214,7 @@ picture, so no restart is needed; `uv run hotseat images` says whether its files
 
 A runner is one llama-server program: Hotseat starts it for each model. It needs at least one: a
 llama.cpp from a package manager on PATH (`winget install ggml.llamacpp`, `brew install llama.cpp`), or
-one installed into `runners/` with `hotseat runners install` (or Options › Runners › Download or build…).
+one installed into `runners/` with `hotseat runners install` (or Options › Runners › Language model runners › Download or build…).
 Image models use stable-diffusion.cpp's `sd-cli` instead, installed with `hotseat images install` (see [Image models](#image-models)), and
 speech recognition uses whisper.cpp's `whisper-cli` (`hotseat speech install`; see
 [Speech recognition](#speech-recognition)).
@@ -225,7 +225,7 @@ speech recognition uses whisper.cpp's `whisper-cli` (`hotseat speech install`; s
 > checks the SHA-256 GitHub publishes for each file, which shows the download arrived intact, not that
 > the program is safe. Building from source runs the project's own build scripts and compiler on your
 > machine, and a `--patch` you add changes the code that runs. A program you pick yourself (Options ›
-> Runners › Choose program…) is run as it is, with no check at all. Hotseat's authors don't review or
+> Runners › Language model runners › Choose program…) is run as it is, with no check at all. Hotseat's authors don't review or
 > vouch for any of them.
 
 ### Download an official build
@@ -287,7 +287,7 @@ low priority and can be cancelled; the compiler's output goes to `build/logs/<na
 To build again later: `uv run hotseat runners rebuild <runner>` (the same commit, in place) or
 `--latest` (the newest source, as a new runner; the models using the old one move to it).
 
-A llama-server you built yourself, or got elsewhere: Options › Runners › Add, then Choose program…, or
+A llama-server you built yourself, or got elsewhere: Options › Runners › Language model runners › Add, then Choose program…, or
 add it to `config/hotseat.yaml` by hand:
 
 ```yaml
@@ -428,7 +428,7 @@ usable; until then requests say what's missing.
 | `logs/` | `log_dir` | each model's llama-server output, Hotseat's own log |
 
 Runner paths in `hotseat.yaml` are absolute or relative to `config/`. A runner that lives elsewhere (a
-winget install, a program picked with Options › Runners › Choose program…) can be copied into
+winget install, a program picked with Options › Runners › Language model runners › Choose program…) can be copied into
 `runners/<name>` (the original stays): `hotseat runners tidy` does it for every runner of this system,
 `hotseat runners list` marks any outside.
 KV caches are tied to a model file's name, size and date and the runner build's, not their folders, so
@@ -479,7 +479,7 @@ models about the files in one folder:
   becomes its sound track plus frames, one every 2 s, at most 24, scaled to 448 px, each labelled
   with its time, so a model that sees and hears gets both (llama.cpp's own video input passes only
   frames). Audio and video need ffmpeg (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, or your
-  package manager); limits are in Options › Client › Audio and video attachments. The chat shows
+  package manager); limits are in Options › Client › Attachments. The chat shows
   only a description (length, frames), but its saved file holds the converted sound and frames, so you can
   continue it later: about 2.5 MB per minute of sound.
 - **Media files in the open folder:** you don't have to attach them. Ask for "a transcript of talk.mp4,
@@ -497,7 +497,7 @@ models about the files in one folder:
   with other content is never replaced (the new one gets a number). After the speech model, a language model
   corrects misheard words; a correction that doesn't sound like what was heard is refused, and the original
   words stay, marked `[?]`. Check a transcript against the recording before you publish it: a correction can be
-  plausible and wrong. Turn both tools off in Options › **Tools**.
+  plausible and wrong. Turn both tools off in Options › Tools › **Built-in tools**.
 - **Web search** (Options › Tools › **Web**): `web_search` searches the web with a search engine (DuckDuckGo,
   then Bing if it gives nothing; a Brave Search API key or your own SearXNG go first when set), or Stack Overflow,
   MDN, GitHub, Microsoft Learn and Wikipedia through their own search. `web_fetch` opens a page on **any public
@@ -521,7 +521,7 @@ models about the files in one folder:
     them. A task may make at most 30 web requests.
   - Wikipedia refuses programs that give no contact, so its search and pages work only after you enter one
     (a URL or email, sent to Wikimedia sites only).
-- **MCP servers** (Options › **MCP**): extra tools for the model from Model Context Protocol servers,
+- **MCP servers** (Options › Tools › **MCP servers**): extra tools for the model from Model Context Protocol servers,
   either programs started by the client (stdio: command, arguments, environment, working folder) or
   HTTP servers (URL, headers). **Import JSON…** takes the `mcpServers` format of Claude Desktop and Claude
   Code; **Test** connects and lists the tools. Saved in `<app folder>/mcp.json`, where the app folder is
@@ -532,21 +532,21 @@ models about the files in one folder:
   asking" is on. `${workspace}` in a setting means the open folder, which is also the default working
   folder. The status bar shows connected servers and tools (amber if one failed; details in the
   tooltip); a server's own error output goes to `logs\mcp-<name>.log` next to mcp.json.
-- **Skills** (Options › **Skills**, and the **Skills** button above the message box): Agent Skills, folders
+- **Skills** (Options › Tools › **Skills**, and the **Skills** button above the message box): Agent Skills, folders
   with a `SKILL.md` (a `name` and `description` in YAML front matter, then instructions) and any files it
   refers to, as Claude Code uses them. Yours are in `<app folder>/skills/<name>/`;
   a project's are in its `.claude/skills/<name>/` (a project skill wins over yours of the same name). The
   model sees each enabled skill's name and description, loads one with `use_skill` when it fits and reads
   its files with `read_skill_file`; starting a message with `/skill-name` hands it the skill directly.
-  Options › Skills lists them (on/off, preview), creates one from a template, imports a skill folder, and
+  Options › Tools › Skills lists them (on/off, preview), creates one from a template, imports a skill folder, and
   removes your own. Skills can't run their scripts: the client has no tool that runs commands.
 - **Commands** (`run_command`): the model can run shell commands (builds, tests, git, a skill's scripts)
   in the open folder, in PowerShell or Command Prompt on Windows, and bash, zsh or sh elsewhere (your login
   shell by default; on macOS the Homebrew and `~/.local/bin` folders are added to PATH, since apps started
   from the Dock get a bare one). Each command is shown with **Run / Deny**, with
   "Don't ask again for commands starting with …"; output streams into the tool line's details; a timeout
-  or Stop kills the command and everything it started. Options › **Tools**: which built-in tools the model
-  gets, the shell, when to ask (every time, unless an allowed prefix matches, never), the allowed prefixes
+  or Stop kills the command and everything it started. Options › Tools › **Built-in tools**: which ones
+  the model gets. Options › Tools › **Commands**: the shell, when to ask (every time, unless an allowed prefix matches, never), the allowed prefixes
   (whole words, never chained commands; **Add common prefixes** fills in read-only commands, version checks
   and the usual test and build commands, which is also the default), the timeout and how much output is
   kept. The toolbar's "apply file changes without asking" doesn't cover commands.
@@ -622,7 +622,7 @@ models about the files in one folder:
   or fixed, the model is shown that record and asked to compare: if it claimed more, it makes the
   missing changes or corrects the answer; if it matched, its "Verified" is dropped and only a ✓ line
   remains. That costs one short request (usually 10–40 s; the prompt is cached). Turn it off in
-  Options › Tools › Answers. A change is refused if the file was modified on disk after the model read it.
+  Options › Tools › Safety › Answers. A change is refused if the file was modified on disk after the model read it.
 - **Right:** opened files (double-click one in the file tree). The pane is there only while a file is open. Code is syntax-highlighted (Pygments) and editable; Ctrl+S saves. Markdown
   and HTML have **Code / Preview / Split**, and the preview follows your edits. The HTML preview is a
   Chromium view (QtWebEngine) with real CSS, but JavaScript is off and network requests are blocked:
@@ -630,7 +630,7 @@ models about the files in one folder:
   (PNG, JPEG, GIF, WebP, SVG, BMP, ICO, TIFF) show fitted or at 100%. A file the model changes reloads
   in its tab.
 - **Look:** a light and a dark theme (Fusion with JetBrains-style colours) that follow the system's light/dark
-  setting, or one chosen in Options › Client. Code is coloured with GitHub's light or dark palette by
+  setting, or one chosen in Options › Client › Appearance. Code is coloured with GitHub's light or dark palette by
   default, or another theme (One Dark, Dracula, Nord, Solarized, …); editors have line numbers and a
   highlighted current line.
 - **Menus:** File (open folder or file, recent folders, save, close, options, exit), Edit, View (sidebar,
@@ -713,7 +713,7 @@ package manager). What is already there is kept, so you can run it again. Then r
 ### Choosing the models
 
 Two models share the work, and you can change both, for your language or for speed. In the client:
-Options › Tools › **Speech recognition**. Or with the commands:
+Options › Models › **Speech recognition**. Or with the commands:
 
 ```sh
 uv run hotseat speech install --model small        # add a model; it becomes the one in use
@@ -756,7 +756,8 @@ curl http://127.0.0.1:8642/v1/audio/transcriptions -F file=@talk.mp3 -F response
 
 Hotseat also makes pictures, with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 (official release builds, installed into `runners/`). `config/images.yaml` lists the builds and the
-models with their settings (size, steps, guidance, sampler); Options › Image generators edits it. A new
+models with their settings (size, steps, guidance, sampler); Options › Models › Image models and
+Runners › Image runners edit it. A new
 workspace has none. One command sets one up:
 
 ```sh
@@ -792,7 +793,7 @@ To set it up by hand, start from [`examples/m4000-workstation/images.yaml`](exam
 - **Negative prompts** (what the picture should not show) work with models run at guidance (`cfg_scale`)
   above 1, such as `sdxl-1.0`; at 1 (`sd-turbo`) sd-cli skips the pass they steer, so Hotseat leaves
   them out and says so in the answer's `notes`. Each model may have a default (`negative_prompt` in
-  images.yaml, Options › Image generators), used when a request gives none. In the chat, the Avoid field under the
+  images.yaml, Options › Models › Image models), used when a request gives none. In the chat, the Avoid field under the
   message (shown for such models, kept per model); `hotseat image --negative "..."`; the API's
   `negative_prompt`.
 - **Command line:** `hotseat images` lists them; `hotseat image sd-turbo "a red fox in fresh snow"`
@@ -834,7 +835,7 @@ Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture)
   vision and audio), or a local `path`, plus `ctx`, `vram_mb`, capability scores 0-10, and extra llama-server `args`.
   `runner` picks the llama-server build that runs it (below); `llama_server` (optional, may differ per system)
   gives a model its own program instead, the older way.
-- `config/prompts.yaml` (Options › System prompts): system prompts Hotseat adds to every chat request,
+- `config/prompts.yaml` (Options › Models › System prompts): system prompts Hotseat adds to every chat request,
   from the desktop client, Claude Code or any other tool, after the caller's own system prompt. `default` is
   for every model without its own; a model's own prompt (under `models`, by id) replaces it. The prompt is
   for the model Hotseat picked (or the one asked for); the router gets none. The file is read again
@@ -855,7 +856,7 @@ A runner is one llama-server program: a llama.cpp version, its CUDA, Vulkan, CPU
 that takes mostly the same flags, or [llamafile](https://github.com/mozilla-ai/llamafile) (kind
 `llamafile`), Mozilla's single-file llama.cpp with its own CPU kernels, which Hotseat runs as
 `llamafile --server`; its bundled GPU libraries are Vulkan and CUDA for compute capability 7.5+. Name them `<project>-<build>-<backend>` in `hotseat.yaml` and pick one
-per model (Options › **Runners** and Options › Models › Runner do the same):
+per model (Options › Runners › **Language model runners** and Options › Models › Language models › Runner do the same):
 
 ```yaml
 # hotseat.yaml
@@ -895,7 +896,7 @@ default_runner: llama.cpp-b8575-vulkan   # optional: models without a runner use
 - **KV caches** saved by one build are only restored into the same build (a runner's program is part of
   the cache's signature, its name isn't: renaming a runner keeps them). A runner that is the same program
   as `llama_server` signs like it, so caches from before runners stay valid.
-- **Getting runners: download or build.** Options › Runners › **Download or build…** (or
+- **Getting runners: download or build.** Options › Runners › Language model runners › **Download or build…** (or
   `hotseat runners install <project>`) looks up the project's official repository first. If its releases
   have builds for this system (llama.cpp, github.com/ggml-org/llama.cpp), it downloads the one you pick,
   with the CUDA runtime it needs, checks the SHA-256 GitHub publishes for each file, unpacks it into
@@ -913,7 +914,7 @@ default_runner: llama.cpp-b8575-vulkan   # optional: models without a runner use
   longer matches stops the build and names the file and line. The patches are copied into
   `<runner>/patches` and listed, with their SHA-256, in its `build-info.json`. `patches/` in this repository
   holds the ones in use, with what they do and what they gained.
-- **Rebuilding.** Options › Runners › **Rebuild…** (or `hotseat runners rebuild <runner>`) builds a
+- **Rebuilding.** Options › Runners › Language model runners › **Rebuild…** (or `hotseat runners rebuild <runner>`) builds a
   source-built runner again from its `build-info.json`: the same commit in place, with today's build tools
   and its patches (stop Hotseat first on Windows, where a running program can't be replaced), or the
   newest source (`--latest`, or `--ref` for a branch, tag or commit) as a new runner named after its build

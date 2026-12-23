@@ -1,5 +1,5 @@
 """Options dialog: every hotseat setting (hotseat.yaml), the model list (models.yaml) and the image
-models (images.yaml)."""
+models (images.yaml), as a tree of pages with one topic each."""
 
 from __future__ import annotations
 
@@ -11,27 +11,28 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPersistentModelIndex, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QTextBrowser,
     QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStyledItemDelegate,
     QTableWidget,
-    QTableWidgetItem, QTabWidget,
+    QTableWidgetItem, QStackedWidget, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
 from ..config import HotseatConfig
 from ..downloader import ensure_downloaded, expected_files, is_downloaded, local_dir
 from ..registry import CAPABILITIES, ModelSpec, resolve_paths
+from . import theme
 from .settings import HOTSEAT_KEYS, Settings, field_kind
 from .mcp_client import ServerConfig, load_servers, parse_import, probe, save_servers
 from .skills import SkillError, create_skill, discover, import_skill
 from .value_editors import (
     edit_args, edit_list, edit_pairs, editor_button, join_command, join_list, split_command, split_list,
 )
-from .widgets import Hint, TwoLineDelegate
+from .widgets import ElidedLabel, Hint, TwoLineDelegate
 
 RUNNER_KINDS = ("llama.cpp", "ik_llama.cpp", "llamafile")
 
@@ -49,26 +50,26 @@ FIELDS: dict[str, tuple[str, str, str]] = {
                                                   "to the settings file's folder. Read for every picture: edits apply at once."),
     "speech": ("Files", "Speech model list file", "speech.yaml (whisper.cpp builds and speech recognition models), "
                "relative to hotseat.yaml's folder. Read for every recording; a missing file means no speech models."),
-    "images_dir": ("Files", "Pictures folder", "Where the pictures the image models make are saved."),
-    "prompts": ("Files", "System prompt file", "prompts.yaml (the System prompts tab), relative to the settings "
+    "images_dir": ("Folders", "Pictures folder", "Where the pictures the image models make are saved."),
+    "prompts": ("Files", "System prompt file", "prompts.yaml (Models › System prompts), relative to the settings "
                                                "file's folder. Read again when it changes: edits apply at once."),
-    "runners_dir": ("Files", "Runners folder", "Every runner (llama-server build) in its own folder here: downloaded, built, or copied in."),
-    "build_dir": ("Files", "Build folder", "Where runners are built from source: the sources (src), the build tools (tools) and the build logs (logs)."),
-    "temp_dir": ("Files", "Temp folder", "Temporary files: downloads in progress, copies and builds before they are moved into place."),
-    "cache_dir": ("Files", "Cache folder", "Saved caches, such as what each runner supports (read from its --help once per build)."),
-    "default_runner": ("Models", "Default runner", "The runner (see the Runners tab) for models that don't name one. "
-                                                    "Empty: the llama-server program under Files."),
-    "models_dir": ("Files", "Models folder", "Where downloaded model files are stored."),
-    "log_dir": ("Files", "Log folder", "llama-server output goes to <log folder>/<model>.log."),
-    "vram_budget_mb": ("Models", "VRAM budget (MB)", "GPU memory a main model may use. Models that need more are never picked."),
-    "idle_ttl_s": ("Models", "Unload after idle (s)", "0 (the default): never. The main model is then replaced only when a request needs a different one. Otherwise it is unloaded after this many idle seconds; the router stays loaded."),
-    "auto_download": ("Models", "Download missing models on demand", "Off: route only to downloaded models. On: a request that needs a missing model downloads it first (can take many minutes)."),
-    "preload_router": ("Models", "Load the router model at start", "Keeps the small router model ready for classification and background calls."),
-    "save_kv_cache": ("Models", "Keep the KV cache across unloads", "When a model is swapped out or unloaded, save what it has read to disk, and restore it when the model loads again, so a long conversation doesn't re-read its whole prompt. Needs disk space about the size of the context."),
-    "load_vision_on_demand": ("Models", "Load media files only when needed", "A model's media (vision/audio) file is loaded only when a request contains an image or audio (the model reloads, about 15 s). Text work then uses less VRAM, and its KV cache can be kept: llama-server can't save it with a vision file loaded."),
-    "kv_cache_dir": ("Files", "KV cache folder", "Where saved KV caches go (one folder per model)."),
-    "startup_timeout_s": ("Models", "Model start timeout (s)", "How long a model may take to load before it counts as failed."),
-    "stream_keepalive_s": ("Models", "Keepalive interval (s)", "While a streamed request waits (model load, long prompt), clients get a ping this often so they don't time out."),
+    "runners_dir": ("Folders", "Runners folder", "Every runner (llama-server build) in its own folder here: downloaded, built, or copied in."),
+    "build_dir": ("Folders", "Build folder", "Where runners are built from source: the sources (src), the build tools (tools) and the build logs (logs)."),
+    "temp_dir": ("Folders", "Temp folder", "Temporary files: downloads in progress, copies and builds before they are moved into place."),
+    "cache_dir": ("Folders", "Cache folder", "Saved caches, such as what each runner supports (read from its --help once per build)."),
+    "default_runner": ("Loading and memory", "Default runner", "The runner (see Runners › Language model runners) for models that don't name one. "
+                                                    "Empty: the llama-server program under Hotseat › Files."),
+    "models_dir": ("Folders", "Models folder", "Where downloaded model files are stored."),
+    "log_dir": ("Folders", "Log folder", "llama-server output goes to <log folder>/<model>.log."),
+    "vram_budget_mb": ("Loading and memory", "VRAM budget (MB)", "GPU memory a main model may use. Models that need more are never picked."),
+    "idle_ttl_s": ("Loading and memory", "Unload after idle (s)", "0 (the default): never. The main model is then replaced only when a request needs a different one. Otherwise it is unloaded after this many idle seconds; the router stays loaded."),
+    "auto_download": ("Loading and memory", "Download missing models on demand", "Off: route only to downloaded models. On: a request that needs a missing model downloads it first (can take many minutes)."),
+    "preload_router": ("Loading and memory", "Load the router model at start", "Keeps the small router model ready for classification and background calls."),
+    "save_kv_cache": ("Loading and memory", "Keep the KV cache across unloads", "When a model is swapped out or unloaded, save what it has read to disk, and restore it when the model loads again, so a long conversation doesn't re-read its whole prompt. Needs disk space about the size of the context."),
+    "load_vision_on_demand": ("Loading and memory", "Load media files only when needed", "A model's media (vision/audio) file is loaded only when a request contains an image or audio (the model reloads, about 15 s). Text work then uses less VRAM, and its KV cache can be kept: llama-server can't save it with a vision file loaded."),
+    "kv_cache_dir": ("Folders", "KV cache folder", "Where saved KV caches go (one folder per model)."),
+    "startup_timeout_s": ("Loading and memory", "Model start timeout (s)", "How long a model may take to load before it counts as failed."),
+    "stream_keepalive_s": ("Loading and memory", "Keepalive interval (s)", "While a streamed request waits (model load, long prompt), clients get a ping this often so they don't time out."),
     "classifier": ("Routing", "Ask the router model", "When the rules can't tell what a task needs, ask the small router model."),
     "classifier_timeout_s": ("Routing", "Router model timeout (s)", "Give up on the router model's answer after this long and use the default."),
     "default_capability": ("Routing", "Default task kind", "Used when neither the rules nor the router model decide."),
@@ -78,17 +79,33 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "max_output_reserve": ("Routing", "Output reserve (tokens)", "Tokens kept free for the answer when checking whether a prompt fits a model's context."),
     "dump_dir": ("Debugging", "Dump requests to", "If set, every incoming request body is written to this folder."),
 }
-SECTIONS = ("Server", "Files", "Models", "Routing", "Debugging")
+SECTIONS = ("Server", "Loading and memory", "Routing", "Files", "Folders", "Debugging")   # pages, in order
 DIR_FIELDS = {"images_dir", "models_dir", "log_dir", "dump_dir", "kv_cache_dir", "runners_dir", "build_dir", "temp_dir", "cache_dir"}
 
 
-def _section(title: str, layout) -> QGroupBox:
-    """A heading in a larger font, then the bordered box for the section's fields."""
-    head = QLabel(title, objectName="section")
-    layout.addWidget(head)
+def _form_page(intro: str = "") -> tuple[QWidget, QFormLayout]:
+    """A page of fields: an optional line of help, then the bordered box with the form."""
+    page = QWidget()
+    lay = QVBoxLayout(page)
+    lay.setContentsMargins(0, 0, 0, 0)
+    if intro:
+        lay.addWidget(Hint(intro))
     box = QGroupBox()
-    layout.addWidget(box)
-    return box
+    form = QFormLayout(box)
+    form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+    lay.addWidget(box)
+    lay.addStretch(1)
+    return page, form
+
+
+def _message_page(text: str) -> QWidget:
+    """A page that can't be shown (an unreadable file): only says why."""
+    page = QWidget()
+    lay = QVBoxLayout(page)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(Hint(text, dim=False))
+    lay.addStretch(1)
+    return page
 
 
 def _pairs(text: str, sep: str) -> dict:
@@ -260,11 +277,32 @@ class _Download(QObject):
     finished = Signal(str, str)  # model id, error ("" on success)
 
 
+class _PageTree(QTreeWidget):
+    """The dialog's pages under group headings. A heading can't become the current row: clicks on it do
+    nothing, and the keyboard steps over it."""
+
+    def _heading(self, index) -> bool:
+        return index.isValid() and not index.parent().isValid()
+
+    def mousePressEvent(self, ev):
+        if not self._heading(self.indexAt(ev.position().toPoint())):
+            super().mousePressEvent(ev)
+
+    def moveCursor(self, action, modifiers):
+        index = super().moveCursor(action, modifiers)
+        if self._heading(index):
+            up = action in (self.CursorAction.MoveUp, self.CursorAction.MoveLeft, self.CursorAction.MovePrevious,
+                            self.CursorAction.MovePageUp)
+            above = self.indexAbove(index) if up else None
+            index = above if above is not None and above.isValid() else self.indexBelow(index)
+        return index
+
+
 class OptionsDialog(QDialog):
     def __init__(self, settings: Settings, parent=None, client=None, mcp_path=None, workspace: str = "",
                  skills_dir=None):
-        """client: the desktop client's QSettings, for the Client tab (None: no such tab).
-        mcp_path: the client's mcp.json, for the MCP tab (None: no such tab)."""
+        """client: the desktop client's QSettings, for the Client and Tools pages (None: left out).
+        mcp_path: the client's mcp.json, for the MCP servers page (None: left out)."""
         super().__init__(parent)
         self.settings = settings
         self.client = client
@@ -277,9 +315,12 @@ class OptionsDialog(QDialog):
         self.images_changed = False
         self.speech_changed = False
         self.prompts_changed = False
-        self.prompts = None
+        self.prompts = self.images = None
         self.setWindowTitle("Options")
-        self.resize(980, 700)
+        # Pages scroll inside a window with its own minimum size, so switching pages never resizes it.
+        self.setMinimumSize(760, 480)
+        room = self.screen().availableSize()
+        self.resize(min(1120, room.width() - 40), min(780, room.height() - 60))
         self.saved = False
         self.widgets: dict[str, QWidget] = {}
         self.models = settings.models()
@@ -290,29 +331,51 @@ class OptionsDialog(QDialog):
         self._dl.finished.connect(self._download_done)
 
         self.runners = settings.runners()          # name -> {path, kind, args, description}
-        tabs = self.tabs = QTabWidget()
-        tabs.addTab(self._hotseat_tab(), "Hotseat")
-        tabs.addTab(self._models_tab(), "Models")
-        tabs.addTab(self._runners_tab(), "Runners")
-        tabs.addTab(self._images_tab(), "Image generators")
-        tabs.addTab(self._prompts_tab(), "System prompts")
+        self.tree = _PageTree(objectName="optionsTree", headerHidden=True, rootIsDecorated=False,
+                              itemsExpandable=False, indentation=12)
+        self.tree.setFixedWidth(210)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.stack = QStackedWidget()
+        self._page_items: list[QTreeWidgetItem] = []       # in the order of the stack
         if client is not None:
-            tabs.addTab(self._client_tab(), "Client")
-            tabs.addTab(self._tools_tab(), "Tools")
+            self._add_page("Client", "Appearance", self._appearance_page())
+            self._add_page("Client", "Chat", self._chat_page())
+            self._add_page("Client", "Attachments", self._attachments_page())
+        for section, page in self._hotseat_pages().items():
+            self._add_page("Hotseat", section, page)
+        image_models, image_runners = self._image_pages()
+        self._add_page("Models", "Language models", self._models_page())
+        self._add_page("Models", "System prompts", self._prompts_page())
+        self._add_page("Models", "Image models", image_models)
+        if client is not None:
+            self._add_page("Models", "Speech recognition", self._speech_page())
+        self._add_page("Runners", "Language model runners", self._runners_page())
+        self._add_page("Runners", "Image runners", image_runners)
+        if client is not None:
+            self._add_page("Tools", "Built-in tools", self._tools_page())
+            self._add_page("Tools", "Commands", self._commands_page())
+            self._add_page("Tools", "Safety", self._safety_page())
+            self._add_page("Tools", "Web", self._web_page())
         if self.mcp_path is not None:
-            tabs.addTab(self._mcp_tab(), "MCP")
+            self._add_page("Tools", "MCP servers", self._mcp_page())
         if self.skills_dir is not None:
-            tabs.addTab(self._skills_tab(), "Skills")
+            self._add_page("Tools", "Skills", self._skills_page())
+        self.tree.currentItemChanged.connect(self._page_selected)
+        self.tree.setCurrentItem(self._page_items[0])
         self._initial = (self.hotseat_values(), copy.deepcopy(self.models), self.runner_values())
 
-        where = _hint(f"Settings: {settings.hotseat_path}    Models: {settings.models_path}")
+        where = ElidedLabel(f"Settings: {settings.hotseat_path}    Models: {settings.models_path}")
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setProperty("primary", True)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
 
         lay = QVBoxLayout(self)
-        lay.addWidget(tabs, 1)
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        body.addWidget(self.tree)
+        body.addWidget(self.stack, 1)
+        lay.addLayout(body, 1)
         lay.addWidget(where)
         lay.addWidget(buttons)
 
@@ -321,28 +384,62 @@ class OptionsDialog(QDialog):
         if self.models:
             self.model_list.setCurrentRow(0)
 
-    # ---- hotseat tab -------------------------------------------------------------
+    # ---- the tree and its pages ----------------------------------------------------
 
-    def _prompts_tab(self) -> QWidget:
+    def _add_page(self, group: str, title: str, content: QWidget) -> None:
+        found = self.tree.findItems(group, Qt.MatchExactly)        # top-level rows only
+        if found:
+            head = found[0]
+        else:
+            head = QTreeWidgetItem(self.tree, [group])
+            head.setFlags(Qt.ItemIsEnabled)                        # a heading: see _PageTree
+            head.setForeground(0, QColor(theme.current().muted))
+            font = head.font(0)
+            font.setBold(True)
+            head.setFont(0, font)
+            head.setExpanded(True)
+        self._page_items.append(QTreeWidgetItem(head, [title]))
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(QLabel(title, objectName="pageTitle"))
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setWidget(content)
+        lay.addWidget(scroll, 1)
+        self.stack.addWidget(page)
+
+    def _page_selected(self, item: QTreeWidgetItem | None, _before=None) -> None:
+        if item in self._page_items:
+            self.stack.setCurrentIndex(self._page_items.index(item))
+
+    def page_titles(self) -> list[str]:
+        return [f"{i.parent().text(0)} › {i.text(0)}" for i in self._page_items]
+
+    def current_page(self) -> str:
+        return self.page_titles()[self.stack.currentIndex()]
+
+    def show_page(self, title: str) -> None:
+        """title: as in page_titles(), e.g. "Tools › Skills"."""
+        self.tree.setCurrentItem(self._page_items[self.page_titles().index(title)])
+
+    # ---- hotseat pages -----------------------------------------------------------
+
+    def _prompts_page(self) -> QWidget:
         from .prompt_options import PromptDoc, PromptsTab
         p = Path(str(self.settings.hotseat_values().get("prompts") or "prompts.yaml"))
         path = p if p.is_absolute() else (self.settings.hotseat_path.parent / p).resolve()
         try:
             doc = PromptDoc.load(path)
-        except Exception as e:                      # unreadable YAML: say so, don't lose the other tabs
-            w = QWidget()
-            QVBoxLayout(w).addWidget(_hint(f"Can't read {path}: {e}"))
-            self.prompts = None
-            return w
+        except Exception as e:                      # unreadable YAML: say so, don't lose the other pages
+            return _message_page(f"Can't read {path}: {e}")
         ids = [m.get("id") for m in self.models if m.get("id") and m.get("role", "main") != "router"]
         self.prompts = PromptsTab(doc, ids, self)
         return self.prompts
 
-    def _speech_section(self, lay) -> None:
+    def _speech_page(self) -> QWidget:
         """Which speech model the transcribe tool uses, and which language model corrects it (speech.yaml)."""
         from ..speech import load_speech
-        form = QFormLayout(_section("Speech recognition", lay))
-        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        page, form = _form_page()
         p = Path(str(self.settings.hotseat_values().get("speech") or "speech.yaml"))
         self.speech_path = p if p.is_absolute() else (self.settings.hotseat_path.parent / p).resolve()
         self.s_model = self.s_reader = None
@@ -350,11 +447,11 @@ class OptionsDialog(QDialog):
             speech = load_speech(self.speech_path)
         except Exception as e:
             form.addRow(_hint(f"Can't read {self.speech_path}: {e}"))
-            return
+            return page
         if not speech.models:
             form.addRow(_hint("No speech model yet. Run `uv run hotseat speech install` in Hotseat's folder, then open "
                               "Options again."))
-            return
+            return page
         self._readers = {m.id: m.proofread_with for m in speech.models.values()}       # as edited here
         self.s_model, self.s_reader = QComboBox(), QComboBox()
         for m in speech.models.values():
@@ -384,6 +481,7 @@ class OptionsDialog(QDialog):
         form.addRow("Corrected by", _with_hint(self.s_reader, "The language model that corrects misheard words for this "
                                                               "speech model. Pick one that writes your language well; "
                                                               "small models correct little."))
+        return page
 
     def _save_speech(self) -> None:
         if self.s_model is None or (self.s_model.currentData(), self._readers) == self._speech_initial:
@@ -394,34 +492,28 @@ class OptionsDialog(QDialog):
                {k: v for k, v in self._readers.items() if v != before[1][k]})
         self.speech_changed = True       # read for every recording: no restart needed
 
-    def _images_tab(self) -> QWidget:
+    def _image_pages(self) -> tuple[QWidget, QWidget]:
+        """The image models page and the image runners page (both edit images.yaml)."""
         from .image_options import ImagesTab
         from .image_settings import ImageDoc
         p = Path(str(self.settings.hotseat_values().get("images") or "images.yaml"))
         path = p if p.is_absolute() else (self.settings.hotseat_path.parent / p).resolve()
         try:
             doc = ImageDoc.load(path)
-        except Exception as e:                      # unreadable YAML: say so, don't lose the other tabs
-            w = QWidget()
-            QVBoxLayout(w).addWidget(_hint(f"Can't read {path}: {e}"))
-            self.images = None
-            return w
+        except Exception as e:                      # unreadable YAML: say so, don't lose the other pages
+            return _message_page(f"Can't read {path}: {e}"), _message_page(f"Can't read {path}: {e}")
         self.images = ImagesTab(doc, self)
-        return self.images
+        self.images.hide()                          # holds the data; its two pages are shown
+        return self.images.models_page, self.images.runners_page
 
-    def _hotseat_tab(self) -> QWidget:
+    def _hotseat_pages(self) -> dict[str, QWidget]:
         missing = set(HOTSEAT_KEYS) - set(FIELDS)
         assert not missing, f"options dialog lacks fields: {missing}"
         values = self.settings.hotseat_values()
         base = self.settings.hotseat_path.parent
-        inner = QWidget()
-        outer = QVBoxLayout(inner)
-        forms = []
+        pages = {}
         for section in SECTIONS:
-            box = _section(section, outer)
-            form = QFormLayout(box)
-            forms.append(form)
-            form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+            pages[section], form = _form_page()
             for key, (sec, label, help_text) in FIELDS.items():
                 if sec != section:
                     continue
@@ -442,16 +534,7 @@ class OptionsDialog(QDialog):
                     cl.addWidget(w)
                 cl.addWidget(_hint(help_text))
                 form.addRow(label, cell)
-        outer.addStretch(1)
-        # One label column for all sections, so the fields line up.
-        labels = [form.labelForField(cell) for form in forms for cell in form.parentWidget().findChildren(QWidget, "cell")]
-        width = max((lab.sizeHint().width() for lab in labels if lab), default=0)
-        for lab in labels:
-            if lab:
-                lab.setMinimumWidth(width)
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setWidget(inner)
-        return scroll
+        return pages
 
     def _field_widget(self, key: str, value, base: Path) -> QWidget:
         kind = field_kind(key)
@@ -519,16 +602,11 @@ class OptionsDialog(QDialog):
                 out[key] = w.text()
         return out
 
-    # ---- client tab ----------------------------------------------------------------
+    # ---- client pages --------------------------------------------------------------
 
-    def _client_tab(self) -> QWidget:
+    def _appearance_page(self) -> QWidget:
         from .gui import client_setting
 
-        self.c_max_tokens = QSpinBox(minimum=256, maximum=65536, singleStep=512)
-        self.c_max_tokens.setValue(client_setting(self.client, "client/max_tokens"))
-        self.c_compact = QSpinBox(minimum=0, maximum=95, singleStep=5, suffix=" %")
-        self.c_compact.setSpecialValueText("off")
-        self.c_compact.setValue(client_setting(self.client, "client/compact_percent"))
         self.c_appearance = QComboBox()
         for label, key in (("Follow the system", "system"), ("Light", "light"), ("Dark", "dark")):
             self.c_appearance.addItem(label, key)
@@ -538,6 +616,36 @@ class OptionsDialog(QDialog):
         for name in CODE_THEMES:
             self.c_code_theme.addItem("Auto (GitHub, light or dark to match)" if name == "auto" else name, name)
         self.c_code_theme.setCurrentIndex(max(0, self.c_code_theme.findData(client_setting(self.client, "client/code_theme"))))
+        page, form = _form_page()
+        form.addRow("Appearance", _with_hint(self.c_appearance, "Light or dark. Follow the system switches with the "
+                                             "system setting" + {"win32": " (Settings › Personalization › Colors).",
+                                                                  "darwin": " (System Settings › Appearance)."}.get(sys.platform, ".")))
+        form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
+        return page
+
+    def _chat_page(self) -> QWidget:
+        from .gui import client_setting
+
+        self.c_max_tokens = QSpinBox(minimum=256, maximum=65536, singleStep=512)
+        self.c_max_tokens.setValue(client_setting(self.client, "client/max_tokens"))
+        self.c_compact = QSpinBox(minimum=0, maximum=95, singleStep=5, suffix=" %")
+        self.c_compact.setSpecialValueText("off")
+        self.c_compact.setValue(client_setting(self.client, "client/compact_percent"))
+        self.c_reopen = QCheckBox("Reopen the last chat when the client starts")
+        self.c_reopen.setChecked(client_setting(self.client, "client/reopen_last_chat"))
+        page, form = _form_page()
+        form.addRow("Longest answer (tokens)", _with_hint(
+            self.c_max_tokens, "Most tokens the model may write in one step. At about 8 tokens/s, 4,096 tokens "
+                               "is about 9 minutes."))
+        form.addRow("Compact at", _with_hint(
+            self.c_compact, "When a chat fills this much of the model's context, its older part is summarised "
+                            "before the next request. Off: only when you press Compact (or the context overflows)."))
+        form.addRow("", self.c_reopen)
+        return page
+
+    def _attachments_page(self) -> QWidget:
+        from .gui import client_setting
+
         self.c_audio = QSpinBox(minimum=10, maximum=7200, singleStep=60, suffix=" s")
         self.c_audio.setValue(client_setting(self.client, "media/max_audio_s"))
         self.c_interval = QDoubleSpinBox(minimum=0.2, maximum=60, singleStep=0.5, decimals=1, suffix=" s")
@@ -546,77 +654,121 @@ class OptionsDialog(QDialog):
         self.c_frames.setValue(client_setting(self.client, "media/max_frames"))
         self.c_side = QSpinBox(minimum=128, maximum=1568, singleStep=32, suffix=" px")
         self.c_side.setValue(client_setting(self.client, "media/frame_side"))
-        self.c_reopen = QCheckBox("Reopen the last chat when the client starts")
-        self.c_reopen.setChecked(client_setting(self.client, "client/reopen_last_chat"))
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        box = _section("Desktop client", lay)
-        form = QFormLayout(box)
-        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        form.addRow("Longest answer (tokens)", _with_hint(
-            self.c_max_tokens, "Most tokens the model may write in one step. At about 8 tokens/s, 4,096 tokens "
-                               "is about 9 minutes."))
-        form.addRow("Compact at", _with_hint(
-            self.c_compact, "When a chat fills this much of the model's context, its older part is summarised "
-                            "before the next request. Off: only when you press Compact (or the context overflows)."))
-        form.addRow("", self.c_reopen)
-        form.addRow("Appearance", _with_hint(self.c_appearance, "Light or dark. Follow the system switches with the "
-                                             "system setting" + {"win32": " (Settings › Personalization › Colors).",
-                                                                  "darwin": " (System Settings › Appearance)."}.get(sys.platform, ".")))
-        form.addRow("Code colours", _with_hint(self.c_code_theme, "Syntax highlighting in opened files."))
-        media = QFormLayout(_section("Audio and video attachments", lay))
-        media.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        media.addRow("Longest sound", _with_hint(self.c_audio, "Longer audio, and a longer video's sound, is cut. "
+        page, form = _form_page("Audio and video you attach to a message, or that the model opens.")
+        form.addRow("Longest sound", _with_hint(self.c_audio, "Longer audio, and a longer video's sound, is cut. "
                                                   "A model spends roughly 25 tokens per second of sound."))
-        media.addRow("Video frame every", _with_hint(self.c_interval, "How often a video is sampled. Each frame is "
+        form.addRow("Video frame every", _with_hint(self.c_interval, "How often a video is sampled. Each frame is "
                                                      "an image the model reads (on this kind of PC, seconds each)."))
-        media.addRow("Most frames", _with_hint(self.c_frames, "A longer video is sampled less often to stay within this."))
-        media.addRow("Frame size", _with_hint(self.c_side, "Frames are scaled to fit this square; smaller is faster, "
+        form.addRow("Most frames", _with_hint(self.c_frames, "A longer video is sampled less often to stay within this."))
+        form.addRow("Frame size", _with_hint(self.c_side, "Frames are scaled to fit this square; smaller is faster, "
                                               "larger shows more detail."))
-        lay.addStretch(1)
         return page
 
-    def _tools_tab(self) -> QWidget:
-        from .commands import APPROVAL_MODES, SHELLS
-        from .gui import command_settings, disabled_tools
+    # ---- tools pages ---------------------------------------------------------------
+
+    def _tools_page(self) -> QWidget:
+        from .gui import disabled_tools
 
         off = disabled_tools(self.client)
-        cmd = command_settings(self.client)
-        page = QWidget()
-        lay = QVBoxLayout(page)
-
-        box = _section("Built-in tools", lay)
-        form = QFormLayout(box)
+        page, form = _form_page("What the model may use in a chat.")
         self.t_boxes: dict[str, QCheckBox] = {}
         for key, label, help_text in (
             ("list_files", "List files", "See which files and folders the open folder has."),
             ("read_file", "Read files", "Read text files in the open folder."),
             ("search_files", "Search files", "Search the folder's files for text."),
             ("open_media", "Open audio, video and pictures", "Hear or see media files in the open folder (audio and video "
-                                                               "need ffmpeg). Limits are in Options › Client."),
+                                                               "need ffmpeg). Limits are in Client › Attachments."),
             ("transcribe", "Transcribe speech", "Get the words spoken in a recording with Hotseat's speech model "
                                                  "(speech.yaml; offered only when one is set up)."),
             ("write_file", "Create and replace files", "You review each change unless 'apply file changes without asking' is on "
                                                        "(changes the safety check flags always ask)."),
             ("edit_file", "Edit files", "Change parts of files; reviewed like the above."),
             ("run_command", "Run commands", "Run shell commands (builds, tests, git, skill scripts) in the open folder."),
-            ("skills", "Use skills", "Load the instructions and files of the skills in Options › Skills."),
-            ("web", "Search the web", "Search with the engines chosen under Web below and open pages they find; "
+            ("skills", "Use skills", "Load the instructions and files of the skills in Tools › Skills."),
+            ("web", "Search the web", "Search with the engines chosen in Tools › Web and open pages they find; "
                                     "pages are marked untrusted."),
         ):
             cb = QCheckBox(label)
             cb.setChecked(key not in off)
             self.t_boxes[key] = cb
             form.addRow("", _with_hint(cb, help_text))
+        return page
 
-        self._speech_section(lay)
+    def _commands_page(self) -> QWidget:
+        from .commands import APPROVAL_MODES, SHELLS
+        from .gui import command_settings
 
+        cmd = command_settings(self.client)
+        self.t_shell = QComboBox()
+        for key, label in SHELLS.items():
+            self.t_shell.addItem(label, key)
+        self.t_shell.setCurrentIndex(max(0, self.t_shell.findData(cmd.shell)))
+        self.t_approval = QComboBox()
+        for key, label in APPROVAL_MODES.items():
+            self.t_approval.addItem(label, key)
+        self.t_approval.setCurrentIndex(max(0, self.t_approval.findData(cmd.approval)))
+        self.t_allow = QPlainTextEdit("\n".join(cmd.allowlist), placeholderText="one per line, e.g.\ngit status\nuv run pytest")
+        self.t_allow.setMinimumHeight(130)
+        self.t_allow.setMaximumHeight(160)
+        from .guard import COMMON_PREFIXES
+
+        def add_common():
+            have = [ln.strip() for ln in self.t_allow.toPlainText().splitlines() if ln.strip()]
+            self.t_allow.setPlainText("\n".join(have + [p for p in COMMON_PREFIXES if p not in have]))
+
+        self.t_common = common_btn = QPushButton("Add common prefixes", clicked=add_common)
+        common_btn.setToolTip("Read-only commands (git status, dir, Get-Content, rg…), version checks, "
+                              "and the usual test and build commands")
+        allow_box = QWidget()
+        al = QVBoxLayout(allow_box)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.addWidget(self.t_allow)
+        al.addWidget(common_btn, 0, Qt.AlignLeft)
+        self.t_timeout = QSpinBox(minimum=5, maximum=86400, singleStep=30, suffix=" s")
+        self.t_timeout.setValue(cmd.timeout_s)
+        self.t_output = QSpinBox(minimum=4, maximum=4096, singleStep=16, suffix=" KB")
+        self.t_output.setValue(cmd.max_output_kb)
+        page, form = _form_page()
+        form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your account's permissions, in the open folder."))
+        form.addRow("Ask first", _with_hint(self.t_approval, "Commands can change or delete anything your account can. "
+                                            "The toolbar's 'apply file changes without asking' doesn't cover commands; only this does."))
+        form.addRow("Allowed prefixes", _with_hint(allow_box, "With 'ask unless…': commands that start with one of these "
+                                                   "(as whole words, and not chained with ; | && or redirects) run without asking. "
+                                                   "The review panel's 'don't ask again' adds to this list."))
+        form.addRow("Timeout", _with_hint(self.t_timeout, "A command running longer is stopped, with everything it started."))
+        form.addRow("Output kept", _with_hint(self.t_output, "Longer output is cut in the middle before the model sees it."))
+        return page
+
+    def _safety_page(self) -> QWidget:
+        from .gui import command_settings
+
+        cmd = command_settings(self.client)
+        self.t_guard = QCheckBox("Refuse dangerous commands, file changes and MCP calls automatically")
+        self.t_guard.setChecked(cmd.guard)
+        self.t_check = QCheckBox("Check answers that claim work against what the tools actually did")
+        self.t_check.setChecked(self.client is None or
+                                str(self.client.value("tools/check_answers", True)).lower() not in ("false", "0"))
+        page, form = _form_page()
+        form.addRow("Safety check", _with_hint(self.t_guard, "Looks through every command, including chains, pipelines, "
+                                               "nested shells, encoded PowerShell and escapes, for recursive or system-wide "
+                                               "deletes, disk, registry, service, account and security changes, hidden or "
+                                               "downloaded code, credential reads, uploads, force pushes and the like; the same "
+                                               "for what file changes add to scripts, npm scripts, Makefiles and tasks, and for "
+                                               "MCP call arguments. Those are refused and the model is told why. Unchecked, they "
+                                               "ask you instead; they never run on their own. Deleting a folder inside the open "
+                                               "folder, and changes to files other programs run (scripts, git hooks, CI, build "
+                                               "and test configuration), always ask."))
+        form.addRow("Answers", _with_hint(self.t_check, "When a final answer says something was changed or fixed, "
+                                          "the model is shown the record of what its tools did. If the answer "
+                                          "claimed more, it makes the missing changes or corrects the answer; "
+                                          "if it matched, nothing is added. Costs one short extra request."))
+        return page
+
+    def _web_page(self) -> QWidget:
         from .gui import web_settings
         from .web import ENGINES, SITES, WebSettings
         ws = web_settings(self.client) if self.client is not None else WebSettings()
-        box = _section("Web", lay)
-        form = QFormLayout(box)
-        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        page, form = _form_page()
         self.t_engines: dict[str, QCheckBox] = {}
         eng_box = QWidget()
         el = QHBoxLayout(eng_box)
@@ -651,85 +803,18 @@ class OptionsDialog(QDialog):
                                              "and the links on pages). Every page is marked as untrusted, hidden text "
                                              "and chat markup are removed, and instruction-like passages are flagged. "
                                              "After the model reads web content, commands not on your allowlist, MCP "
-                                             "calls and file changes always ask you first, whatever the settings above "
+                                             "calls and file changes always ask you first, whatever the other settings "
                                              "say. Requests carry no cookies, credentials or personal details."))
         self.t_contact = QLineEdit(ws.contact, placeholderText="optional: a URL or email")
         form.addRow("Contact for Wikipedia", _with_hint(self.t_contact, "Wikipedia refuses programs that don't say how to "
                                                         "reach their operator. Sent only to Wikipedia (and other "
                                                         "Wikimedia sites), never elsewhere. Empty: Wikipedia's own "
                                                         "search is left out (its pages still open)."))
+        return page
 
-        box = _section("Commands", lay)
-        form = QFormLayout(box)
-        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-        self.t_shell = QComboBox()
-        for key, label in SHELLS.items():
-            self.t_shell.addItem(label, key)
-        self.t_shell.setCurrentIndex(max(0, self.t_shell.findData(cmd.shell)))
-        self.t_approval = QComboBox()
-        for key, label in APPROVAL_MODES.items():
-            self.t_approval.addItem(label, key)
-        self.t_approval.setCurrentIndex(max(0, self.t_approval.findData(cmd.approval)))
-        self.t_allow = QPlainTextEdit("\n".join(cmd.allowlist), placeholderText="one per line, e.g.\ngit status\nuv run pytest")
-        self.t_allow.setMinimumHeight(130)
-        self.t_allow.setMaximumHeight(160)
-        from .guard import COMMON_PREFIXES
+    # ---- Skills page ---------------------------------------------------------------
 
-        def add_common():
-            have = [ln.strip() for ln in self.t_allow.toPlainText().splitlines() if ln.strip()]
-            self.t_allow.setPlainText("\n".join(have + [p for p in COMMON_PREFIXES if p not in have]))
-
-        self.t_common = common_btn = QPushButton("Add common prefixes", clicked=add_common)
-        common_btn.setToolTip("Read-only commands (git status, dir, Get-Content, rg…), version checks, "
-                              "and the usual test and build commands")
-        allow_box = QWidget()
-        al = QVBoxLayout(allow_box)
-        al.setContentsMargins(0, 0, 0, 0)
-        al.addWidget(self.t_allow)
-        al.addWidget(common_btn, 0, Qt.AlignLeft)
-        self.t_guard = QCheckBox("Refuse dangerous commands, file changes and MCP calls automatically")
-        self.t_guard.setChecked(cmd.guard)
-        self.t_check = QCheckBox("Check answers that claim work against what the tools actually did")
-        self.t_check.setChecked(self.client is None or
-                                str(self.client.value("tools/check_answers", True)).lower() not in ("false", "0"))
-        self.t_timeout = QSpinBox(minimum=5, maximum=86400, singleStep=30, suffix=" s")
-        self.t_timeout.setValue(cmd.timeout_s)
-        self.t_output = QSpinBox(minimum=4, maximum=4096, singleStep=16, suffix=" KB")
-        self.t_output.setValue(cmd.max_output_kb)
-        form.addRow("Shell", _with_hint(self.t_shell, "Commands run with your account's permissions, in the open folder."))
-        form.addRow("Ask first", _with_hint(self.t_approval, "Commands can change or delete anything your account can. "
-                                            "The toolbar's 'apply file changes without asking' doesn't cover commands; only this does."))
-        form.addRow("Answers", _with_hint(self.t_check, "When a final answer says something was changed or fixed, "
-                                          "the model is shown the record of what its tools did. If the answer "
-                                          "claimed more, it makes the missing changes or corrects the answer; "
-                                          "if it matched, nothing is added. Costs one short extra request."))
-        form.addRow("Safety check", _with_hint(self.t_guard, "Looks through every command, including chains, pipelines, "
-                                               "nested shells, encoded PowerShell and escapes, for recursive or system-wide "
-                                               "deletes, disk, registry, service, account and security changes, hidden or "
-                                               "downloaded code, credential reads, uploads, force pushes and the like; the same "
-                                               "for what file changes add to scripts, npm scripts, Makefiles and tasks, and for "
-                                               "MCP call arguments. Those are refused and the model is told why. Unchecked, they "
-                                               "ask you instead; they never run on their own. Deleting a folder inside the open "
-                                               "folder, and changes to files other programs run (scripts, git hooks, CI, build "
-                                               "and test configuration), always ask."))
-        form.addRow("Allowed prefixes", _with_hint(allow_box, "With 'ask unless…': commands that start with one of these "
-                                                   "(as whole words, and not chained with ; | && or redirects) run without asking. "
-                                                   "The review panel's 'don't ask again' adds to this list."))
-        form.addRow("Timeout", _with_hint(self.t_timeout, "A command running longer is stopped, with everything it started."))
-        form.addRow("Output kept", _with_hint(self.t_output, "Longer output is cut in the middle before the model sees it."))
-        lay.addStretch(1)
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setWidget(page)
-        return scroll
-
-    def show_tab(self, title: str) -> None:
-        for i in range(self.tabs.count()):
-            if self.tabs.tabText(i) == title:
-                self.tabs.setCurrentIndex(i)
-
-    # ---- Skills tab ----------------------------------------------------------------
-
-    def _skills_tab(self) -> QWidget:
+    def _skills_page(self) -> QWidget:
         v = self.client.value("skills/disabled", []) if self.client is not None else []
         self._skills_disabled = set([v] if isinstance(v, str) else (v or []))
         self._skills_disabled_initial = set(self._skills_disabled)
@@ -779,6 +864,7 @@ class OptionsDialog(QDialog):
         split.setSizes([300, 660])
         page = QWidget()
         pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 0, 0)
         pl.addWidget(intro)
         pl.addWidget(split, 1)
         self._skills_reload()
@@ -882,9 +968,9 @@ class OptionsDialog(QDialog):
         self.skills_dir.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.skills_dir)))
 
-    # ---- MCP tab -------------------------------------------------------------------
+    # ---- MCP page ------------------------------------------------------------------
 
-    def _mcp_tab(self) -> QWidget:
+    def _mcp_page(self) -> QWidget:
         self.mcp_servers: list[ServerConfig] = load_servers(self.mcp_path)
         self._mcp_initial = copy.deepcopy(self.mcp_servers)
         self.mcp_current: ServerConfig | None = None
@@ -974,6 +1060,7 @@ class OptionsDialog(QDialog):
         split.setSizes([260, 700])
         page = QWidget()
         pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 0, 0)
         pl.addWidget(intro)
         pl.addWidget(split, 1)
         self._mcp_test_done = _Download()  # (name, message) back from the test thread
@@ -1134,9 +1221,9 @@ class OptionsDialog(QDialog):
                 errors.append(f"MCP › {label}: no URL")
         return errors
 
-    # ---- models tab ----------------------------------------------------------------
+    # ---- models page ---------------------------------------------------------------
 
-    def _models_tab(self) -> QWidget:
+    def _models_page(self) -> QWidget:
         self.model_list = QListWidget()
         self.model_list.setItemDelegate(TwoLineDelegate(self.model_list))
         self.model_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1173,13 +1260,13 @@ class OptionsDialog(QDialog):
         self.m_vram = QSpinBox(maximum=1_000_000, singleStep=100, suffix=" MB")
         self.m_size = QSpinBox(maximum=10_000_000, singleStep=100, suffix=" MB")
         self.m_caps = {c: QSpinBox(maximum=10) for c in CAPABILITIES}
-        caps_grid = QGridLayout()           # 4 per line: one long line made the form wider than the window
+        caps_grid = QGridLayout()           # 3 per line: more made the form wider than the page
         caps_grid.setContentsMargins(0, 0, 0, 0)
         for n, (c, sb) in enumerate(self.m_caps.items()):
             sb.setMaximumWidth(72)
-            caps_grid.addWidget(QLabel(c), n // 4, (n % 4) * 2)
-            caps_grid.addWidget(sb, n // 4, (n % 4) * 2 + 1)
-        caps_grid.setColumnStretch(8, 1)
+            caps_grid.addWidget(QLabel(c), n // 3, (n % 3) * 2)
+            caps_grid.addWidget(sb, n // 3, (n % 3) * 2 + 1)
+        caps_grid.setColumnStretch(6, 1)
         caps_row = QHBoxLayout()
         caps_row.addLayout(caps_grid, 1)
         self.m_args = QLineEdit(placeholderText="-ngl 99 -ub 128")
@@ -1221,7 +1308,7 @@ class OptionsDialog(QDialog):
                                          "task wins. tools: can call tools. vision: can read images, audio: can hear sound and speech (both need the model's media file)."))
         form.addRow("llama-server args", _with_hint(_EditorRow(self.m_args, self._edit_model_args), "Extra flags, e.g. -ngl 99 (layers on the GPU), "
                                                     "--n-cpu-moe 99 (MoE experts in RAM), -t 24 (threads)."))
-        form.addRow("Runner", _with_hint(_EditorRow(self.m_runner, lambda: self._edit_runner_list(self.m_runner, "Runner")), "Which llama-server build runs this model (Runners tab). "
+        form.addRow("Runner", _with_hint(_EditorRow(self.m_runner, lambda: self._edit_runner_list(self.m_runner, "Runner")), "Which llama-server build runs this model (Runners › Language model runners). "
                                          "Several, comma-separated, are tried in order: the next when one is missing on "
                                          "this system or the model fails to start on it. Empty: the default runner. "
                                          "Flags a runner doesn't know are left out. This edits this system's value."))
@@ -1414,8 +1501,8 @@ class OptionsDialog(QDialog):
     # ---- downloads -------------------------------------------------------------------
 
     def _models_dir(self) -> Path:
-        """The models folder as set on the Hotseat tab (or in the file, while the tab is invalid). Checked
-        without default_runner: the runners it names are on another tab."""
+        """The models folder as set on the Folders page (or in the file, while a page is invalid). Checked
+        without default_runner: the runners it names are on another page."""
         for values in (self.hotseat_values(), self.settings.hotseat_values()):
             try:
                 cfg = HotseatConfig(**{k: v for k, v in values.items() if v is not None and k != "default_runner"})
@@ -1511,17 +1598,18 @@ class OptionsDialog(QDialog):
         self._refresh_list()
         self._update_download_state()
 
-    # ---- runners tab -----------------------------------------------------------------------
+    # ---- runners page ----------------------------------------------------------------------
 
     R_NAME, R_KIND, R_PROGRAM, R_ARGS, R_ENV, R_DESC, R_FOUND = range(7)
 
-    def _runners_tab(self) -> QWidget:
+    def _runners_page(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(_hint(
             "Runners are llama-server builds: llama.cpp versions, its CUDA, Vulkan or CPU builds, or ik_llama.cpp "
             "(faster CPU and MoE kernels). A model picks one in its Runner field; models that don't use the default "
-            "runner (Hotseat › Models). Flags a runner doesn't know are left out when a model starts on it. "
+            "runner (Hotseat › Loading and memory). Flags a runner doesn't know are left out when a model starts on it. "
             "Program paths are this system's. Download or build… gets one: an official release build when the "
             "project publishes them for this system, otherwise built here from the project's source. "
             "To compare runners: hotseat runners bench <model> --runner a --runner b."))
@@ -1586,7 +1674,7 @@ class OptionsDialog(QDialog):
     # --- "…" windows for fields with several values ---
 
     def _runner_names(self) -> list[str]:
-        """The runners as on the Runners tab (with unsaved additions)."""
+        """The runners as on the runners page (with unsaved additions)."""
         return list(self.runner_values()) if hasattr(self, "r_table") else list(self.runners)
 
     def _warn_unreadable(self, what: str, e: Exception) -> None:

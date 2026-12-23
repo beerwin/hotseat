@@ -97,8 +97,8 @@ def test_system_prompts_tab_in_options(tmp_path):
                                      encoding="utf-8")
     hotseat_before = (cfg / "hotseat.yaml").read_bytes()
     dlg = OptionsDialog(Settings.load(cfg / "hotseat.yaml"))
-    titles = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
-    assert titles[:5] == ["Hotseat", "Models", "Runners", "Image generators", "System prompts"]
+    titles = dlg.page_titles()
+    assert "Models › System prompts" in titles
     tab = dlg.prompts
     ids = [tab.list.item(i).data(0x0100) for i in range(tab.list.count())]
     assert ids == ["coder", "general"]                               # main models only, not the router

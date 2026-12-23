@@ -101,7 +101,7 @@ SEARCH_KEY = "⌘R" if sys.platform == "darwin" else "Ctrl+R"
 
 
 def must_review(change) -> bool:
-    """Asks even with "Apply file changes without asking": commands (they follow Options › Tools),
+    """Asks even with "Apply file changes without asking": commands (they follow Options › Tools › Commands),
     calls to MCP servers set to ask, and anything the safety check flagged."""
     if isinstance(change, CommandRequest):
         return True
@@ -536,7 +536,7 @@ class MainWindow(QMainWindow):
         nlabel.setEnabled(False)
         self.negative_edit = QLineEdit(objectName="negative")
         self.negative_edit.setToolTip("Negative prompt: what the picture should not show, e.g. blurry, text, "
-                                      "watermark. Kept for this model. Empty: the model's default (Options › Image generators).")
+                                      "watermark. Kept for this model. Empty: the model's default (Options › Models › Image models).")
         self.negative_edit.textEdited.connect(self._negative_edited)
         nl.addWidget(nlabel)
         nl.addWidget(self.negative_edit, 1)
@@ -922,7 +922,7 @@ class MainWindow(QMainWindow):
         self.input.setFocus()
 
     def _manage_skills(self) -> None:
-        self._options_tab = "Skills"
+        self._options_page = "Tools › Skills"
         self.open_options()
 
     # ---- MCP servers -------------------------------------------------------------------
@@ -933,7 +933,7 @@ class MainWindow(QMainWindow):
     def _on_mcp_changed(self) -> None:
         text, tip, failed = self.mcp.status_text()
         self.mcp_label.setText(text)
-        self.mcp_label.setToolTip(tip + "\n\nConfigure servers in Options › MCP." if text else "")
+        self.mcp_label.setToolTip(tip + "\n\nConfigure servers in Options › Tools › MCP servers." if text else "")
         self.mcp_label.setStyleSheet("color: #f59f00;" if failed else "")
         self.mcp_label.setVisible(bool(text))
 
@@ -1812,7 +1812,7 @@ class MainWindow(QMainWindow):
         if str(self.settings.value("commands/approval", "always")) == "always":
             self.settings.setValue("commands/approval", "allowlist")
         self._configure_agent()
-        self.status.showMessage(f"Commands starting with “{prefix}” now run without asking (Options › Tools)", 8000)
+        self.status.showMessage(f"Commands starting with “{prefix}” now run without asking (Options › Tools › Commands)", 8000)
 
     def _hide_review(self) -> None:
         if self.pending:  # turn ended while waiting
@@ -1958,9 +1958,9 @@ class MainWindow(QMainWindow):
         dlg = OptionsDialog(settings, self, client=self.settings, mcp_path=self.mcp_path,
                             workspace=str(self.workspace.root) if self.workspace else "",
                             skills_dir=self.skills_dir)
-        if getattr(self, "_options_tab", None):
-            dlg.show_tab(self._options_tab)
-            self._options_tab = None
+        if getattr(self, "_options_page", None):
+            dlg.show_page(self._options_page)
+            self._options_page = None
         dlg.exec()
         if not dlg.saved:
             return

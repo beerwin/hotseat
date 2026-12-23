@@ -1,5 +1,5 @@
-"""The options dialog's Images tab: stable-diffusion.cpp builds (image runners) and image models,
-from images.yaml."""
+"""The options dialog's two image pages: image models, and the stable-diffusion.cpp builds (image
+runners) that run them, both from images.yaml."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -21,24 +21,12 @@ from .value_editors import edit_args, edit_list, edit_pairs, join_list, split_li
 from .widgets import Hint, TwoLineDelegate
 
 
-def _panel(title: str, hint: str = "") -> tuple[QWidget, QGroupBox]:
-    """A section as on the other tabs (a heading in a larger font, then the bordered box), as one
-    widget so the splitter can size it."""
-    panel = QWidget()
-    lay = QVBoxLayout(panel)
-    lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(4)
-    lay.addWidget(QLabel(title, objectName="section"))
-    if hint:
-        lay.addWidget(Hint(hint))
-    box = QGroupBox()
-    lay.addWidget(box, 1)
-    return panel, box
-
 NAME, PROGRAM, ARGS, ENV, DESC = range(5)
 
 
 class ImagesTab(QWidget):
+    """Holds images.yaml while it is edited. Not shown itself: the dialog shows models_page and runners_page."""
+
     def __init__(self, doc: ImageDoc, parent=None):
         super().__init__(parent)
         self.doc = doc
@@ -48,14 +36,6 @@ class ImagesTab(QWidget):
         self._runners_initial = doc.runners()
         self._initial = (copy.deepcopy(self._runners_initial), copy.deepcopy(self.models))
         base = doc.path.parent
-
-        lay = QVBoxLayout(self)
-        lay.addWidget(_hint(
-            f"Image models make pictures with stable-diffusion.cpp's sd-cli: in the chat (pick one in the model "
-            f"box), with `hotseat image`, or through POST /v1/images/generations. While a picture is made the "
-            f"Hotseat unloads its main model. Read for every picture: saved changes apply without a restart. "
-            f"File: {doc.path}" + ("" if self.models else "\nNone yet: `uv run hotseat images install sd-turbo` in Hotseat's "
-                                   "folder sets one up; then open Options again.")))
 
         # ---- image runners ----
         self.table = t = QTableWidget(0, 5)
@@ -80,8 +60,11 @@ class ImagesTab(QWidget):
         rrow.addWidget(QPushButton("Remove", clicked=self._remove_runner))
         rrow.addWidget(QPushButton("Choose program…", clicked=self._choose_program))
         rrow.addStretch(1)
-        rpanel, rbox = _panel("Image runners", "stable-diffusion.cpp builds; the program paths are this system's.")
-        rl = QVBoxLayout(rbox)
+        self.runners_page = QWidget()
+        rl = QVBoxLayout(self.runners_page)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(_hint("stable-diffusion.cpp builds; the program paths are this system's. Saved changes apply to "
+                           f"the next picture, without a restart. File: {doc.path}"))
         rl.addWidget(t, 1)
         rl.addLayout(rrow)
 
@@ -141,7 +124,7 @@ class ImagesTab(QWidget):
         form.addRow("Tiny decoder", self.f_tae)
         form.addRow("Runner", _with_hint(_EditorRow(self.f_runner, self._edit_runner_list),
                                          "Image runner(s), comma-separated: the first one set up on this system "
-                                         "is used. Empty: every image runner, in the order above."))
+                                         "is used. Empty: every image runner, in the order of Runners › Image runners."))
         form.addRow("Size", _with_hint(size_w, "The picture's width and height (multiples of 8; a request may "
                                        "ask for another size)."))
         form.addRow("Steps", _with_hint(self.f_steps, "Sampling steps. Turbo models: 1-4; others: 20-30."))
@@ -176,15 +159,16 @@ class ImagesTab(QWidget):
         msplit.addWidget(left)
         msplit.addWidget(scroll)
         msplit.setSizes([260, 700])
-        mpanel, mbox = _panel("Image models")
-        ml = QVBoxLayout(mbox)
-        ml.addWidget(msplit)
-
-        split = QSplitter(Qt.Vertical)
-        split.addWidget(rpanel)
-        split.addWidget(mpanel)
-        split.setSizes([230, 430])
-        lay.addWidget(split, 1)
+        self.models_page = QWidget()
+        ml = QVBoxLayout(self.models_page)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.addWidget(_hint(
+            f"Image models make pictures with stable-diffusion.cpp's sd-cli: in the chat (pick one in the model "
+            f"box), with `hotseat image`, or through POST /v1/images/generations. While a picture is made "
+            f"Hotseat unloads its main model. Saved changes apply to the next picture, without a restart. "
+            f"File: {doc.path}" + ("" if self.models else "\nNone yet: `uv run hotseat images install sd-turbo` in Hotseat's "
+                                   "folder sets one up; then open Options again.")))
+        ml.addWidget(msplit, 1)
         self._runners_changed()
         self._refresh_list()
         if self.models:
@@ -241,12 +225,12 @@ class ImagesTab(QWidget):
     def _choose_program(self) -> None:
         row = self.table.currentRow()
         if row < 0:
-            QMessageBox.information(self, "Choose program", "Select an image runner first.")
+            QMessageBox.information(self.window(), "Choose program", "Select an image runner first.")
             return
         start = self.table.item(row, PROGRAM).text() or str(self.doc.path.parent)
         if not Path(start).is_absolute():
             start = str((self.doc.path.parent / start).resolve())
-        path, _ = QFileDialog.getOpenFileName(self, "sd-cli program", start)
+        path, _ = QFileDialog.getOpenFileName(self.window(), "sd-cli program", start)
         if path:
             self.table.item(row, PROGRAM).setText(path)
 
@@ -254,17 +238,17 @@ class ImagesTab(QWidget):
         try:
             args = shlex.split(text)
         except ValueError as e:
-            QMessageBox.warning(self, "Extra args", f"Can't read the current value ({e}).")
+            QMessageBox.warning(self.window(), "Extra args", f"Can't read the current value ({e}).")
             return None
-        new = edit_args(self, "Image runner's extra args", args)
+        new = edit_args(self.window(), "Image runner's extra args", args)
         return None if new is None else shlex.join(new)
 
     def _edit_cell_env(self, text: str) -> str | None:
         env = _parse_env(text)
         if env is None:
-            QMessageBox.warning(self, "Environment", "Can't read the current value: it should be NAME=value words.")
+            QMessageBox.warning(self.window(), "Environment", "Can't read the current value: it should be NAME=value words.")
             return None
-        new = edit_pairs(self, "Image runner's environment", list(env.items()), "Name", "Value",
+        new = edit_pairs(self.window(), "Image runner's environment", list(env.items()), "Name", "Value",
                          hint="Environment variables for this runner's sd-cli (this system's).")
         return None if new is None else shlex.join(f"{k}={v}" for k, v in new)
 
@@ -398,7 +382,7 @@ class ImagesTab(QWidget):
             self._select(-1)
 
     def _edit_runner_list(self) -> None:
-        new = edit_list(self, f"Image runners: {self.f_id.text()}", split_list(self.f_runner.currentText()),
+        new = edit_list(self.window(), f"Image runners: {self.f_id.text()}", split_list(self.f_runner.currentText()),
                         choices=list(self.runner_values()), label="Image runner",
                         hint="The first one set up on this system is used. Empty: every image runner, in order.")
         if new is not None:
@@ -409,9 +393,9 @@ class ImagesTab(QWidget):
         try:
             args = shlex.split(self.f_args.text())
         except ValueError as e:
-            QMessageBox.warning(self, "Extra args", f"Can't read the current value ({e}).")
+            QMessageBox.warning(self.window(), "Extra args", f"Can't read the current value ({e}).")
             return
-        new = edit_args(self, f"sd-cli args: {self.f_id.text()}", args)
+        new = edit_args(self.window(), f"sd-cli args: {self.f_id.text()}", args)
         if new is not None:
             self.f_args.setText(shlex.join(new))
 

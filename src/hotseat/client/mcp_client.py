@@ -379,7 +379,7 @@ class McpManager:
 
 
 def probe(config: ServerConfig, workspace: str = "", log_dir: Path | None = None) -> tuple[list[McpTool], str]:
-    """Connect once, list the tools, disconnect (Options › MCP › Test). (tools, error)."""
+    """Connect once, list the tools, disconnect (Options › Tools › MCP servers › Test). (tools, error)."""
     async def run():
         connector = _Connector(log_dir, workspace)
         try:

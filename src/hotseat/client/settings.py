@@ -25,7 +25,7 @@ from ..registry import CAPABILITIES, ModelSpec, Registry
 # Model keys in the order new entries are written.
 MODEL_KEYS = ("id", "role", "description", "repo", "file", "mmproj", "path", "mmproj_path",
               "size_mb", "ctx", "vram_mb", "capabilities", "args", "llama_server", "runner", "vision_runner", "runner_args")
-# Settings the generic Hotseat tab edits (runners have a tab of their own).
+# Settings the generic Hotseat pages edit (runners have a page of their own).
 HOTSEAT_KEYS = tuple(k for k in HotseatConfig.model_fields if k not in ("config_dir", "runners"))
 RUNNER_KEYS = ("path", "kind", "args", "description")
 
