@@ -288,6 +288,10 @@ class _PageTree(QTreeWidget):
         if not self._heading(self.indexAt(ev.position().toPoint())):
             super().mousePressEvent(ev)
 
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.doItemsLayout()        # the rows were measured before the stylesheet (their padding) applied
+
     def moveCursor(self, action, modifiers):
         index = super().moveCursor(action, modifiers)
         if self._heading(index):
