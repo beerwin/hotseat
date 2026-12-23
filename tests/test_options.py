@@ -54,7 +54,7 @@ def test_the_tree_of_pages(qapp, make):  # noqa: F811
     dlg = make()
     dlg.show()
     groups = [dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())]
-    assert [g.text(0) for g in groups] == ["Client", "Hotseat", "Models", "Runners", "Tools"]
+    assert [g.text(0) for g in groups] == ["Client", "Harness", "Models", "Runners", "Tools"]
     assert dlg.current_page() == "Client › Appearance" and dlg.c_appearance.isVisible()
     assert all(g.isExpanded() and not g.flags() & QtCore.Qt.ItemIsSelectable for g in groups)
     settle(qapp, 0.1)
@@ -73,17 +73,17 @@ def test_the_tree_of_pages(qapp, make):  # noqa: F811
     dlg.tree.scrollToItem(groups[1])
     click(groups[1])                                # a heading: the page stays
     assert dlg.current_page() == seen[-1] and [i.text(0) for i in dlg.tree.selectedItems()] == ["Skills"]
-    dlg.show_page("Hotseat › Server")               # arrow keys pass over the headings
+    dlg.show_page("Harness › Server")               # arrow keys pass over the headings
     QTest.keyClick(dlg.tree, QtCore.Qt.Key_Up)
     assert dlg.current_page() == "Client › Attachments"
     QTest.keyClick(dlg.tree, QtCore.Qt.Key_Down)
-    assert dlg.current_page() == "Hotseat › Server"
+    assert dlg.current_page() == "Harness › Server"
 
     # Every Hotseat setting has its field on the page FIELDS names, and only there.
     pages = [dlg.stack.widget(i) for i in range(dlg.stack.count())]
     for key, w in dlg.widgets.items():
         on = [t for t, p in zip(dlg.page_titles(), pages) if p.isAncestorOf(w)]
-        assert on == [f"Hotseat › {FIELDS[key][0]}"], key
+        assert on == [f"Harness › {FIELDS[key][0]}"], key
     assert set(dlg.widgets) == set(FIELDS)
 
     shots = os.environ.get("HOTSEAT_GUI_SHOTS")
@@ -101,7 +101,7 @@ def test_the_tree_of_pages(qapp, make):  # noqa: F811
 def test_pages_that_need_the_client_are_left_out(make):
     titles = make(everything=False).page_titles()
     assert not [t for t in titles if t.startswith(("Client", "Tools"))]
-    assert titles[0] == "Hotseat › Server" and "Models › Image models" in titles
+    assert titles[0] == "Harness › Server" and "Models › Image models" in titles
 
 
 def test_tree_rows_have_the_themes_padding(qapp, make):  # noqa: F811
@@ -117,3 +117,17 @@ def test_tree_rows_have_the_themes_padding(qapp, make):  # noqa: F811
     finally:
         qapp.setStyleSheet("")
         qapp.setFont(font)
+
+
+def test_the_dialog_says_harness(make):
+    """The server is "the harness" here; hotseat stays only in file names and commands."""
+    from PySide6.QtWidgets import QComboBox, QWidget
+    dlg = make()
+    shown = []
+    for w in dlg.findChildren(QWidget):
+        shown += [getattr(w, name)() for name in ("text", "toolTip", "placeholderText")
+                  if callable(getattr(w, name, None))]
+        if isinstance(w, QComboBox):
+            shown += [w.itemText(i) for i in range(w.count())]
+    assert len(shown) > 200 and any("the harness" in t for t in shown)
+    assert not [t for t in shown if "Hotseat" in t]

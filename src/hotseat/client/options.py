@@ -38,7 +38,7 @@ RUNNER_KINDS = ("llama.cpp", "ik_llama.cpp", "llamafile")
 
 # key: (section, label, help). Every HotseatConfig field must be listed.
 FIELDS: dict[str, tuple[str, str, str]] = {
-    "host": ("Server", "Listen address", "127.0.0.1 = this machine only. 0.0.0.0 exposes Hotseat to your network (it has no authentication)."),
+    "host": ("Server", "Listen address", "127.0.0.1 = this machine only. 0.0.0.0 exposes the harness to your network (it has no authentication)."),
     "port": ("Server", "Port", "Clients connect to http://<address>:<port>."),
     "backend_host": ("Server", "Backend address", "Where the llama-server processes listen. Leave at 127.0.0.1."),
     "llama_server": ("Files", "llama-server", "The llama-server program. A bare name is looked up on PATH, then where installers put it "
@@ -58,7 +58,7 @@ FIELDS: dict[str, tuple[str, str, str]] = {
     "temp_dir": ("Folders", "Temp folder", "Temporary files: downloads in progress, copies and builds before they are moved into place."),
     "cache_dir": ("Folders", "Cache folder", "Saved caches, such as what each runner supports (read from its --help once per build)."),
     "default_runner": ("Loading and memory", "Default runner", "The runner (see Runners › Language model runners) for models that don't name one. "
-                                                    "Empty: the llama-server program under Hotseat › Files."),
+                                                    "Empty: the llama-server program under Harness › Files."),
     "models_dir": ("Folders", "Models folder", "Where downloaded model files are stored."),
     "log_dir": ("Folders", "Log folder", "llama-server output goes to <log folder>/<model>.log."),
     "vram_budget_mb": ("Loading and memory", "VRAM budget (MB)", "GPU memory a main model may use. Models that need more are never picked."),
@@ -346,7 +346,7 @@ class OptionsDialog(QDialog):
             self._add_page("Client", "Chat", self._chat_page())
             self._add_page("Client", "Attachments", self._attachments_page())
         for section, page in self._hotseat_pages().items():
-            self._add_page("Hotseat", section, page)
+            self._add_page("Harness", section, page)
         image_models, image_runners = self._image_pages()
         self._add_page("Models", "Language models", self._models_page())
         self._add_page("Models", "System prompts", self._prompts_page())
@@ -453,7 +453,7 @@ class OptionsDialog(QDialog):
             form.addRow(_hint(f"Can't read {self.speech_path}: {e}"))
             return page
         if not speech.models:
-            form.addRow(_hint("No speech model yet. Run `uv run hotseat speech install` in Hotseat's folder, then open "
+            form.addRow(_hint("No speech model yet. Run `uv run hotseat speech install` in the harness's folder, then open "
                               "Options again."))
             return page
         self._readers = {m.id: m.proofread_with for m in speech.models.values()}       # as edited here
@@ -463,7 +463,7 @@ class OptionsDialog(QDialog):
             self.s_model.addItem(m.id + (" (can't run here)" if problem else ""), m.id)
             self.s_model.setItemData(self.s_model.count() - 1, problem or m.description, Qt.ToolTipRole)
         self.s_model.setCurrentIndex(self.s_model.findData(speech.pick(None).id))
-        self.s_reader.addItem("Hotseat's choice (the best chat model you have)", "auto:chat")
+        self.s_reader.addItem("The harness's choice (the best chat model you have)", "auto:chat")
         self.s_reader.addItem("None: keep what the speech model heard", "")
         for spec in self.models:
             if spec.get("id") and spec.get("role", "main") != "router":
@@ -682,7 +682,7 @@ class OptionsDialog(QDialog):
             ("search_files", "Search files", "Search the folder's files for text."),
             ("open_media", "Open audio, video and pictures", "Hear or see media files in the open folder (audio and video "
                                                                "need ffmpeg). Limits are in Client › Attachments."),
-            ("transcribe", "Transcribe speech", "Get the words spoken in a recording with Hotseat's speech model "
+            ("transcribe", "Transcribe speech", "Get the words spoken in a recording with the harness's speech model "
                                                  "(speech.yaml; offered only when one is set up)."),
             ("write_file", "Create and replace files", "You review each change unless 'apply file changes without asking' is on "
                                                        "(changes the safety check flags always ask)."),
@@ -1614,7 +1614,7 @@ class OptionsDialog(QDialog):
         lay.addWidget(_hint(
             "Runners are llama-server builds: llama.cpp versions, its CUDA, Vulkan or CPU builds, or ik_llama.cpp "
             "(faster CPU and MoE kernels). A model picks one in its Runner field; models that don't use the default "
-            "runner (Hotseat › Loading and memory). Flags a runner doesn't know are left out when a model starts on it. "
+            "runner (Harness › Loading and memory). Flags a runner doesn't know are left out when a model starts on it. "
             "Program paths are this system's. Download or build… gets one: an official release build when the "
             "project publishes them for this system, otherwise built here from the project's source. "
             "To compare runners: hotseat runners bench <model> --runner a --runner b."))

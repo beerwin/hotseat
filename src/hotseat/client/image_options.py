@@ -171,8 +171,8 @@ class ImagesTab(QWidget):
         ml.addWidget(_hint(
             f"Image models make pictures with stable-diffusion.cpp's sd-cli: in the chat (pick one in the model "
             f"box), with `hotseat image`, or through POST /v1/images/generations. While a picture is made "
-            f"Hotseat unloads its main model. Saved changes apply to the next picture, without a restart. "
-            f"File: {doc.path}" + ("" if self.models else "\nNone yet: `uv run hotseat images install sd-turbo` in Hotseat's "
+            f"the harness unloads its main model. Saved changes apply to the next picture, without a restart. "
+            f"File: {doc.path}" + ("" if self.models else "\nNone yet: `uv run hotseat images install sd-turbo` in the harness's "
                                    "folder sets one up; then open Options again.")))
         ml.addWidget(msplit, 1)
         self._runners_changed()

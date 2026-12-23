@@ -155,7 +155,7 @@ To add one by hand instead:
 
 3. **Download and check it:** `uv run hotseat pull llama-3.1-8b`, then `uv run hotseat models`.
    `uv run hotseat route "write a sorting function"` shows which model a task would go to.
-4. **Restart `hotseat serve`** (in the client: Restart Hotseat), which reads `models.yaml` at start.
+4. **Restart `hotseat serve`** (in the client: Harness › Restart harness), which reads `models.yaml` at start.
 
 What the fields do:
 
@@ -636,7 +636,7 @@ models about the files in one folder:
   highlighted current line.
 - **Menus:** File (open folder or file, recent folders, save, close, options, exit), Edit, View (sidebar,
   file pane, appearance, code colours), Conversation (new, send, stop, compact, model, rename, export as
-  Markdown, copy the last answer, delete), Hotseat (start, restart, stop, log and settings folders) and
+  Markdown, copy the last answer, delete), Harness (start, restart, stop, log and settings folders) and
   Help. Right-click a chat in the Chats list, or the chat itself, for the conversation actions.
 - **Toolbar** (icons, with tooltips): open a folder, new chat, the model (`auto` or a specific one), apply
   changes without asking, Hotseat state (green: running, amber: starting or loading, grey: not
@@ -833,7 +833,7 @@ Fast pictures are decoded with the tiny decoder (TAESD; nearly the same picture)
     linux: ../runners-linux     # WSL beside Windows: its own builds
     default: ../runners         # anything not listed
   ```
-  Options › Hotseat shows and edits this system's value only. Fields that hold several values (runner
+  Options › Harness shows and edits this system's value only. Fields that hold several values (runner
   lists, llama-server args, args per runner, a runner's args and environment, MCP arguments, environment
   and headers, background model names, the llama-server command) have a **…** button that opens them in
   a window, one value or flag per row (add, remove, reorder; runner names from a list). In the Runners

@@ -103,7 +103,7 @@ class PromptsTab(QWidget):
         self.prompts: dict[str, str] = dict(self._initial[1])
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(Hint(f"Hotseat adds these to every chat request (the desktop client, Claude Code, other "
+        lay.addWidget(Hint(f"The harness adds these to every chat request (the desktop client, Claude Code, other "
                            f"tools) after the caller's own system prompt, for the model it picked or the one asked "
                            f"for. Saved changes apply to the next request, no restart. Image models have "
                            f"their own: Image models › Added to prompts. File: {doc.path}"))

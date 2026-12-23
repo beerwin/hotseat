@@ -457,11 +457,23 @@ def test_options_dialog_edits_settings_and_models(tmp_path, qapp, monkeypatch):
 
 # ---- menus ---------------------------------------------------------------------
 
-def test_menus_and_synced_controls(tmp_path, qapp):
+def test_menus_and_synced_controls(tmp_path, qapp, monkeypatch):
     fake = FakeHotseat(sse(text_chunk("Answer with **bold**.")))
     win, ws = window(tmp_path, fake, qapp)
     titles = [a.text().replace("&", "") for a in win.menuBar().actions()]
-    assert titles == ["File", "Edit", "View", "Conversation", "Hotseat", "Help"]
+    assert titles == ["File", "Edit", "View", "Conversation", "Harness", "Help"]
+
+    def texts(menu):
+        for a in menu.actions():
+            yield a.text() + a.toolTip()
+            if a.menu():
+                yield from texts(a.menu())
+    assert not [t for t in texts(win.menuBar()) if "Hotseat" in t]      # the app's name: About only
+    about = []
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "about", lambda _parent, *a: about.extend(a))
+    win.act_about.trigger()
+    assert about[0] == "About Hotseat" and "<h3>Hotseat " in about[1]
     wait_for(qapp, lambda: win.model_box.count() > 1)
     names = [a.text() for a in win.model_group.actions()]
     assert names == ["auto", "auto:code", "coder"]
