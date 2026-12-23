@@ -102,3 +102,18 @@ def test_pages_that_need_the_client_are_left_out(make):
     titles = make(everything=False).page_titles()
     assert not [t for t in titles if t.startswith(("Client", "Tools"))]
     assert titles[0] == "Hotseat › Server" and "Models › Image models" in titles
+
+
+def test_tree_rows_have_the_themes_padding(qapp, make):  # noqa: F811
+    """The app has its stylesheet before the dialog is made: the rows were measured without it."""
+    font = qapp.font()
+    theme.apply("light")
+    try:
+        dlg = make()
+        dlg.show()
+        settle(qapp, 0.1)
+        row = dlg.tree.visualItemRect(dlg.tree.currentItem()).height()
+        assert row >= dlg.tree.fontMetrics().height() + 8
+    finally:
+        qapp.setStyleSheet("")
+        qapp.setFont(font)
