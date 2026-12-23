@@ -1512,6 +1512,8 @@ class MainWindow(QMainWindow):
                 self._step.text = f"Seed `{ev.seed}`, made on `{ev.runner}` in {ev.seconds:.1f} s."
                 if ev.negative_prompt and not self._step_had_own_negative():
                     self._step.text += f" Avoided (the model's default): {ev.negative_prompt}."
+                if ev.full_prompt:
+                    self._step.text += f" Full prompt (with the model's own text): {ev.full_prompt}"
                 for note in ev.notes:
                     self._step.text += f"\n\n*Note: {note}.*"
                 self._step.attachments = [self._picture_meta(path, data) for path, data in ev.files]

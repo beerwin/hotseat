@@ -105,7 +105,8 @@ class PromptsTab(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(Hint(f"Hotseat adds these to every chat request (the desktop client, Claude Code, other "
                            f"tools) after the caller's own system prompt, for the model it picked or the one asked "
-                           f"for. Saved changes apply to the next request, no restart. File: {doc.path}"))
+                           f"for. Saved changes apply to the next request, no restart. Image models have "
+                           f"their own: Image models › Added to prompts. File: {doc.path}"))
 
         dpanel, dbox = _panel("Default", "For every model without its own prompt. Empty: none.")
         dl = QVBoxLayout(dbox)

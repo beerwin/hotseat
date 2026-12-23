@@ -18,7 +18,7 @@ from .settings import _plain, _scalar, _write_keeping_newlines, _yaml, arg_token
 
 RUNNER_KEYS = ("path", "args", "env", "description")
 MODEL_KEYS = ("description", "model", "vae", "tae", "runner", "width", "height", "steps", "cfg_scale",
-              "sampler", "scheduler", "negative_prompt", "args")
+              "sampler", "scheduler", "prompt_template", "negative_prompt", "args")
 SAMPLERS = ("euler", "euler_a", "heun", "dpm2", "dpm++2s_a", "dpm++2m", "dpm++2mv2", "ipndm", "ipndm_v", "lcm",
             "ddim_trailing", "tcd", "res_multistep", "res_2s", "er_sde", "euler_cfg_pp", "euler_a_cfg_pp",
             "euler_ge", "dpm++2m_sde", "dpm++2m_sde_bt", "lms")

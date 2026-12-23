@@ -82,6 +82,16 @@ class ImageModel(BaseModel):
     # What pictures should not show, unless a request gives its own (sd-cli -n). Used only with guidance
     # (cfg_scale) above 1: at 1 sd-cli skips the unconditional pass the negative prompt steers.
     negative_prompt: str = ""
+    # Text added to every prompt, such as a style: after it, or around it where {prompt} stands. (Image
+    # models take no system prompt: their text encoders match descriptions, they don't follow instructions.)
+    prompt_template: str = ""
+
+    def full_prompt(self, prompt: str) -> str:
+        """What sd-cli gets for a request's prompt."""
+        template = self.prompt_template.strip()
+        if "{prompt}" in template:
+            return template.replace("{prompt}", prompt)
+        return f"{prompt.rstrip().rstrip(',')}, {template}" if template else prompt
 
     def uses_negative(self, cfg_scale: float | None = None) -> bool:
         """Whether a negative prompt has any effect at this guidance (default: the model's)."""
@@ -221,7 +231,7 @@ def command(settings: ImageSettings, m: ImageModel, req: ImageRequest, out: Path
         cmd += ["--sampling-method", m.sampler]
     if m.scheduler:
         cmd += ["--scheduler", m.scheduler]
-    cmd += [*m.args, "-p", req.prompt]
+    cmd += [*m.args, "-p", m.full_prompt(req.prompt)]
     neg = negative_for(m, req)
     if neg:
         cmd += ["-n", neg]
@@ -251,6 +261,7 @@ class Result:
     pictures: list[Picture]
     negative_prompt: str = ""             # what sd-cli got ("" none)
     notes: list[str] = field(default_factory=list)   # e.g. a negative prompt the model can't use
+    full_prompt: str = ""                 # what sd-cli got, when the model's prompt_template changed the prompt
 
 
 def _tail(log_file: Path, start: int) -> str:
@@ -317,6 +328,8 @@ async def generate(settings: ImageSettings, model_id: str, req: ImageRequest, *,
             notes.append(f"negative prompt not used: {model_id} runs at guidance (cfg_scale) "
                          f"{req.cfg_scale if req.cfg_scale is not None else m.cfg_scale}, which skips it; "
                          f"it needs guidance above 1")
-        return Result(model_id, name, seed, seconds, pictures, negative_for(m, req), notes)
+        full = m.full_prompt(req.prompt)
+        return Result(model_id, name, seed, seconds, pictures, negative_for(m, req), notes,
+                      full if full != req.prompt else "")
     finally:
         shutil.rmtree(work, ignore_errors=True)

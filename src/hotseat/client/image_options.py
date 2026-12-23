@@ -110,6 +110,7 @@ class ImagesTab(QWidget):
         self.f_scheduler = QComboBox(editable=True)
         self.f_scheduler.addItems(["", *SCHEDULERS])
         self.f_scheduler.lineEdit().setPlaceholderText("sd-cli's default for the model")
+        self.f_template = QLineEdit(placeholderText="e.g. watercolour painting, soft light")
         self.f_negative = QLineEdit(placeholderText="e.g. blurry, low quality, watermark, text")
         self.f_args = QLineEdit(placeholderText="e.g. --vae-tiling")
         self.f_state = Hint(dim=False)
@@ -132,6 +133,11 @@ class ImagesTab(QWidget):
                                            "models: 1 (also faster); others: 5-7."))
         form.addRow("Sampler", self.f_sampler)
         form.addRow("Scheduler", self.f_scheduler)
+        form.addRow("Added to prompts", _with_hint(
+            self.f_template, "Text every picture's prompt gets from this model, such as a style: added after the "
+                             "prompt, or around it where you write {prompt}, e.g. 'photo of {prompt}, 35 mm'. "
+                             "Describe what to see: image models don't follow instructions, so they have no "
+                             "system prompt."))
         self.f_negative_hint = _hint("")
         neg = QWidget()
         nv = QVBoxLayout(neg)
@@ -147,8 +153,8 @@ class ImagesTab(QWidget):
         right.setLayout(form)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(right)
-        for w in (self.f_id, self.f_desc, self.f_args, self.f_negative, self.f_model.edit, self.f_vae.edit,
-                  self.f_tae.edit):
+        for w in (self.f_id, self.f_desc, self.f_args, self.f_template, self.f_negative, self.f_model.edit,
+                  self.f_vae.edit, self.f_tae.edit):
             w.textChanged.connect(self._form_changed)
         for c in (self.f_runner, self.f_sampler, self.f_scheduler):
             c.currentTextChanged.connect(self._form_changed)
@@ -298,7 +304,7 @@ class ImagesTab(QWidget):
         m = self.current or {}
         self._loading = True
         for w in (self.f_id, self.f_desc, self.f_model, self.f_vae, self.f_tae, self.f_runner, self.f_width,
-                  self.f_height, self.f_steps, self.f_cfg, self.f_sampler, self.f_scheduler, self.f_negative,
+                  self.f_height, self.f_steps, self.f_cfg, self.f_sampler, self.f_scheduler, self.f_template, self.f_negative,
                   self.f_args):
             w.setEnabled(self.current is not None)
         self.f_id.setText(m.get("id", ""))
@@ -315,10 +321,11 @@ class ImagesTab(QWidget):
         self.f_sampler.setCurrentText(m.get("sampler") or "")
         self.f_scheduler.setCurrentText(m.get("scheduler") or "")
         self.f_args.setText(shlex.join(m.get("args") or []))
+        self.f_template.setText(m.get("prompt_template") or "")
         self.f_negative.setText(m.get("negative_prompt") or "")
         self._negative_hint()
-        for e in (self.f_id, self.f_desc, self.f_args, self.f_negative, self.f_model.edit, self.f_vae.edit,
-                  self.f_tae.edit):
+        for e in (self.f_id, self.f_desc, self.f_args, self.f_template, self.f_negative, self.f_model.edit,
+                  self.f_vae.edit, self.f_tae.edit):
             e.setCursorPosition(0)
         self.f_state.setText(self.doc.state(self.runner_values(), m) if self.current is not None else "")
         self._loading = False
@@ -335,6 +342,7 @@ class ImagesTab(QWidget):
         m["steps"], m["cfg_scale"] = self.f_steps.value(), round(self.f_cfg.value(), 2)
         m["sampler"] = self.f_sampler.currentText().strip() or None
         m["scheduler"] = self.f_scheduler.currentText().strip() or None
+        m["prompt_template"] = self.f_template.text().strip() or None
         m["negative_prompt"] = self.f_negative.text().strip() or None
         self._negative_hint()
         try:
