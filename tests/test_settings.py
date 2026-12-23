@@ -75,12 +75,12 @@ def test_validation_messages(cfg_dir):
     h["default_capability"] = "magic"
     models[1]["id"] = models[2]["id"]
     errors = s.validate(h, models)
-    assert any(e.startswith("Hotseat › port:") for e in errors)
+    assert any(e.startswith("Harness › port:") for e in errors)
     h["port"] = 8642
     errors = s.validate(h, models)
     assert any("duplicate" in e.lower() for e in errors)
     models[1]["id"] = "fixed"
-    assert s.validate(h, models) == ["Hotseat › default_capability: must be one of chat, code, reasoning, vision, audio, tools"]
+    assert s.validate(h, models) == ["Harness › default_capability: must be one of chat, code, reasoning, vision, audio, tools"]
     with pytest.raises(ValueError):
         s.save(h, models)
 

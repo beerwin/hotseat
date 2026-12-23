@@ -418,7 +418,7 @@ class MainWindow(QMainWindow):
         self.hotseat_icon = QLabel()
         self.hotseat_icon.setContentsMargins(6, 0, 6, 0)
         tb.addWidget(self.hotseat_icon)
-        self.start_btn = QAction("Start Hotseat", self, triggered=self.start_hotseat)
+        self.start_btn = QAction("Start harness", self, triggered=self.start_hotseat)
         self._iconize(self.start_btn, "play")
         self.start_btn.setVisible(False)
         tb.addAction(self.start_btn)
@@ -430,8 +430,8 @@ class MainWindow(QMainWindow):
             self.act_attach: "Attach files or images to your next message (or drop / paste them into the chat)",
             self.act_auto_apply: ("Apply file changes without asking (on by default; off: review each one first).\n"
                                   "Commands, MCP servers set to ask, and changes the safety check flags always ask."),
-            self.start_btn: "Start Hotseat (it stops when this window closes)",
-            self.act_options: "Options: Hotseat settings, models and this client",
+            self.start_btn: "Start harness (it stops when this window closes)",
+            self.act_options: "Options: harness settings, models and this client",
         }
         for act, tip in tips.items():
             key = act.shortcut().toString(QKeySequence.NativeText)
@@ -728,9 +728,9 @@ class MainWindow(QMainWindow):
         self.act_copy_answer = A("Copy last answer", self.copy_last_answer, "Ctrl+Shift+C", "copy")
         self.act_delete_chat = A("Delete chat…", lambda: self.delete_chat(self.chat_id), None, "trash")
         # Hotseat
-        self.act_start = A("Start Hotseat", self.start_hotseat, None, "play")
-        self.act_restart = A("Restart Hotseat", self.restart_hotseat, None, "restart")
-        self.act_stop_hotseat = A("Stop Hotseat", self.stop_hotseat, None, "power")
+        self.act_start = A("Start harness", self.start_hotseat, None, "play")
+        self.act_restart = A("Restart harness", self.restart_hotseat, None, "restart")
+        self.act_stop_hotseat = A("Stop harness", self.stop_hotseat, None, "power")
         self.act_open_logs = A("Open log folder", self.open_log_folder, None, "log")
         self.act_open_config = A("Open settings folder", self.open_config_folder, None, "folder")
         # Help
@@ -801,7 +801,7 @@ class MainWindow(QMainWindow):
         c.addSeparator()
         c.addAction(self.act_delete_chat)
 
-        h = mb.addMenu("&Hotseat")
+        h = mb.addMenu("&Harness")
         for act in (self.act_start, self.act_restart, self.act_stop_hotseat, None, self.act_open_logs,
                     self.act_open_config, None, self.act_options):
             h.addSeparator() if act is None else h.addAction(act)
@@ -1986,13 +1986,13 @@ class MainWindow(QMainWindow):
         else:
             self._new_url = self.base_url
         if not self._local_url:
-            self.status.showMessage("Saved. Restart Hotseat on its machine to apply the changes.", 10000)
+            self.status.showMessage("Saved. Restart the harness on its machine to apply the changes.", 10000)
             return
         if self.busy:
-            QMessageBox.information(self, "Options", "Saved. Hotseat restarts to apply the changes "
+            QMessageBox.information(self, "Options", "Saved. The harness restarts to apply the changes "
                                     "once you start it again; a reply is still running now.")
             return
-        answer = QMessageBox.question(self, "Options", "Saved. Restart Hotseat now to apply the changes? "
+        answer = QMessageBox.question(self, "Options", "Saved. Restart the harness now to apply the changes? "
                                       "The loaded model is unloaded.")
         if answer == QMessageBox.Yes:
             self.restart_hotseat()

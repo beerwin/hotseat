@@ -25,7 +25,7 @@ from ..registry import CAPABILITIES, ModelSpec, Registry
 # Model keys in the order new entries are written.
 MODEL_KEYS = ("id", "role", "description", "repo", "file", "mmproj", "path", "mmproj_path",
               "size_mb", "ctx", "vram_mb", "capabilities", "args", "llama_server", "runner", "vision_runner", "runner_args")
-# Settings the generic Hotseat pages edit (runners have a page of their own).
+# Settings the generic Harness pages edit (runners have a page of their own).
 HOTSEAT_KEYS = tuple(k for k in HotseatConfig.model_fields if k not in ("config_dir", "runners"))
 RUNNER_KEYS = ("path", "kind", "args", "description")
 
@@ -192,7 +192,7 @@ class Settings:
             cfg = HotseatConfig(**{k: v for k, v in hotseat.items() if k in HOTSEAT_KEYS},
                                 runners={n: {k: v for k, v in r.items() if v not in (None, "", [])} for n, r in runners.items()})
         except ValidationError as e:
-            errors += [f"Hotseat › {'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()]
+            errors += [f"Harness › {'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()]
             cfg = None
         specs = []
         for m in models:
@@ -214,7 +214,7 @@ class Settings:
                         errors.append(f"Model {spec.id} › {field}: no runner called {', '.join(unknown)} "
                                       f"(runners: {', '.join(runners) or 'none'})")
         if cfg and cfg.default_capability not in CAPABILITIES:
-            errors.append(f"Hotseat › default_capability: must be one of {', '.join(CAPABILITIES)}")
+            errors.append(f"Harness › default_capability: must be one of {', '.join(CAPABILITIES)}")
         return errors
 
     # ---- saving ----------------------------------------------------------------------
