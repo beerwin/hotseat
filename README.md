@@ -539,7 +539,8 @@ models about the files in one folder:
   model sees each enabled skill's name and description, loads one with `use_skill` when it fits and reads
   its files with `read_skill_file`; starting a message with `/skill-name` hands it the skill directly.
   Options › Tools › Skills lists them (on/off, preview), creates one from a template, imports a skill folder, and
-  removes your own. Skills can't run their scripts: the client has no tool that runs commands.
+  removes your own. The model runs a skill's scripts with `run_command` (below), in the
+  open folder or the skill's own, under the same approval rules and safety check as any command.
 - **Commands** (`run_command`): the model can run shell commands (builds, tests, git, a skill's scripts)
   in the open folder, in PowerShell or Command Prompt on Windows, and bash, zsh or sh elsewhere (your login
   shell by default; on macOS the Homebrew and `~/.local/bin` folders are added to PATH, since apps started
@@ -652,8 +653,9 @@ models about the files in one folder:
   then offers to restart Hotseat so the changes apply. The restart uses `POST /hotseat/shutdown`,
   which only accepts requests from this machine.
 
-The model can only reach files inside the chosen folder: it can list, read, search, create and edit
-them. It cannot run commands. Use `--url` (or `HOTSEAT_URL`) to point the client at a Hotseat elsewhere.
+The model's file tools only reach files inside the chosen folder (and the files of enabled skills, to read).
+Commands it runs start there or in a skill's folder, but have your account's permissions, so they can reach
+further: see **Commands** and **Safety check** above. Use `--url` (or `HOTSEAT_URL`) to point the client at a Hotseat elsewhere.
 
 **OpenAI-compatible tools:** base URL `http://127.0.0.1:8642/v1`, any API key, model `auto`.
 

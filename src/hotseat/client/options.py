@@ -857,7 +857,8 @@ class OptionsDialog(QDialog):
         intro = _hint("Skills are folders with a SKILL.md: a name and description (which the model sees), then "
                       "instructions it loads when a task fits. Yours are in " + str(self.skills_dir) + "; a project's "
                       "are in its .claude/skills folder. Start a message with /skill-name to use one directly. "
-                      "Skills can't run their scripts (the client has no tool that runs commands).")
+                      "The model can run a skill's scripts with the Run commands tool, if it is on (Tools › "
+                      "Built-in tools); the approval rules and the safety check apply as to any command.")
         split = QSplitter(Qt.Horizontal)
         split.addWidget(left)
         split.addWidget(right)
