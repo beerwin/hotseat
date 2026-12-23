@@ -388,6 +388,7 @@ def make_image(
         except (ValueError, KeyError, FileNotFoundError, ImageError) as e:
             raise typer.Exit(_fail(e.args[0] if isinstance(e, KeyError) and e.args else str(e)))
         paths, info, notes = [p.path for p in res.pictures], (res.runner, res.seed, res.seconds), res.notes
+        full = res.full_prompt
     else:
         if r.status_code != 200:
             try:
@@ -397,7 +398,10 @@ def make_image(
             raise typer.Exit(_fail(f"{r.status_code}: {msg}"))
         d = r.json()
         paths, info, notes = [Path(x["path"]) for x in d["data"]], (d["runner"], d["seed"], d["seconds"]), d.get("notes") or []
+        full = d["data"][0].get("revised_prompt") if d["data"] else ""
     typer.echo(f"{model} on {info[0]}, seed {info[1]}, {info[2]:.1f} s")
+    if full:
+        typer.echo(f"full prompt: {full}")
     for note in notes:
         typer.echo(f"note: {note}")
     for i, p in enumerate(paths):

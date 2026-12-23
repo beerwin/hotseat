@@ -860,7 +860,9 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
                     return httpx.Response(503, json={"error": {"message": "no runner for sd-turbo"}})
                 body = asked[-1]
                 return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png).decode(),
-                                                           "path": str(saved)}],
+                                                           "path": str(saved),
+                                                           **({"revised_prompt": body["prompt"] + ", watercolour"}
+                                                              if body["model"] == "sdxl" else {})}],
                                                  "model": body["model"], "runner": "sd-vulkan",
                                                  "seed": body.get("seed", 77), "seconds": 8.9,
                                                  "negative_prompt": body.get("negative_prompt", "blurry")
@@ -901,6 +903,7 @@ def test_an_image_model_turns_the_message_into_a_picture(tmp_path, qapp, monkeyp
     wait_for(qapp, lambda: not win.busy and win._picture_job is None and len(asked) == 2)
     assert "negative_prompt" not in asked[1] and "seed" not in asked[1]
     wait_for(qapp, lambda: "Avoided (the model's default): blurry" in win.transcript.toPlainText())
+    assert "a lighthouse, watercolour" in win.entries[-1].text and "Full prompt" not in answer.text
     win.negative_edit.setText("text, watermark")
     win.negative_edit.textEdited.emit("text, watermark")
     ask(win, "a harbour")

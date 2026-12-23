@@ -309,7 +309,7 @@ def create_app(cfg: HotseatConfig, registry: Registry, *, manager: ModelManager 
             data += [{"id": m.id, "object": "model", "owned_by": "hotseat", "role": "image",
                       "description": m.description, "size": f"{m.width}x{m.height}", "steps": m.steps,
                       "cfg_scale": m.cfg_scale, "negative_prompt": m.uses_negative(),
-                      "default_negative_prompt": m.negative_prompt}
+                      "default_negative_prompt": m.negative_prompt, "prompt_template": m.prompt_template}
                      for m in imgs.models.values() if m.id not in registry]
         try:
             speech = load_speech(cfg.speech_path)
@@ -366,7 +366,8 @@ def create_app(cfg: HotseatConfig, registry: Registry, *, manager: ModelManager 
         """OpenAI's image API (prompt, n, size, response_format b64_json or url) with Hotseat's
         extras: negative_prompt, steps, cfg_scale, seed, fast (tiny decoder), runner, and id (to cancel
         it with POST /hotseat/images/cancel). Each picture is also saved in images_dir; `url` answers
-        give its file:// URL."""
+        give its file:// URL, and `revised_prompt` is the full prompt when the model's prompt_template
+        added to it."""
         try:
             body = await request.json()
             if not isinstance(body, dict):
@@ -405,6 +406,8 @@ def create_app(cfg: HotseatConfig, registry: Registry, *, manager: ModelManager 
         data = []
         for p in result.pictures:
             item = {"path": str(p.path)}
+            if result.full_prompt:
+                item["revised_prompt"] = result.full_prompt
             if fmt == "url":
                 item["url"] = p.path.resolve().as_uri()
             else:

@@ -792,6 +792,11 @@ To set it up by hand, start from [`examples/m4000-workstation/images.yaml`](exam
   selected in the Files panel (a selected file's folder, or the project folder).
   The Seed field under the message is empty for a random seed; after each picture it holds the seed
   used, so sending again repeats it (with the same settings, the same picture) until you clear it.
+- **Text added to every prompt** (`prompt_template` in images.yaml, Options › Models › Image models › Added to
+  prompts): standing text for one image model, such as a style. It goes after the prompt, or around it where
+  you write `{prompt}`: `photo of {prompt}, 35 mm, natural light`. The full prompt is shown with the picture
+  (`revised_prompt` in the API's answer). It takes the place of a system prompt, which image models don't
+  have: their text encoders match descriptions, they don't follow instructions.
 - **Negative prompts** (what the picture should not show) work with models run at guidance (`cfg_scale`)
   above 1, such as `sdxl-1.0`; at 1 (`sd-turbo`) sd-cli skips the pass they steer, so Hotseat leaves
   them out and says so in the answer's `notes`. Each model may have a default (`negative_prompt` in

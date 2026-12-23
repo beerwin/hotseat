@@ -109,6 +109,37 @@ def test_negative_prompts_only_with_guidance(tmp_path):
         ImageRequest.from_openai({"prompt": "x", "negative_prompt": 3})
 
 
+def test_prompt_template(tmp_path):
+    (tmp_path / "cpu-sd").write_text("")
+    s = load_images(write_images_yaml(tmp_path, {"cpu": "cpu-sd"}))
+    m = s.models["turbo"]
+    assert m.full_prompt("a fox") == "a fox"
+    m.prompt_template = " watercolour, soft light "
+    assert m.full_prompt("a fox") == m.full_prompt("a fox, ") == "a fox, watercolour, soft light"
+    m.prompt_template = "photo of {prompt}, {35 mm}"
+    assert m.full_prompt("a {red} fox") == "photo of a {red} fox, {35 mm}"         # other braces are just text
+    _, cmd, _ = command(s, m, ImageRequest(prompt="a fox"), tmp_path / "o.png")
+    assert cmd[cmd.index("-p") + 1] == "photo of a fox, {35 mm}"
+
+
+@posix_only
+def test_the_full_prompt_is_reported(tmp_path):
+    path = write_images_yaml(tmp_path, {"fake": str(fake_runner(tmp_path))})
+    client, _ = app_client(tmp_path, path)
+    with client:
+        def make():
+            d = client.post("/v1/images/generations", json={"model": "turbo", "prompt": "a fox"}).json()["data"][0]
+            args = json.loads(base64.b64decode(d["b64_json"])[4:])
+            return args[args.index("-p") + 1], d.get("revised_prompt")
+        assert make() == ("a fox", None)
+        data = yaml.safe_load(path.read_text())
+        data["models"]["turbo"]["prompt_template"] = "watercolour"
+        path.write_text(yaml.safe_dump(data))                       # read for every picture
+        assert make() == ("a fox, watercolour", "a fox, watercolour")
+        models = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+        assert models["turbo"]["prompt_template"] == "watercolour"
+
+
 def app_client(tmp_path, images_yaml):
     cfg = make_config(tmp_path, images=images_yaml, images_dir=tmp_path / "pictures")
     return TestClient(create_app(cfg, make_registry(tmp_path))), cfg

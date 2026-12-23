@@ -26,6 +26,7 @@ class PictureMade:
     files: list[tuple[str, bytes]] = field(default_factory=list, compare=False)   # (path, PNG data)
     negative_prompt: str = ""       # what the model was told to avoid ("" none)
     notes: list[str] = field(default_factory=list)
+    full_prompt: str = ""           # what the model got, when its prompt template added to the prompt
 
 
 class PictureJob:
@@ -61,7 +62,8 @@ class PictureJob:
             d = r.json()
             files = [(x.get("path", ""), base64.b64decode(x["b64_json"])) for x in d["data"]]
             emit(PictureMade(d.get("model", self.model), d.get("runner", ""), d.get("seed", 0),
-                             d.get("seconds", 0.0), files, d.get("negative_prompt") or "", d.get("notes") or []))
+                             d.get("seconds", 0.0), files, d.get("negative_prompt") or "", d.get("notes") or [],
+                             d["data"][0].get("revised_prompt") or "" if d["data"] else ""))
             emit(Finished())
         except Exception as e:
             emit(Finished(cancelled=True) if self.cancelled else Finished(error=f"{self.model}: {e}"))
