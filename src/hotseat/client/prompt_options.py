@@ -1,4 +1,4 @@
-"""Options › System prompts: the default system prompt and one per model, kept in prompts.yaml.
+"""Options › Models › System prompts: the default system prompt and one per model, kept in prompts.yaml.
 
 Hotseat adds them to chat requests after the caller's own system prompt, and reads the file again
 when it changes, so saving needs no restart."""
@@ -102,6 +102,7 @@ class PromptsTab(QWidget):
         self._initial = (doc.default(), {k: v for k, v in doc.models().items() if v})
         self.prompts: dict[str, str] = dict(self._initial[1])
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(Hint(f"Hotseat adds these to every chat request (the desktop client, Claude Code, other "
                            f"tools) after the caller's own system prompt, for the model it picked or the one asked "
                            f"for. Saved changes apply to the next request, no restart. File: {doc.path}"))

@@ -148,7 +148,7 @@ def test_review_panel_and_dont_ask_again(tmp_path, qapp):
     win.close()
 
 
-def test_options_tools_tab(tmp_path, qapp):
+def test_options_tools_pages(tmp_path, qapp):
     import shutil
 
     from PySide6.QtCore import QSettings
@@ -164,9 +164,9 @@ def test_options_tools_tab(tmp_path, qapp):
     fresh = command_settings(client)
     assert fresh.approval == "allowlist" and "git status" in fresh.allowlist and fresh.guard
     dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), client=client)
-    dlg.show_tab("Tools")
+    dlg.show_page("Tools › Commands")
     assert "uv run pytest" in dlg.t_allow.toPlainText() and dlg.t_guard.isChecked()
-    assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "Tools" and all(b.isChecked() for b in dlg.t_boxes.values())
+    assert all(b.isChecked() for b in dlg.t_boxes.values())
     dlg.t_boxes["run_command"].setChecked(False)
     dlg.t_approval.setCurrentIndex(dlg.t_approval.findData("allowlist"))
     dlg.t_allow.setPlainText("git status\n\nuv run pytest\n")

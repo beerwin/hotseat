@@ -211,7 +211,7 @@ def plan(model: str, like: str | None, client: httpx.Client) -> Plan:
     settings = {k: v for k, v in settings.items() if v is not None}
     return Plan(re.sub(r"[^a-z0-9._+-]+", "-", Path(file).stem.lower()).strip("-._+") or "image-model", source, settings, extra,
                 [f"looks like {kind}: {settings['steps']} steps, guidance {settings['cfg_scale']}; the model's page may "
-                 "recommend other values (Options › Image generators)"])
+                 "recommend other values (Options › Models › Image models)"])
 
 
 def get_files(cfg: HotseatConfig, p: Plan, echo) -> dict[str, Path]:
@@ -238,7 +238,7 @@ def get_files(cfg: HotseatConfig, p: Plan, echo) -> dict[str, Path]:
 HEADER = """\
 # Image models, run by Hotseat with stable-diffusion.cpp's sd-cli (POST /v1/images/generations, `hotseat image`,
 # or pick the model in the desktop client). Read for every picture. Relative paths are resolved against this folder.
-# `hotseat images install` adds to it, and Options › Image generators edits it.
+# `hotseat images install` adds to it, and Options › Models › Image models edits it.
 #
 # runners: stable-diffusion.cpp builds. models: `runner` is a list tried in order (the first one present on this
 #   system is used); `vae` replaces the model's own decoder, and `tae` is a tiny one for fast pictures.

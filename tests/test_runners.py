@@ -1152,8 +1152,8 @@ def test_options_copies_a_chosen_program_into_the_runners_folder(tmp_path, qapp,
 
 
 def test_options_finds_downloaded_models_with_a_default_runner(tmp_path, qapp):
-    """The Models tab checks the models folder from the settings, which name a default runner (defined on
-    the Runners tab): that mustn't make it look in the wrong folder."""
+    """The models page checks the models folder from the settings, which name a default runner (defined on
+    the runners page): that mustn't make it look in the wrong folder."""
     from hotseat.client.options import OptionsDialog
     from hotseat.client.settings import Settings
     conf = tmp_path / "config"

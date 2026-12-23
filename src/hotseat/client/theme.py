@@ -186,12 +186,16 @@ QTreeView, QListWidget {{ background: {t.window}; border: none; outline: none; }
 QTreeView::item, QListWidget::item {{ padding: 3px 4px; border-radius: 6px; }}
 QTreeView::item:hover, QListWidget::item:hover {{ background: {t.alt}; }}
 QTreeView::item:selected, QListWidget::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
+QTreeWidget#optionsTree {{ background: {t.window}; border: none; border-right: 1px solid {t.border}; padding-right: 6px; }}
+QTreeWidget#optionsTree::item {{ padding: 4px 6px; }}
+QTreeWidget#optionsTree::branch {{ background: {t.window}; }}
 QTableView::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
 
 QTextBrowser {{ border: none; selection-background-color: {t.accent_soft}; selection-color: {t.text}; }}
 QScrollArea {{ border: none; }}
 QGroupBox {{ border: 1px solid {t.border}; border-radius: 8px; margin-top: 0; padding: 8px 6px 4px 6px; background: {t.base}; }}
 QLabel#section {{ font-size: 13pt; font-weight: 600; padding: 14px 2px 6px 2px; }}
+QLabel#pageTitle {{ font-size: 13pt; font-weight: 600; padding: 2px 2px 6px 2px; }}
 QFrame#chip {{ background: {t.alt}; border: 1px solid {t.border}; border-radius: 8px; }}
 QFrame#review {{ background: {t.window}; border: 1px solid {t.border}; border-radius: 8px; }}
 
@@ -207,7 +211,6 @@ QMenuBar::item {{ padding: 4px 10px; border-radius: 6px; background: transparent
 QMenuBar::item:selected {{ background: {t.alt}; }}
 QMenu::separator {{ height: 1px; background: {t.border}; margin: 4px 8px; }}
 QMenu::icon {{ padding-left: 8px; }}
-QMenu::item:disabled {{ color: {t.muted}; }}
 QMenu {{ background: {t.base}; border: 1px solid {t.border}; border-radius: 8px; padding: 4px; }}
 QMenu::item {{ padding: 5px 18px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}

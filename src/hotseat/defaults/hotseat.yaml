@@ -3,7 +3,7 @@
 
 # llama-server program. A bare name is looked up on PATH, then where installers put it (winget's package
 # folder, Homebrew, ~/.local/bin, ~/llama.cpp/build/bin). Or get a runner into the runners folder:
-# `hotseat runners install llama.cpp` (or Options › Runners › Download or build…).
+# `hotseat runners install llama.cpp` (or Options › Runners › Language model runners › Download or build…).
 llama_server: llama-server
 # Named llama-server builds that models pick with `runner:`; `hotseat runners install` adds them here.
 runners: {}

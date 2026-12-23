@@ -1,7 +1,9 @@
-"""Options › Runners › Download or build…: get a runner from its project's official release, or build it
-from the project's source when there is none for this system (hotseat.runner_tools.plan decides), with
-local patches if wanted. Options › Runners › Rebuild…: build a source-built runner again from its recipe,
-the same commit in place or the newest source as a new runner."""
+"""The windows opened from Options › Runners › Language model runners.
+
+Download or build…: get a runner from its project's official release, or build it from the project's
+source when there is none for this system (hotseat.runner_tools.plan decides), with local patches if
+wanted. Rebuild…: build a source-built runner again from its recipe, the same commit in place or the
+newest source as a new runner."""
 
 from __future__ import annotations
 

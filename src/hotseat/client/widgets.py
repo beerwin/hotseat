@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QFont, QFontMetrics
+from PySide6.QtGui import QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QApplication, QLabel, QSizePolicy, QWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 )
@@ -68,6 +68,23 @@ class Hint(QLabel):
         h = self.text_height(self.width())
         if h > 0 and h != self.height():
             self.setFixedHeight(h)
+
+
+class ElidedLabel(QLabel):
+    """One dimmed line, shortened in the middle to fit; the full text is its tooltip."""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setTextFormat(Qt.PlainText)
+        self.setEnabled(False)
+        self.setToolTip(text)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def paintEvent(self, ev):
+        painter = QPainter(self)
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, self.width())
+        self.style().drawItemText(painter, self.rect(), int(Qt.AlignLeft | Qt.AlignVCenter), self.palette(),
+                                  self.isEnabled(), text, self.foregroundRole())
 
 
 class TwoLineDelegate(QStyledItemDelegate):
@@ -144,7 +161,7 @@ def context_summary(used: int, limit: int | None, compact_pct: int, model: str =
             note, level = "filling up (automatic compaction is off)", "soon"
         else:
             note, level = "automatic compaction off", "ok"
-        tip.append("Automatic compaction is off (Options › Client); press Compact to summarise the older part.")
+        tip.append("Automatic compaction is off (Options › Client › Chat); press Compact to summarise the older part.")
     return f"Context {used:,} / {limit:,} ({p:.0f}%) · {note}", level, "\n".join(tip), frac
 
 

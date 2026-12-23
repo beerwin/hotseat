@@ -131,7 +131,7 @@ def test_window_slash_and_menu(tmp_path, qapp):
     win.close()
 
 
-def test_options_skills_tab(tmp_path, qapp, monkeypatch):
+def test_options_skills_page(tmp_path, qapp, monkeypatch):
     from PySide6.QtCore import QSettings
     from PySide6.QtGui import QDesktopServices
     from PySide6.QtWidgets import QInputDialog, QMessageBox
@@ -152,8 +152,8 @@ def test_options_skills_tab(tmp_path, qapp, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
 
     dlg = OptionsDialog(Settings.load(tmp_path / "hotseat.yaml"), client=client, skills_dir=skills)
-    dlg.show_tab("Skills")
-    assert dlg.tabs.tabText(dlg.tabs.currentIndex()) == "Skills"
+    dlg.show_page("Tools › Skills")
+    assert dlg.current_page() == "Tools › Skills"
     dlg._skill_new()
     assert (skills / "release-notes" / "SKILL.md").exists() and opened[-1].endswith("SKILL.md")
     assert [k.name for k in dlg.skill_items] == ["pdf-forms", "release-notes"]

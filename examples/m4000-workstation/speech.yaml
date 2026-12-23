@@ -2,7 +2,7 @@
 # desktop client's `transcribe` tool). Read for every recording. Relative paths are resolved against this folder.
 # `hotseat speech install` writes a file like this one for you.
 
-default: whisper-large-v3-turbo      # the model in use (`hotseat speech use <model>`, or Options › Tools)
+default: whisper-large-v3-turbo      # the model in use (`hotseat speech use <model>`, or Options › Models › Speech recognition)
 
 # whisper.cpp builds (official releases, ggml-org/whisper.cpp b5907). A CPU runner works while a language model
 # stays loaded; give a GPU build `gpu: true`, and Hotseat unloads the language model while it runs.
